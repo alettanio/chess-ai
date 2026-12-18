@@ -1,0 +1,12 @@
+# Native build outputs
+*.exe
+*.dll
+*.obj
+*.a
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.log
+build/
+bin/
