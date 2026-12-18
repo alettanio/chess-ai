@@ -4,6 +4,7 @@ default rel
 extern GetProcessHeap, HeapAlloc, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, HeapReAlloc
 extern GetStdHandle, WriteFile
 extern windowshuldclose, minimalized, boundssize
+extern keys
 
 section .data
 idtable dq 0

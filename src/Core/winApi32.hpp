@@ -88,14 +88,9 @@ namespace nwx {
     BPP_CORE void GetWindowSize(HWND window, uint32_t* width, uint32_t* height);
     BPP_CORE void NwxDestroyWindow(HWND hwnd);
 
-    BPP_CORE void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult& result);
-    
-    // Heap helpers used by stb_image and other callers.
+    BPP_CORE void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result = nullptr);
     BPP_CORE void NwxFreeHeap(void* ptr);
     BPP_CORE void* NwxReAllocHeap(void* ptr, size_t new_size);
-    
-    // Adapt the allocator to stb_image's void*-only allocation callback.
-    BPP_CORE void* NwxAlocateHeapSTB(size_t BUFFER_SIZE);
 
     BPP_CORE std::string NwxReadFile(const std::string& filename, WinResult* result = nullptr);
     BPP_CORE MappedView NwxReadfileMapped(const std::string& filename, WinResult* result = nullptr);

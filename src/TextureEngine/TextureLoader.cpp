@@ -4,7 +4,7 @@
 #include "Core/Logger.hpp"
 
 // =========================================================================
-#define STBI_MALLOC(sz)           nwx::NwxAlocateHeapSTB(sz)
+#define STBI_MALLOC(sz)           nwx::NwxAlocateHeap(sz)
 #define STBI_REALLOC(p,newsz)     nwx::NwxReAllocHeap(p, newsz)
 #define STBI_FREE(p)              nwx::NwxFreeHeap(p)
 
@@ -41,7 +41,7 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     // Pad non-multiple dimensions by extending the image's edge pixels.
     if (width != paddedWidth || height != paddedHeight) {
         WinResult res;
-        finalPixels = static_cast<stbi_uc*>(nwx::NwxAlocateHeap(paddedWidth * paddedHeight * 4, res));
+        finalPixels = static_cast<stbi_uc*>(nwx::NwxAlocateHeap(paddedWidth * paddedHeight * 4, &res));
         if (!finalPixels) {
             LOG_ERR("Blad alokacji pamieci dla paddingu BC7!");
             stbi_image_free(pixels);
@@ -69,7 +69,7 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     size_t totalFileSize = sizeof(int) * 2 + compressedSize; 
     
     WinResult res;
-    uint8_t* outBuffer = static_cast<uint8_t*>(nwx::NwxAlocateHeap(totalFileSize, res));
+    uint8_t* outBuffer = static_cast<uint8_t*>(nwx::NwxAlocateHeap(totalFileSize, &res));
     if (!outBuffer) {
         LOG_ERR("Blad alokacji WinAPI dla pliku BC7!");
         if (needsFreePadded) nwx::NwxFreeHeap(finalPixels);
