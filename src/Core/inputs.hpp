@@ -1,13 +1,14 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
+#include "DelegateCombinations.h"
 
 namespace BPP {
     namespace inputs {
         enum class InputType : uint8_t
         {
             NONE = 0,
+            KEY = 1,
             SHIFT = 1 << 1,
             CONTROL = 1 << 2,
             ALT = 1 << 3,
@@ -27,7 +28,7 @@ namespace BPP {
             CAPSLOCK_SHIFT_CONTROL_ALT = CAPSLOCK | SHIFT | CONTROL | ALT
         };
 
-        enum class InputValue : uint16_t
+        enum class InputValue : uint8_t
         {
             LBUTTON = 1,
             RBUTTON = 2,
@@ -88,9 +89,17 @@ namespace BPP {
         struct InputMsg {
             InputType type;
             InputValue value;
+
+            bool operator==(const InputMsg& other) const
+            {
+                return type == other.type && value == other.value;
+            }
         };
+
+        DECLARE_DYNAMIC_MULTICAST_DELEGATE(FUNC);
 
         void GetInput(bool get, InputMsg* a = nullptr);
 
+        void SetInputKF(FUNC func, InputMsg key);
     }
 }
