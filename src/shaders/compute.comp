@@ -1,0 +1,57 @@
+#version 450
+
+struct ObjectData {
+    vec3 position;
+    int  rotation;
+    float scale;
+    uint texturePair;
+    float radius;
+    uint padding;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    uint vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer ObjectDataBuffer {
+    ObjectData objects[];
+};
+
+layout(std430, set = 0, binding = 1) buffer IndirectBuffer {
+    DrawIndexedIndirectCommand commands[];
+};
+
+layout(push_constant) uniform CameraData {
+    vec4 frustumPlanes[6];
+    uint totalObjects;
+} camera;
+
+layout(local_size_x = 256) in;
+
+void main() {
+    uint gID = gl_GlobalInvocationID.x;
+
+    if (gID >= camera.totalObjects) {
+        return;
+    }
+
+    vec3 center = objects[gID].position;
+    
+    // Convert the object's local-space radius to world space using its scale.
+    float radius = objects[gID].radius * objects[gID].scale;
+
+    uint visible = 1u;
+
+    for (int i = 0; i < 6; i++) {
+        if (dot(camera.frustumPlanes[i].xyz, center) + camera.frustumPlanes[i].w < -radius) {
+            visible = 0u;
+            break;
+        }
+    }
+
+    commands[gID].instanceCount = visible;
+}

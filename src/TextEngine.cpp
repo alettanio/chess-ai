@@ -1,0 +1,334 @@
+#include "TextEngine.hpp"
+#include "winApi32.hpp"
+#include "logger/logger.hpp"
+#include "functions.hpp"
+#include <glm/gtc/packing.hpp>
+#include <algorithm>
+
+namespace BPP {
+
+uint32_t DecodeNextUTF8(const char*& src, const char* end) {
+    if (src >= end) return 0;
+    uint8_t lead = static_cast<uint8_t>(*src++);
+    if (lead < 0x80) return lead;
+
+    uint32_t cp = 0;
+    int extra = 0;
+    if ((lead & 0xE0) == 0xC0) { cp = lead & 0x1F; extra = 1; }
+    else if ((lead & 0xF0) == 0xE0) { cp = lead & 0x0F; extra = 2; }
+    else if ((lead & 0xF8) == 0xF0) { cp = lead & 0x07; extra = 3; }
+    else return 0xFFFD;
+
+    for (int i = 0; i < extra; ++i) {
+        if (src >= end) return 0xFFFD;
+        uint8_t next = static_cast<uint8_t>(*src++);
+        if ((next & 0xC0) != 0x80) return 0xFFFD;
+        cp = (cp << 6) | (next & 0x3F);
+    }
+    return cp;
+}
+
+static inline uint32_t MakeSizeKey(float fontSize) {
+    return static_cast<uint32_t>(fontSize * 10.0f);
+}
+
+static void ExpandAtlas1Byte(FontAtlas& atlas) {
+    uint32_t oldWidth = atlas.width;
+    uint32_t oldHeight = atlas.height;
+    uint32_t newWidth = oldWidth + 1024;
+    uint32_t newHeight = oldHeight + 1024;
+
+    std::vector<uint8_t> newPixels(newWidth * newHeight, 0x00);
+
+    for (uint32_t y = 0; y < oldHeight; ++y) {
+        memcpy(&newPixels[y * newWidth], &atlas.pixels[y * oldWidth], oldWidth);
+    }
+
+    atlas.pixels = std::move(newPixels);
+    atlas.width = newWidth;
+    atlas.height = newHeight;
+
+    for (auto& [key, g] : atlas.glyphs) {
+        g.u0 = g.x / static_cast<float>(newWidth);
+        g.v0 = g.y / static_cast<float>(newHeight);
+        g.u1 = (g.x + g.width) / static_cast<float>(newWidth);
+        g.v1 = (g.y + g.height) / static_cast<float>(newHeight);
+    }
+
+    LOG_OUT("Atlas fontu powiekszony do: " + std::to_string(newWidth) + "x" + std::to_string(newHeight), true);
+}
+
+static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint, float fontSize) {
+    uint32_t sizeKey = MakeSizeKey(fontSize);
+    if (atlas.glyphs.find({ codepoint, sizeKey }) != atlas.glyphs.end()) {
+        return true;
+    }
+
+    GLYPHMETRICS gm{};
+    MAT2 mat = { {0,1}, {0,0}, {0,0}, {0,1} };
+
+    DWORD bufSize = GetGlyphOutlineW(hdc, codepoint, GGO_GRAY8_BITMAP, &gm, 0, NULL, &mat);
+    if (bufSize == GDI_ERROR) {
+        if (GetGlyphOutlineW(hdc, codepoint, GGO_METRICS, &gm, 0, NULL, &mat) != GDI_ERROR) {
+            DynamicGlyph g{};
+            g.codepoint = codepoint;
+            g.fontSize = fontSize;
+            g.xadvance = static_cast<float>(gm.gmCellIncX);
+            atlas.glyphs[{ codepoint, sizeKey }] = g;
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<uint8_t> grayBuffer(bufSize, 0);
+    GetGlyphOutlineW(hdc, codepoint, GGO_GRAY8_BITMAP, &gm, bufSize, grayBuffer.data(), &mat);
+
+    uint32_t glyphW = gm.gmBlackBoxX;
+    uint32_t glyphH = gm.gmBlackBoxY;
+    uint32_t pitch = (glyphW + 3) & ~3;
+
+    if (atlas.cursorX + glyphW + atlas.padding >= atlas.width) {
+        atlas.cursorX = atlas.padding;
+        atlas.cursorY += atlas.rowHeight + atlas.padding;
+        atlas.rowHeight = 0;
+    }
+
+    while (atlas.cursorY + glyphH + atlas.padding >= atlas.height) {
+        ExpandAtlas1Byte(atlas);
+    }
+
+    uint32_t destX = atlas.cursorX;
+    uint32_t destY = atlas.cursorY;
+
+    for (uint32_t y = 0; y < glyphH; ++y) {
+        for (uint32_t x = 0; x < glyphW; ++x) {
+            uint8_t val64 = grayBuffer[y * pitch + x];
+            uint8_t mask = static_cast<uint8_t>(std::min(255, (val64 * 255) / 64));
+            atlas.pixels[(destY + y) * atlas.width + (destX + x)] = mask;
+        }
+    }
+
+    DynamicGlyph g{};
+    g.codepoint = codepoint;
+    g.fontSize = fontSize;
+    g.x = static_cast<float>(destX);
+    g.y = static_cast<float>(destY);
+    g.width = static_cast<float>(glyphW);
+    g.height = static_cast<float>(glyphH);
+    g.xoffset = static_cast<float>(gm.gmptGlyphOrigin.x);
+    g.yoffset = static_cast<float>(-gm.gmptGlyphOrigin.y);
+    g.xadvance = static_cast<float>(gm.gmCellIncX);
+
+    g.u0 = g.x / static_cast<float>(atlas.width);
+    g.v0 = g.y / static_cast<float>(atlas.height);
+    g.u1 = (g.x + g.width) / static_cast<float>(atlas.width);
+    g.v1 = (g.y + g.height) / static_cast<float>(atlas.height);
+
+    atlas.glyphs[{ codepoint, sizeKey }] = g;
+
+    atlas.cursorX += glyphW + atlas.padding;
+    atlas.rowHeight = std::max(atlas.rowHeight, glyphH);
+
+    return true;
+}
+
+// FUNKCJA 1
+FontAtlas LoadFontAtlas(
+    ITextEngine& engine,
+    const std::string& fontPath,
+    const std::vector<float>& requiredSizes,
+    const std::vector<uint32_t>& initialChars)
+{
+    FontAtlas atlas{};
+    atlas.fontPath = fontPath;
+    atlas.width = 1024;
+    atlas.height = 1024;
+    atlas.pixels.resize(atlas.width * atlas.height, 0x00);
+
+    atlas.fontRawData = nwx::NwxReadFile(fontPath);
+    if (atlas.fontRawData.empty()) {
+        LOG_ERR("Nie udalo sie wczytac pliku fontu: " + fontPath);
+        return atlas;
+    }
+
+    DWORD numFonts = 0;
+    atlas.fontMemResource = AddFontMemResourceEx(
+        (void*)atlas.fontRawData.data(),
+        static_cast<DWORD>(atlas.fontRawData.size()),
+        nullptr,
+        &numFonts
+    );
+
+    if (!atlas.fontMemResource) {
+        LOG_ERR("AddFontMemResourceEx nie powiodlo sie dla fontu: " + fontPath);
+        return atlas;
+    }
+
+    std::vector<uint32_t> charsToLoad = initialChars;
+    if (charsToLoad.empty()) {
+        for (uint32_t c = 'a'; c <= 'z'; ++c) charsToLoad.push_back(c);
+        for (uint32_t c = 'A'; c <= 'Z'; ++c) charsToLoad.push_back(c);
+        for (uint32_t c = '0'; c <= '9'; ++c) charsToLoad.push_back(c);
+        const char* punct = " .,!?:;-+*=/\\()[]{}<>\"'_#@$%^&|~`";
+        while (*punct) charsToLoad.push_back(static_cast<uint8_t>(*punct++));
+        const uint32_t plChars[] = {
+            0x0105, 0x0104, 0x0107, 0x0106, 0x0119, 0x0118, 0x0142, 0x0141,
+            0x0144, 0x0143, 0x00F3, 0x00D3, 0x015B, 0x015A, 0x017A, 0x0179,
+            0x017C, 0x017B
+        };
+        for (uint32_t pl : plChars) charsToLoad.push_back(pl);
+    }
+
+    std::vector<float> sizes = requiredSizes;
+    if (sizes.empty()) sizes = { 12.0f, 16.0f, 24.0f };
+
+    HDC hdc = CreateCompatibleDC(NULL);
+
+    for (float fSize : sizes) {
+        LOGFONTW lf{};
+        lf.lfHeight = -static_cast<int>(fSize);
+        lf.lfWeight = FW_NORMAL;
+        lf.lfQuality = CLEARTYPE_QUALITY;
+
+        HFONT hFont = CreateFontIndirectW(&lf);
+        HGDIOBJ oldFont = SelectObject(hdc, hFont);
+
+        for (uint32_t cp : charsToLoad) {
+            RasterizeGlyphToAtlas(atlas, hdc, cp, fSize);
+        }
+
+        SelectObject(hdc, oldFont);
+        DeleteObject(hFont);
+    }
+
+    DeleteDC(hdc);
+
+    // Przesłanie do Engine.cpp (nowa tekstura na GPU)
+    atlas.textureID = engine.uploadFontTexture(
+        atlas.pixels.data(),
+        atlas.width,
+        atlas.height,
+        UINT32_MAX
+    );
+
+    return atlas;
+}
+
+// FUNKCJA 2
+void ProcessTextAndGenerateHUD(
+    ITextEngine& engine,
+    FontAtlas& atlas,
+    const std::string& textUtf8,
+    const FSlateFontInfo& fontInfo,
+    glm::vec2 pos,
+    glm::vec4 color,
+    std::vector<Vertex_hud>& outVertices,
+    std::vector<uint16_t>& outIndices)
+{
+    if (textUtf8.empty() || !atlas.fontMemResource) return;
+
+    float fontSize = fontInfo.Size > 0.0f ? fontInfo.Size : 12.0f;
+    uint32_t sizeKey = MakeSizeKey(fontSize);
+
+    // 1. Sprawdzenie brakujących znaków
+    std::vector<uint32_t> missingCodepoints;
+    const char* ptr = textUtf8.c_str();
+    const char* end = ptr + textUtf8.size();
+
+    while (ptr < end) {
+        uint32_t cp = DecodeNextUTF8(ptr, end);
+        if (cp == 0) break;
+        if (atlas.glyphs.find({ cp, sizeKey }) == atlas.glyphs.end()) {
+            missingCodepoints.push_back(cp);
+        }
+    }
+
+    // 2. Jeśli brakuje znaków, dorysuj i zaktualizuj GPU
+    if (!missingCodepoints.empty()) {
+        HDC hdc = CreateCompatibleDC(NULL);
+        LOGFONTW lf{};
+        lf.lfHeight = -static_cast<int>(fontSize);
+        lf.lfWeight = FW_NORMAL;
+        lf.lfQuality = CLEARTYPE_QUALITY;
+
+        HFONT hFont = CreateFontIndirectW(&lf);
+        HGDIOBJ oldFont = SelectObject(hdc, hFont);
+
+        for (uint32_t cp : missingCodepoints) {
+            RasterizeGlyphToAtlas(atlas, hdc, cp, fontSize);
+        }
+
+        SelectObject(hdc, oldFont);
+        DeleteObject(hFont);
+        DeleteDC(hdc);
+
+        // Aktualizacja tekstury na GPU (podanie istniejącego textureID)
+        atlas.textureID = engine.uploadFontTexture(
+            atlas.pixels.data(),
+            atlas.width,
+            atlas.height,
+            atlas.textureID
+        );
+    }
+
+    // 3. Generowanie wierzchołków Vertex_hud
+    float penX = pos.x;
+    float penY = pos.y + fontSize;
+
+    ptr = textUtf8.c_str();
+    while (ptr < end) {
+        uint32_t cp = DecodeNextUTF8(ptr, end);
+        if (cp == 0) break;
+
+        if (cp == '\n') {
+            penX = pos.x;
+            penY += fontSize * 1.2f;
+            continue;
+        }
+
+        auto it = atlas.glyphs.find({ cp, sizeKey });
+        if (it == atlas.glyphs.end()) continue;
+
+        const DynamicGlyph& g = it->second;
+
+        if (g.width > 0.0f && g.height > 0.0f) {
+            float x0 = penX + g.xoffset;
+            float y0 = penY + g.yoffset;
+            float x1 = x0 + g.width;
+            float y1 = y0 + g.height;
+
+            uint16_t baseIdx = static_cast<uint16_t>(outVertices.size());
+
+            // Pakowanie współrzędnych UV do hvec2
+            hvec2 uv0 = PackHalf2x16Bits(glm::vec2(g.u0, g.v0));
+            hvec2 uv1 = PackHalf2x16Bits(glm::vec2(g.u1, g.v0));
+            hvec2 uv2 = PackHalf2x16Bits(glm::vec2(g.u1, g.v1));
+            hvec2 uv3 = PackHalf2x16Bits(glm::vec2(g.u0, g.v1));
+
+            outVertices.push_back({ glm::vec2(x0, y0), uv0, color });
+            outVertices.push_back({ glm::vec2(x1, y0), uv1, color });
+            outVertices.push_back({ glm::vec2(x1, y1), uv2, color });
+            outVertices.push_back({ glm::vec2(x0, y1), uv3, color });
+
+            outIndices.push_back(baseIdx + 0);
+            outIndices.push_back(baseIdx + 1);
+            outIndices.push_back(baseIdx + 2);
+            outIndices.push_back(baseIdx + 2);
+            outIndices.push_back(baseIdx + 3);
+            outIndices.push_back(baseIdx + 0);
+        }
+
+        penX += g.xadvance + static_cast<float>(fontInfo.LetterSpacing);
+    }
+}
+
+void DestroyFontAtlas(FontAtlas& atlas) {
+    if (atlas.fontMemResource) {
+        RemoveFontMemResourceEx(atlas.fontMemResource);
+        atlas.fontMemResource = NULL;
+    }
+    atlas.glyphs.clear();
+    atlas.pixels.clear();
+}
+
+} // namespace BPP

@@ -1,0 +1,492 @@
+bits 64
+default rel
+
+extern GetProcessHeap, HeapAlloc, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, HeapReAlloc
+extern GetStdHandle, WriteFile
+extern windowshuldclose, minimalized, boundssize
+
+section .data
+idtable dq 0
+rect dq 0
+height dd 0
+sizechange dq 0 ; addres
+adrbox dq 0
+
+section .text
+global WindowProc
+global createheap
+global freeheap
+global WindowResizedCallbackImpl
+global iboxImpl
+
+iboxImpl:
+    ; inputs
+    ; rcx = adr boundres RECT (left, top, right, bottom) x and y
+    ; rdx = type
+
+    push rcx
+    push rdx
+
+    sub rsp, 48
+    call GetProcessHeap
+
+    mov rcx, rax
+    mov rdx, 8
+    mov r8, [adrbox]
+    movzx r9, word [r8]
+    add r9, 17
+    mov [r8], r9w
+    mov [rsp+40], r9
+    call HeapReAlloc
+    mov [adrbox], rax
+    mov r8, [rsp+40]
+
+    add rsp, 48
+
+    pop rdx
+    pop rcx
+
+    mov byte [rax+r8-1], dl
+
+    mov r9, [rcx]
+    sub r8, 17
+    mov [rax+r8], r9 
+    
+    mov r9, [rcx+8]
+    mov [rax+r8+8], r9
+
+    ret
+
+WindowResizedCallbackImpl:
+    ; rcx input adr
+    mov [sizechange], rcx
+    ret
+
+createheap:
+    push r10
+    sub rsp, 40
+    
+    call GetProcessHeap
+    push rax
+    mov rcx, rax 
+    mov rdx, 8 ; flaga
+    mov r8, 8200  ; rozmiar 1025*8 max 1024
+    call HeapAlloc
+    mov [idtable], rax
+    push rax
+    mov rcx, [rsp+8]
+    ; mov rcx, rcx
+    mov rdx, 8
+    mov r8, 16
+    call HeapAlloc
+    mov [rect], rax
+    pop rax
+    pop rcx
+    push rax
+    ; mov rcx, rcx
+    mov rdx, 8
+    mov r8, 2
+    call HeapAlloc
+    mov [adrbox], rax
+    mov word [rax], 2
+    pop rax
+
+    add rsp, 40
+
+    ; last 1024
+    lea rdx, [s_NULL]
+    mov [rax], rdx
+    lea rdx, [s_CREATE] 
+    mov [rax + 1*8], rdx
+    lea rdx, [s_DESTROY]
+    mov [rax + 2*8], rdx
+    mov r10, 2
+    lea rdx, [s_Windows]
+.setdefultwin:
+    inc r10
+    cmp r10, 1024
+    jge .setdefultwin_end
+    mov [rax + r10 * 8], rdx
+    jmp .setdefultwin
+
+.setdefultwin_end:
+    lea rdx, [s_SIZE]
+    mov [rax + 5*8], rdx
+    lea rdx, [s_Close]
+    mov [rax + 16*8], rdx
+    lea rdx, [s_NCCALCSIZE]
+    mov [rax + 131*8], rdx
+    lea rdx, [s_NCHITTEST]
+    mov [rax + 132*8], rdx
+    lea rdx, [s_ENTERSIZEMOVE]
+    mov [rax + 561*8], rdx
+    lea rdx, [s_EXITSIZEMOVE]
+    mov [rax + 562*8], rdx
+
+    pop r10
+    ret
+
+freeheap:
+    sub rsp, 40
+
+    call GetProcessHeap
+
+    push rax
+    mov rcx, rax                  
+    mov rdx, 0 ; flaga
+    mov r8, [idtable]     
+    call HeapFree
+    pop rcx
+    ; mov rcx, rcx
+    mov rdx, 0
+    mov r8, [rect]
+    call HeapFree
+
+    add rsp, 40
+    ret
+
+write:
+    sub rsp, 64
+
+    ; 1. Zapisujemy Twoje argumenty bezpośrednio do schowka na stosie
+    mov [rsp + 48], rcx        
+    mov [rsp + 56], rdx        
+
+    ; 2. Pobieramy uchwyt standardowego wyjścia
+    mov rcx, -11        
+    call GetStdHandle          ; Wynik wraca w RAX
+
+    ; 3. Przywracamy Twoje argumenty ze schowka prosto do rejestrów WriteFile
+    mov rcx, rax               ; 1. arg: uchwyt z RAX
+    mov rdx, [rsp + 48]        ; 2. arg: przywrócony wskaźnik na tekst
+    mov r8,  [rsp + 56]        ; 3. arg: przywrócona długość tekstu
+    lea r9,  [rsp + 40]        ; 4. arg: adres na zmienną bytes_written
+    mov qword [rsp + 32], 0    ; 5. arg: lpOverlapped = NULL
+
+    call WriteFile
+
+    ; Sprzątamy stos i wracamy
+    add rsp, 64
+    ret
+
+print_decimal:
+    ; Wejście: RCX = liczba do wypisania (unsigned 64-bit)
+    push rdi
+    push rbp
+    mov rbp, rsp
+
+    ;push rax
+    ;push r9
+    ;push r8
+    ;push rcx
+    ;push rdx
+    ;push "a: "
+    ;movzx rcx, word [r10+14]
+    ;mov rdx, rsp
+    ;mov r8, 3
+    ;call print_decimal
+    ;pop rax
+    ;pop rdx
+    ;pop rcx
+    ;pop r8
+    ;pop r9
+    ;pop rax
+
+    ; kom if decimal is not working do kom like ";"
+    ;push rcx
+    ;mov rcx, rdx
+    ;mov rdx, 2
+    ;call write
+    ;pop rcx
+    ; end
+    
+    ; Zachowujemy rejestry, które zgodnie z Windows ABI musimy przywrócić przed wyjściem
+    push rbx
+    push r12
+    push rcx
+
+    mov rcx, rdx
+    mov rdx, r8
+    call write
+
+    pop rcx
+    
+    ; Rezerwujemy przestrzeń na stosie:
+    ; - 24 bajty na bufor tekstowy (max 20 cyfr + '\n' + dopełnienie)
+    ; - 32 bajty na shadow space dla funkcji 'write'
+    ; Razem: 56 bajtów. Stos pozostanie wyrównany do 16 bajtów.
+    sub rsp, 56
+    
+    ; Przygotowujemy wskaźnik końca bufora tekstowego (bufor zaczyna się powyżej shadow space)
+    ; Shadow space zajmuje [rsp] do [rsp+31], więc nasz bezpieczny bufor tekstowy umieścimy wyżej.
+    lea rdi, [rsp + 55]         ; RDI wskazuje na koniec zarezerwowanej przestrzeni bufora
+    mov byte [rdi], 10          ; Wstawiamy znak nowej linii '\n' (ASCII 10)
+    
+    mov rax, rcx                ; Przenosimy liczbę z RCX do RAX dla instrukcji 'div'
+    mov rbx, 10                 ; RBX = dzielnik (baza 10)
+    mov r12, 1                  ; R12 = licznik długości tekstu (zaczynamy od 1, bo mamy już '\n')
+
+.conversion_loop:
+    xor rdx, rdx                ; Zerujemy RDX przed dzieleniem (bardzo ważne!)
+    div rbx                     ; Dzielimy RDX:RAX przez 10. Wynik w RAX, reszta (cyfra) w RDX
+    
+    add dl, '0'                 ; Zamieniamy cyfrę (0-9) na znak ASCII
+    dec rdi                     ; Przesuwamy wskaźnik bufora o 1 bajt w lewo (w stronę niższych adresów)
+    mov [rdi], dl               ; Zapisujemy znak do bufora
+    inc r12                     ; Zwiększamy długość tekstu
+    
+    test rax, rax               ; Czy iloraz wynosi 0?
+    jnz .conversion_loop        ; Jeśli nie, pętla kręci się dalej
+
+    ; Przygotowanie argumentów do Twojej funkcji write(rcx=bufor, rdx=długość)
+    mov rcx, rdi                ; RCX = adres początku tekstu w buforze na stosie
+    mov rdx, r12                ; RDX = obliczona długość tekstu
+    
+    call write                  ; Wywołujemy Twoją funkcję wypisującą
+
+    ; Sprzątanie stosu i odtworzenie rejestrów (dokładnie w odwrotnej kolejności!)
+    add rsp, 56
+    pop r12
+    pop rbx
+    pop rbp
+    pop rdi
+    ret
+
+WindowProc:
+    push r10
+    
+; =========================================================================
+; Parametry wejściowe (zgodnie z Windows x64 ABI):
+; RCX = hWnd (Uchwyt okna - bierzemy go stąd!)
+; RDX = uMsg (np. WM_MOUSEMOVE)
+; R8  = wParam (stan klawiszy, ignorujemy)
+; R9  = lParam (Pozycja myszy: dolne 16-bit to X, górne 16-bit to Y)
+; =========================================================================
+
+    cmp edx, 1024
+    ja s_Windows
+
+    mov eax, edx
+    mov r10, [rel idtable]
+
+    jmp [r10 + rax * 8]
+
+s_Windows:
+    sub rsp, 32
+    call DefWindowProcW
+    add rsp, 32
+    pop r10
+    ret
+s_NULL: ; id 0x0000 = 0
+    mov rax, 0
+    pop r10
+    ret
+s_CREATE: ; id 0x0001 = 1
+    mov rax, 0
+    pop r10
+    ret
+s_DESTROY: ; id 0x0002 = 2
+    sub rsp, 32
+    mov ecx, 0
+    call PostQuitMessage
+    add rsp, 32
+    mov rax, 0
+    pop r10
+    ret
+s_SIZE: ; id 0x0005 = 5
+    cmp r8d, 1
+    je .minimalizedsreen
+    cmp r8d, 0
+    je .restored
+    cmp r8d, 2
+    je .maxed
+    jmp s_Windows
+
+.minimalizedsreen:
+    mov byte [minimalized], 1
+    xor rax, rax
+    pop r10
+    ret
+.restored:
+    mov byte [minimalized], 0
+    xor rax, rax
+    pop r10
+    ret
+.maxed:
+    mov byte [minimalized], 0
+    xor rax, rax
+    pop r10
+    ret
+s_Close: ; id 0x0010 = 16
+    ; windowshuldclose is the variable itself, not a pointer stored in it.
+    mov byte [rel windowshuldclose], 1
+    xor eax, eax
+    pop r10
+    ret
+s_NCCALCSIZE: ; id 0x0083 = 131
+    xor eax, eax
+    pop r10
+    ret
+s_NCHITTEST: ; id 0x0084 = 132
+    push r10
+    push rsi
+    push rdi
+
+    mov r10, r9
+    movzx rsi, r10w ; rsi = x
+    shr r10, 16
+    movzx rdi, r10w ; rdi = y
+
+    sub rsp, 40
+    mov rdx, [rect]
+    call GetWindowRect
+    ; od lewej sciany do dołu i z zgodnie z kierunkiem zegara
+    add rsp, 40
+    mov rdx, [rect]
+
+    sub rsp, 16
+    movzx ecx, byte [rel boundssize]
+    movsxd rax, dword [rdx] ; left
+    add rax, rcx
+    mov dword [rsp], eax
+    movsxd rax, dword [rdx+8] ; right
+    sub rax, rcx
+    mov dword [rsp+8], eax
+    inc rcx
+    shr rcx, 1
+    movsxd rax, dword [rdx+4] ; top
+    add rax, rcx
+    mov dword [rsp+4], eax
+    movsxd rax, dword [rdx+12] ; bottom
+    sub rax, rcx
+
+    cmp rdi, rax ; bottom
+    jge .chek_bottom
+    cmp edi, dword [rsp+4] ; top
+    jle .chek_top
+    cmp esi, dword [rsp+8] ; right
+    jge .exit_11
+    cmp esi, dword [rsp] ; left
+    jle .exit_10
+
+; somting
+    ; 20 HTCLOSE, 9 HTMAXBUTTON, 8 HTMINBUTTON, 2 HTCAPTION
+    ; Close window, full screen, minimalized window, move window
+    ; registers free: r10, rax, rdx???, r9???
+    ; registers full: RCX = hWnd, 
+    movzx rax, dword [rdx]
+    sub si, ax
+    movzx rax, dword [rdx+4]
+    sub di, ax
+
+    mov r10, [adrbox]
+    movzx rax, word [r10]
+    push rcx
+    sub rax, 2
+    mov rcx, 17
+    xor rdx, rdx
+    div rcx
+    mov rdx, rax
+    xor rax, rax
+    sub r10, 15
+    xor rcx, rcx
+.loop2:
+    cmp rax, rdx
+    jge .loop2end
+    inc rax
+    add r10, 17
+    cmp di, word [r10 + 14] ; bootom
+    jg .loop2
+    cmp si, word [r10] ; left
+    jl .loop2
+    cmp si, word [r10+8] ; right
+    jg .loop2
+    cmp di, word [r10+6] ; top
+    jl .loop2
+    movzx rax, byte [r10 + 16] ; type
+    ;push 'a'
+    ;mov rcx, rsp
+    ;mov rdx, 1
+    ;call write
+    ;pop rax
+    cmp rax, 2
+    mov rcx, 2
+    je .loop2
+    pop rcx
+    jmp .exit
+.loop2end:
+    cmp rcx, 0
+    je .end2
+    mov rax, rcx
+    pop rcx
+    jmp .exit
+
+.end2:
+    pop rcx
+;end
+
+    mov rax, 1
+    jmp .exit
+
+.chek_top:
+    cmp esi, dword [rsp+8]
+    jge .exit_14
+    cmp esi, dword [rsp]
+    jle .exit_13
+    jmp .exit_12
+.chek_bottom:
+    cmp esi, dword [rsp]
+    jle .exit_16
+    cmp esi, dword [rsp+8]
+    jge .exit_17
+    jmp .exit_15
+
+.exit_10:
+    mov rax, 10
+    jmp .exit
+.exit_11:
+    mov rax, 11
+    jmp .exit
+.exit_12:
+    mov rax, 12
+    jmp .exit
+.exit_13:
+    mov rax, 13
+    jmp .exit
+.exit_14:
+    mov rax, 14
+    jmp .exit
+.exit_15:
+    mov rax, 15
+    jmp .exit
+.exit_16:
+    mov rax, 16
+    jmp .exit
+.exit_17:
+    mov rax, 17
+    jmp .exit
+.out_window:
+    mov rax, 0 ; otside
+.exit:
+    add rsp, 16
+    pop rdi
+    pop rsi
+    pop r10
+    pop r10
+
+    ret
+
+s_ENTERSIZEMOVE: ; id 0x0231 = 561
+    mov rax, [sizechange]
+    mov byte [rax], 1
+    xor rax, rax
+    pop r10
+    ret
+
+s_EXITSIZEMOVE: ; id 0x0232 = 562
+    mov rax, [sizechange]
+    mov byte [rax], 0
+    xor rax, rax
+    pop r10
+    ret
+

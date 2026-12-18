@@ -1,0 +1,107 @@
+#pragma once
+
+
+#ifdef BPP_CORE_EXPORTS
+    #define BPP_CORE __declspec(dllexport)
+#else
+    #define BPP_CORE __declspec(dllimport)
+#endif
+
+#include <windows.h>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <optional>
+
+struct HWND__;
+typedef HWND__* HWND; // Local forward declaration used by the Win32 interface.
+
+struct Rect{
+    int16_t left[2];
+    int16_t top[2];
+    int16_t right[2];
+    int16_t bottom[2];
+}; 
+
+extern "C"{
+    BPP_CORE void WindowResizedCallback(bool* resized);
+    BPP_CORE void ibox(Rect* rect, int8_t type);
+}
+
+enum class WinResult{
+    FILE_SUCES = 0,
+    FILE_FAILURE_CREATEFILEA = 1,
+    FILE_WRONG_SIZE = 2,
+    FILE_READ_FAILURE = 3,
+    FILE_MAPPING_FAILURE = 4,
+    FILE_MAPPING_VIEW_FAILURE = 5,
+    HEAP_SUCES = 12,
+    HEAP_FAILURE_HEAP_HANDLE = 13,
+    HEAP_FAILURE_SIZE_0 = 14,
+    HEAP_FAILURE_ALLOCATION_FAILED = 15,
+    MAX_RESULT = 0x7FFFFFFF
+};
+// nwx - new window extensions
+namespace nwx {
+
+    namespace MouseCursor {
+        enum Type { Default, Hand, Crosshair, TextEdit, ResizeAll };
+    }
+
+    struct MappedView {
+        const char* data = nullptr;
+        size_t size = 0;
+
+        // Allow the mapped data to be viewed directly as a std::string_view.
+        operator std::string_view() const { return { data, size }; }
+    
+        // Provide convenient indexed access to the mapped file contents.
+        char operator[](size_t index) const { return data[index]; }
+        explicit operator bool() const { return data != nullptr; }
+
+        // Disable copying so two objects cannot unmap the same address.
+        MappedView() = default;
+        MappedView(const MappedView&) = delete;
+        MappedView& operator=(const MappedView&) = delete;
+
+        // Transfer ownership when returning the view from a function.
+        MappedView(MappedView&& other) noexcept : data(other.data), size(other.size) {
+            other.data = nullptr;
+            other.size = 0;
+        }
+
+        // Unmap the file view when this object is destroyed.
+        ~MappedView() {
+            if (data) {
+                UnmapViewOfFile(data);
+            }
+        }
+    };
+
+    // Use wide-character strings for Win32 window APIs.
+    inline HINSTANCE hInstance = GetModuleHandle(NULL);
+    extern "C" BPP_CORE uint8_t windowshuldclose;
+    extern "C" BPP_CORE uint8_t minimalized;
+    extern "C" BPP_CORE uint8_t boundssize;
+
+    BPP_CORE HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title);
+    BPP_CORE void GetWindowSize(HWND window, uint32_t* width, uint32_t* height);
+    BPP_CORE void NwxDestroyWindow(HWND hwnd);
+
+    BPP_CORE void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult& result);
+    
+    // Heap helpers used by stb_image and other callers.
+    BPP_CORE void NwxFreeHeap(void* ptr);
+    BPP_CORE void* NwxReAllocHeap(void* ptr, size_t new_size);
+    
+    // Adapt the allocator to stb_image's void*-only allocation callback.
+    BPP_CORE void* NwxAlocateHeapSTB(size_t BUFFER_SIZE);
+
+    BPP_CORE std::string NwxReadFile(const std::string& filename, std::optional<WinResult> result = std::nullopt);
+    BPP_CORE MappedView NwxReadfileMapped(const std::string& filename, std::optional<WinResult> result = std::nullopt);
+    BPP_CORE bool NwxWriteFile(const std::string& filename, const void* data, size_t size);
+
+    BPP_CORE uint32_t getfilesize(const std::string& filename, std::optional<WinResult> result = std::nullopt);
+
+    BPP_CORE void PollEvents();
+}
