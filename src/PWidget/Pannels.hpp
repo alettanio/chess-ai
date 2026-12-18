@@ -19,114 +19,11 @@
 #include <cmath>
 #include <memory>
 #include "Core/winApi32.hpp"
+#include "Core/DelegateCombinations.h"
 
 // Fundamental integral type aliases matching Unreal Engine conventions
 using int32 = int32_t;
 using uint32 = uint32_t;
-
-/**
- * @brief Multicast Delegate system supporting multi-listener event broadcasting.
- * 
- * Captures bound arguments by value (snapshot) at the moment of registration.
- * Even if external variables change later, the callback executes with the original values.
- */
-class FMulticastDelegate
-{
-private:
-    /** Internal list of type-erased parameterless callbacks. */
-    std::vector<std::function<void()>> InvocationList;
-
-public:
-    FMulticastDelegate() = default;
-
-    /**
-     * @brief Binds a free function, static function, or lambda to this delegate.
-     * 
-     * @tparam FuncType Callable type (function pointer, functor, or lambda).
-     * @tparam Args Variadic argument types to be captured by value.
-     * @param Func The callable target to execute when broadcast.
-     * @param args Constant snapshot values passed automatically into Func upon execution.
-     */
-    template<typename FuncType, typename... Args>
-    void Add(FuncType Func, Args... args)
-    {
-        InvocationList.push_back([Func, args...]() {
-            Func(args...);
-        });
-    }
-
-    /**
-     * @brief Binds a non-const member function of an object instance (Unreal-style AddDynamic).
-     * 
-     * @tparam T Class type of the target object.
-     * @tparam ParamTypes Formal parameter types expected by the member function.
-     * @tparam Args Argument types provided for value capture.
-     * @param UserObject Pointer to the instance on which the method will be called.
-     * @param Func Pointer to the member function (e.g., &MyClass::MyMethod).
-     * @param args Snapshot values captured by copy and passed to the method on Broadcast().
-     */
-    template<typename T, typename... ParamTypes, typename... Args>
-    void AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...), Args... args)
-    {
-        if (!UserObject || !Func) return;
-
-        InvocationList.push_back([UserObject, Func, args...]() {
-            (UserObject->*Func)(args...);
-        });
-    }
-
-    /**
-     * @brief Binds a const member function of an object instance (Unreal-style AddDynamic).
-     * 
-     * @tparam T Class type of the target object.
-     * @tparam ParamTypes Formal parameter types expected by the const member function.
-     * @tparam Args Argument types provided for value capture.
-     * @param UserObject Pointer to the instance on which the method will be called.
-     * @param Func Pointer to the const member function.
-     * @param args Snapshot values captured by copy and passed to the method on Broadcast().
-     */
-    template<typename T, typename... ParamTypes, typename... Args>
-    void AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...) const, Args... args)
-    {
-        if (!UserObject || !Func) return;
-
-        InvocationList.push_back([UserObject, Func, args...]() {
-            (UserObject->*Func)(args...);
-        });
-    }
-
-    /**
-     * @brief Checks whether any listeners are currently bound to this delegate.
-     * @return true if at least one callback is bound, false otherwise.
-     */
-    bool IsBound() const
-    {
-        return !InvocationList.empty();
-    }
-
-    /**
-     * @brief Removes all bound functions and lambdas from the invocation list.
-     */
-    void Clear()
-    {
-        InvocationList.clear();
-    }
-
-    /**
-     * @brief Executes all bound callbacks sequentially with their captured arguments.
-     */
-    void Broadcast() const
-    {
-        for (const auto& Func : InvocationList)
-        {
-            if (Func) Func();
-        }
-    }
-};
-
-/** Macro helper for declaring strongly-typed multicast event classes. */
-#define DECLARE_DYNAMIC_MULTICAST_DELEGATE(DelegateName) \
-    class DelegateName : public FMulticastDelegate {};
 
 // Standard UI Button Event Delegates
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonClickedEvent);
