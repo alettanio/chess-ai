@@ -97,11 +97,11 @@ namespace nwx {
     // Adapt the allocator to stb_image's void*-only allocation callback.
     BPP_CORE void* NwxAlocateHeapSTB(size_t BUFFER_SIZE);
 
-    BPP_CORE std::string NwxReadFile(const std::string& filename, std::optional<WinResult> result = std::nullopt);
-    BPP_CORE MappedView NwxReadfileMapped(const std::string& filename, std::optional<WinResult> result = std::nullopt);
+    BPP_CORE std::string NwxReadFile(const std::string& filename, WinResult* result = nullptr);
+    BPP_CORE MappedView NwxReadfileMapped(const std::string& filename, WinResult* result = nullptr);
     BPP_CORE bool NwxWriteFile(const std::string& filename, const void* data, size_t size);
 
-    BPP_CORE uint32_t getfilesize(const std::string& filename, std::optional<WinResult> result = std::nullopt);
+    BPP_CORE uint32_t getfilesize(const std::string& filename, WinResult* result = nullptr);
 
     BPP_CORE void PollEvents();
 }

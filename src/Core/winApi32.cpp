@@ -3,6 +3,7 @@
 
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
+#include "inputs.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <iostream>
@@ -110,7 +111,7 @@ namespace nwx {
         return handlf;
     }
 
-    MappedView NwxReadfileMapped(const std::string& filename, std::optional<WinResult> result) {
+    MappedView NwxReadfileMapped(const std::string& filename, WinResult* result) {
         HANDLE hFile = CreateFileA(
             filename.c_str(),
             GENERIC_READ,
@@ -122,7 +123,7 @@ namespace nwx {
         );
 
         if (hFile == INVALID_HANDLE_VALUE) {
-            if(result.has_value()){
+            if(result != nullptr){
                 result = WinResult::FILE_FAILURE_CREATEFILEA;
             }else{
                 LOG_ERR("Nie można otworzyć pliku: " + filename);
@@ -133,7 +134,7 @@ namespace nwx {
         LARGE_INTEGER fileSize;
         if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart == 0) {
             CloseHandle(hFile);
-            if(result.has_value()){
+            if(result != nullptr){
                 result = WinResult::FILE_WRONG_SIZE;
             }else{
                 LOG_ERR("Błąd rozmiaru lub pusty plik: " + filename);
@@ -147,7 +148,7 @@ namespace nwx {
         CloseHandle(hFile);
 
         if (!hMapping) {
-            if(result.has_value()){
+            if(result != nullptr){
                 result = WinResult::FILE_MAPPING_FAILURE;
             }else{
                 LOG_ERR("Błąd CreateFileMappingA: " + filename);
@@ -161,7 +162,7 @@ namespace nwx {
         CloseHandle(hMapping);
 
         if (!ptr) {
-            if(result.has_value()){
+            if(result != nullptr){
                 result = WinResult::FILE_MAPPING_VIEW_FAILURE;
             }else{
                 LOG_ERR("Błąd MapViewOfFile: " + filename);
@@ -172,17 +173,17 @@ namespace nwx {
         MappedView view;
         view.data = ptr;
         view.size = static_cast<size_t>(fileSize.QuadPart);
-        if(result.has_value()){
+        if(result != nullptr){
         result = WinResult::FILE_SUCES;
         }
         return view;
     }
 
-    uint32_t getfilesize(const std::string& filename, std::optional<WinResult> result) {
+    uint32_t getfilesize(const std::string& filename, WinResult* result) {
         HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_READ, FILE_SHARE_READ,
                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
-            if (result) *result = WinResult::FILE_FAILURE_CREATEFILEA;
+            if (result != nullptr) result = WinResult::FILE_FAILURE_CREATEFILEA;
             return 0;
         }
 
@@ -191,17 +192,17 @@ namespace nwx {
         CloseHandle(hFile);
         if (!sizeOK || fileSize.QuadPart <= 0 ||
             static_cast<unsigned long long>(fileSize.QuadPart) > UINT32_MAX) {
-            if (result) *result = WinResult::FILE_WRONG_SIZE;
+            if (result != nullptr) result = WinResult::FILE_WRONG_SIZE;
             return 0;
         }
 
-        if (result) *result = WinResult::FILE_SUCES;
+        if (result != nullptr) result = WinResult::FILE_SUCES;
         return static_cast<uint32_t>(fileSize.QuadPart);
     }
 
-    std::string NwxReadFile(const std::string& filename, std::optional<WinResult> result) {
+    std::string NwxReadFile(const std::string& filename, WinResult* result) {
         HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
             if (result) *result = WinResult::FILE_FAILURE_CREATEFILEA;
             return {};
@@ -225,9 +226,11 @@ namespace nwx {
             if (result) *result = WinResult::FILE_READ_FAILURE;
             return {};
         }
-        if (result) *result = WinResult::FILE_SUCES;
+    
+        if (result) *result = WinResult::FILE_SUCES; // literówka w nazwie enuma? (SUCCESS)
         return buffer;
     }
+
 
     bool NwxWriteFile(const std::string& filename, const void* data, size_t size) {
         if ((data == nullptr && size != 0) || size > MAXDWORD) return false;
@@ -262,6 +265,7 @@ namespace nwx {
 
     void PollEvents() {
         MSG msg{};
+        
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
                 windowshuldclose = true;
