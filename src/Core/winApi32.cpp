@@ -1,8 +1,5 @@
 #include "Core/winApi32.hpp"
 #include "Core/Logger.hpp"
-
-#define VK_USE_PLATFORM_WIN32_KHR
-#include <vulkan/vulkan.h>
 #include "inputs.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -53,15 +50,38 @@ namespace nwx {
         return hwnd;
     }
 
-    void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult& result){
+    void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
         if (heapHandle == NULL) {
             heapHandle = GetProcessHeap();
-            if (heapHandle == NULL) { result = WinResult::HEAP_FAILURE_HEAP_HANDLE; return nullptr; }
+            if (heapHandle == NULL) {
+                if (result != nullptr){
+                    *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
+                }else{
+                    // LOG_OUT
+                }
+                return nullptr; 
+            }
         }
-        if (BUFFER_SIZE == 0) { result = WinResult::HEAP_FAILURE_SIZE_0; return nullptr; }
+        if (BUFFER_SIZE == 0) { 
+            if (result != nullptr){
+                *result = WinResult::HEAP_FAILURE_SIZE_0;
+            }else{
+                // LOG_OUT
+            }
+            return nullptr; 
+        }
         void* alloc = HeapAlloc(heapHandle, HEAP_ZERO_MEMORY, BUFFER_SIZE);
-        if (alloc == NULL) { result = WinResult::HEAP_FAILURE_ALLOCATION_FAILED; return nullptr; }
-        result = WinResult::HEAP_SUCES;
+        if (alloc == NULL) {
+            if (result != nullptr){ 
+                *result = WinResult::HEAP_FAILURE_ALLOCATION_FAILED; 
+            }else{
+                // LOG_OUT
+            }
+            return nullptr; 
+        }
+        if (result != nullptr){
+            *result = WinResult::HEAP_SUCES;
+        }
         return alloc;
     }
 
@@ -84,7 +104,7 @@ namespace nwx {
         
         if (ptr == nullptr) {
             WinResult res;
-            return NwxAlocateHeap(new_size, res);
+            return NwxAlocateHeap(new_size, &res);
         }
         
         if (new_size == 0) {
@@ -95,19 +115,20 @@ namespace nwx {
         return HeapReAlloc(heapHandle, HEAP_ZERO_MEMORY, ptr, new_size);
     }
 
-    void* NwxAlocateHeapSTB(size_t BUFFER_SIZE) {
-        WinResult res;
-        return NwxAlocateHeap(BUFFER_SIZE, res);
-    }
-
-    HANDLE NwxCreateFilePointer(const char* filename, WinResult& result){
+    HANDLE NwxCreateFilePointer(const char* filename, WinResult* result){
         HANDLE handlf = CreateFileA(filename, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if(handlf == INVALID_HANDLE_VALUE){
-            result = WinResult::FILE_FAILURE_CREATEFILEA;
-            return 0;
+            if (result != nullptr){
+                *result = WinResult::FILE_FAILURE_CREATEFILEA;
+            }else{
+                // LOG_OUT
+            }
+            return INVALID_HANDLE_VALUE;
         }
         SetFilePointer(handlf, 0, NULL, FILE_END);
-        result = WinResult::FILE_SUCES;
+        if (result != nullptr){
+            *result = WinResult::FILE_SUCES;
+        }
         return handlf;
     }
 
@@ -124,7 +145,7 @@ namespace nwx {
 
         if (hFile == INVALID_HANDLE_VALUE) {
             if(result != nullptr){
-                result = WinResult::FILE_FAILURE_CREATEFILEA;
+                *result = WinResult::FILE_FAILURE_CREATEFILEA;
             }else{
                 LOG_ERR("Nie można otworzyć pliku: " + filename);
             }
@@ -135,7 +156,7 @@ namespace nwx {
         if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart == 0) {
             CloseHandle(hFile);
             if(result != nullptr){
-                result = WinResult::FILE_WRONG_SIZE;
+                *result = WinResult::FILE_WRONG_SIZE;
             }else{
                 LOG_ERR("Błąd rozmiaru lub pusty plik: " + filename);
             }
@@ -149,7 +170,7 @@ namespace nwx {
 
         if (!hMapping) {
             if(result != nullptr){
-                result = WinResult::FILE_MAPPING_FAILURE;
+                *result = WinResult::FILE_MAPPING_FAILURE;
             }else{
                 LOG_ERR("Błąd CreateFileMappingA: " + filename);
             }
@@ -163,7 +184,7 @@ namespace nwx {
 
         if (!ptr) {
             if(result != nullptr){
-                result = WinResult::FILE_MAPPING_VIEW_FAILURE;
+                *result = WinResult::FILE_MAPPING_VIEW_FAILURE;
             }else{
                 LOG_ERR("Błąd MapViewOfFile: " + filename);
             }
@@ -174,7 +195,7 @@ namespace nwx {
         view.data = ptr;
         view.size = static_cast<size_t>(fileSize.QuadPart);
         if(result != nullptr){
-        result = WinResult::FILE_SUCES;
+            *result = WinResult::FILE_SUCES;
         }
         return view;
     }
@@ -183,7 +204,7 @@ namespace nwx {
         HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_READ, FILE_SHARE_READ,
                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
-            if (result != nullptr) result = WinResult::FILE_FAILURE_CREATEFILEA;
+            if (result != nullptr) *result = WinResult::FILE_FAILURE_CREATEFILEA;
             return 0;
         }
 
@@ -192,11 +213,11 @@ namespace nwx {
         CloseHandle(hFile);
         if (!sizeOK || fileSize.QuadPart <= 0 ||
             static_cast<unsigned long long>(fileSize.QuadPart) > UINT32_MAX) {
-            if (result != nullptr) result = WinResult::FILE_WRONG_SIZE;
+            if (result != nullptr) *result = WinResult::FILE_WRONG_SIZE;
             return 0;
         }
 
-        if (result != nullptr) result = WinResult::FILE_SUCES;
+        if (result != nullptr) *result = WinResult::FILE_SUCES;
         return static_cast<uint32_t>(fileSize.QuadPart);
     }
 

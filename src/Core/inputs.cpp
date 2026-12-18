@@ -16,7 +16,7 @@ namespace std {
 namespace BPP {
     namespace inputs {
 
-        std::vector<InputMsg> keys;
+        extern "C" std::vector<InputMsg> keys;
         std::unordered_map<InputMsg, FUNC> lupfunction;
 
         void GetInput(bool get, InputMsg* a) {
