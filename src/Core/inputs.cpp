@@ -1,6 +1,7 @@
 #include "inputs.hpp"
+#include "Containers/array.hpp"
 #include <unordered_map>
-#include <vector>
+
 
 namespace std {
     template <>
@@ -16,19 +17,19 @@ namespace std {
 namespace BPP {
     namespace inputs {
 
-        extern "C" std::vector<InputMsg> keys;
+        extern "C" TArray<InputMsg> keys;
         std::unordered_map<InputMsg, FUNC> lupfunction;
 
         void GetInput(bool get, InputMsg* a) {
-            if (get && a != nullptr && !keys.empty()) {
+            if (get && a != nullptr && !keys.isempty()) {
                 *a = keys[0];
                 
-                size_t size = keys.size();
-                for (size_t i = 0; i < size; i++) {
+                size_t size = keys.num();
+                for (int i = 0; i < size; i++) {
                     if (keys[i].type == InputType::NONE) break;
                     if (i + 1 == size) {
                         keys[i] = {};
-                    } else {
+                    }else {
                         keys[i] = keys[i + 1];
                     }
                 }
@@ -37,7 +38,7 @@ namespace BPP {
                 return;
             }
 
-            for(int i = 0; i < keys.size();i++){
+            for(int i = 0; i < keys.num();i++){
                 if(keys[i].type == InputType::NONE) break;
 
                 auto it = lupfunction.find(keys[i]);

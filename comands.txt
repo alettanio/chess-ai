@@ -1,0 +1,4 @@
+
+git checkout -b nazwa-nowej-galezi && git add . && git commit -m "Opis moich zmian" && gh pr create --fill
+
+git checkout main && git pull && git branch -d core-update

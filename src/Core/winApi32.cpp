@@ -15,14 +15,30 @@ namespace nwx {
     HANDLE heapHandle = 0;
 
     extern "C" {
-        void createheap();
-        void freeheap();
+        void init();
+        void destroy();
         LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    }
+
+    extern "C" {
+        void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result);
+        extern "C" void NwxFreeHeap(void* ptr);
+    }
+
+    void Nwxinit(WinResult* result) {
+        heapHandle = GetProcessHeap();
+        if (heapHandle == NULL) {
+            if (result != nullptr){
+                *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
+            }else{
+                // LOG_OUT
+            }
+        }
     }
 
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
-        createheap();
+        init();
 
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -51,25 +67,6 @@ namespace nwx {
     }
 
     void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
-        if (heapHandle == NULL) {
-            heapHandle = GetProcessHeap();
-            if (heapHandle == NULL) {
-                if (result != nullptr){
-                    *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
-                }else{
-                    // LOG_OUT
-                }
-                return nullptr; 
-            }
-        }
-        if (BUFFER_SIZE == 0) { 
-            if (result != nullptr){
-                *result = WinResult::HEAP_FAILURE_SIZE_0;
-            }else{
-                // LOG_OUT
-            }
-            return nullptr; 
-        }
         void* alloc = HeapAlloc(heapHandle, HEAP_ZERO_MEMORY, BUFFER_SIZE);
         if (alloc == NULL) {
             if (result != nullptr){ 
@@ -87,21 +84,11 @@ namespace nwx {
 
     void NwxFreeHeap(void* ptr) {
         if (ptr != nullptr) {
-            if (heapHandle == NULL) {
-                heapHandle = GetProcessHeap();
-            }
-            if (heapHandle != NULL) {
-                HeapFree(heapHandle, 0, ptr);
-            }
+            HeapFree(heapHandle, 0, ptr);
         }
     }
 
-    void* NwxReAllocHeap(void* ptr, size_t new_size) {
-        if (heapHandle == NULL) {
-            heapHandle = GetProcessHeap();
-            if (heapHandle == NULL) return nullptr;
-        }
-        
+    void* NwxReAllocHeap(void* ptr, size_t new_size) {        
         if (ptr == nullptr) {
             WinResult res;
             return NwxAlocateHeap(new_size, &res);

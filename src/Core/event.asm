@@ -4,6 +4,7 @@ default rel
 extern GetProcessHeap, HeapAlloc, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, HeapReAlloc
 extern GetStdHandle, WriteFile
 extern windowshuldclose, minimalized, boundssize
+extern NwxAlocateHeap, NwxFreeHeap
 extern keys
 
 section .data
@@ -15,8 +16,8 @@ adrbox dq 0
 
 section .text
 global WindowProc
-global createheap
-global freeheap
+global init
+global destroy
 global WindowResizedCallbackImpl
 global iboxImpl
 
@@ -63,9 +64,11 @@ WindowResizedCallbackImpl:
     mov [sizechange], rcx
     ret
 
-createheap:
+init:
     push r10
     sub rsp, 40
+
+    
     
     call GetProcessHeap
     push rax
@@ -127,7 +130,7 @@ createheap:
     pop r10
     ret
 
-freeheap:
+destroy:
     sub rsp, 40
 
     call GetProcessHeap
@@ -490,4 +493,12 @@ s_EXITSIZEMOVE: ; id 0x0232 = 562
     xor rax, rax
     pop r10
     ret
+
+s_KEYDOWN:
+
+s_KEYUP:
+
+s_SYSKEYDOWN:
+
+s_SYSKEYUP:
 
