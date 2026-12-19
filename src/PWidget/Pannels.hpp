@@ -22,10 +22,6 @@
 #include "Core/DelegateCombinations.h"
 #include "Core/Containers/array.hpp"
 
-// Fundamental integral type aliases matching Unreal Engine conventions
-using int32 = int32_t;
-using uint32 = uint32_t;
-
 // Standard UI Button Event Delegates
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonClickedEvent);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonPressedEvent);

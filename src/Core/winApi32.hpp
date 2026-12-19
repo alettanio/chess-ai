@@ -44,6 +44,8 @@ enum class WinResult{
 // nwx - new window extensions
 namespace nwx {
 
+    BPP_CORE void Nwxinit(WinResult* result = nullptr);
+
     namespace MouseCursor {
         enum Type { Default, Hand, Crosshair, TextEdit, ResizeAll };
     }
@@ -88,8 +90,10 @@ namespace nwx {
     BPP_CORE void GetWindowSize(HWND window, uint32_t* width, uint32_t* height);
     BPP_CORE void NwxDestroyWindow(HWND hwnd);
 
-    BPP_CORE void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result = nullptr);
-    BPP_CORE void NwxFreeHeap(void* ptr);
+    extern "C" {
+        BPP_CORE void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result = (WinResult *)nullptr);
+        BPP_CORE void NwxFreeHeap(void* ptr);
+    }
     BPP_CORE void* NwxReAllocHeap(void* ptr, size_t new_size);
 
     BPP_CORE std::string NwxReadFile(const std::string& filename, WinResult* result = nullptr);

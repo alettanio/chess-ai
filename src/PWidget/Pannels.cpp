@@ -1,4 +1,5 @@
 #include "PWidget/Pannels.hpp"
+#include "Core/Containers/array.hpp"
 
 namespace BPP {
 
@@ -154,7 +155,7 @@ PanelSlot* Panel::AddChild(Widget* Content)
     NewSlot->Content = Content;
     Content->Slot = NewSlot;
 
-    Slots.Add(NewSlot);
+    Slots.add(NewSlot);
     return NewSlot;
 }
 
@@ -176,7 +177,7 @@ PanelSlot* Panel::AttachChild(Widget* Content, PanelSlot* Slot)
     Slot->Parent = this;
     Slot->Content = Content;
     Content->Slot = Slot;
-    Slots.Add(Slot);
+    Slots.add(Slot);
     return Slot;
 }
 
@@ -184,12 +185,12 @@ bool Panel::RemoveChild(Widget* Content)
 {
     if (!Content) return false;
 
-    for (int32 i = 0; i < Slots.Num(); ++i)
+    for (int32 i = 0; i < Slots.num(); ++i)
     {
         if (Slots[i]->Content == Content)
         {
             delete Slots[i];
-            Slots.RemoveAt(i);
+            Slots.removeat(i);
             Content->Slot = nullptr;
             return true;
         }
@@ -199,7 +200,7 @@ bool Panel::RemoveChild(Widget* Content)
 
 void Panel::ClearChildren()
 {
-    for (int32 i = 0; i < Slots.Num(); ++i)
+    for (int32 i = 0; i < Slots.num(); ++i)
     {
         if (Slots[i]->Content)
         {
@@ -209,17 +210,17 @@ void Panel::ClearChildren()
         }
         delete Slots[i];
     }
-    Slots.Empty();
+    Slots.empty();
 }
 
 int32 Panel::GetChildrenCount() const
 {
-    return Slots.Num();
+    return Slots.num();
 }
 
 Widget* Panel::GetChildAt(int32 Index) const
 {
-    return Slots.IsValidIndex(Index) ? Slots[Index]->Content : nullptr;
+    return Slots.isvalidindex(Index) ? Slots[Index]->Content : nullptr;
 }
 
 // ============================================================================
@@ -241,7 +242,7 @@ CanvasPanelSlot* CanvasPanel::AddChildToCanvas(Widget* Content)
     NewSlot->Content = Content;
     Content->Slot = NewSlot;
 
-    Slots.Add(NewSlot);
+    Slots.add(NewSlot);
     return NewSlot;
 }
 
@@ -344,8 +345,8 @@ FRect CalculateChildGeometry(
     const int32 ColSpan = (std::max)(1, Slot.ColumnSpan);
     const int32 RowSpan = (std::max)(1, Slot.RowSpan);
 
-    int32 NumCols = (std::max)(Grid.ColumnFill.Num(), TargetCol + ColSpan);
-    int32 NumRows = (std::max)(Grid.RowFill.Num(), TargetRow + RowSpan);
+    int32 NumCols = (std::max)(Grid.ColumnFill.num(), TargetCol + ColSpan);
+    int32 NumRows = (std::max)(Grid.RowFill.num(), TargetRow + RowSpan);
 
     for (int32 i = 0; i < Grid.GetChildrenCount(); ++i)
     {
@@ -365,7 +366,7 @@ FRect CalculateChildGeometry(
     float TotalColWeight = 0.0f;
     for (int32 c = 0; c < NumCols; ++c)
     {
-        const float w = (c < Grid.ColumnFill.Num() && Grid.ColumnFill[c] > 0.0f)
+        const float w = (c < Grid.ColumnFill.num() && Grid.ColumnFill[c] > 0.0f)
             ? Grid.ColumnFill[c]
             : 0.0f;
         ColWeights[static_cast<std::size_t>(c)] = w;
@@ -382,7 +383,7 @@ FRect CalculateChildGeometry(
     float TotalRowWeight = 0.0f;
     for (int32 r = 0; r < NumRows; ++r)
     {
-        const float w = (r < Grid.RowFill.Num() && Grid.RowFill[r] > 0.0f)
+        const float w = (r < Grid.RowFill.num() && Grid.RowFill[r] > 0.0f)
             ? Grid.RowFill[r]
             : 0.0f;
         RowWeights[static_cast<std::size_t>(r)] = w;
@@ -665,8 +666,8 @@ void GridPanel::SetColumnFill(int32 ColumnIndex, float Coefficient)
     if (ColumnIndex < 0)
         return;
 
-    while (ColumnFill.Num() <= ColumnIndex)
-        ColumnFill.Add(0.0f);
+    while (ColumnFill.num() <= ColumnIndex)
+        ColumnFill.add(0.0f);
 
     ColumnFill[ColumnIndex] = Coefficient;
 }
@@ -676,8 +677,8 @@ void GridPanel::SetRowFill(int32 RowIndex, float Coefficient)
     if (RowIndex < 0)
         return;
 
-    while (RowFill.Num() <= RowIndex)
-        RowFill.Add(0.0f);
+    while (RowFill.num() <= RowIndex)
+        RowFill.add(0.0f);
 
     RowFill[RowIndex] = Coefficient;
 }
@@ -723,7 +724,7 @@ HorizontalBoxSlot* HorizontalBox::AddChildToHorizontalBox(Widget* Content)
 
 const HorizontalBoxSlot* HorizontalBox::GetHorizontalBoxSlotAt(int32 Index) const
 {
-    if (Index < 0 || Index >= Slots.Num())
+    if (Index < 0 || Index >= Slots.num())
         return nullptr;
 
     return dynamic_cast<const HorizontalBoxSlot*>(Slots[Index]);
@@ -814,7 +815,7 @@ void CheckBox::ToggleCheckedState()
 
 void ComboBoxString::AddOption(const std::string& Option)
 {
-    Options.Add(Option);
+    Options.add(Option);
 }
 
 bool ComboBoxString::RemoveOption(const std::string& Option)
@@ -823,7 +824,7 @@ bool ComboBoxString::RemoveOption(const std::string& Option)
     if (Index < 0)
         return false;
 
-    Options.RemoveAt(Index);
+    Options.removeat(Index);
 
     if (SelectedIndex == Index)
     {
@@ -839,7 +840,7 @@ bool ComboBoxString::RemoveOption(const std::string& Option)
 
 int32 ComboBoxString::FindOptionIndex(const std::string& Option) const
 {
-    for (int32 i = 0; i < Options.Num(); ++i)
+    for (int32 i = 0; i < Options.num(); ++i)
     {
         if (Options[i] == Option)
             return i;
@@ -849,7 +850,7 @@ int32 ComboBoxString::FindOptionIndex(const std::string& Option) const
 
 std::string ComboBoxString::GetOptionAtIndex(int32 Index) const
 {
-    if (Index < 0 || Index >= Options.Num())
+    if (Index < 0 || Index >= Options.num())
         return {};
 
     return Options[Index];
@@ -857,7 +858,7 @@ std::string ComboBoxString::GetOptionAtIndex(int32 Index) const
 
 void ComboBoxString::ClearOptions()
 {
-    Options.Empty();
+    Options.empty();
     SelectedIndex = -1;
 }
 
@@ -878,7 +879,7 @@ bool ComboBoxString::SetSelectedOption(const std::string& Option)
 
 void ComboBoxString::SetSelectedIndex(int32 Index)
 {
-    if (Index < -1 || Index >= Options.Num())
+    if (Index < -1 || Index >= Options.num())
         return;
 
     if (SelectedIndex != Index)
@@ -900,7 +901,7 @@ int32 ComboBoxString::GetSelectedIndex() const
 
 int32 ComboBoxString::GetOptionCount() const
 {
-    return Options.Num();
+    return Options.num();
 }
 
 // -----------------------------------------------------------------------------
