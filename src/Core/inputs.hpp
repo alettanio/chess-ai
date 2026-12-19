@@ -3,6 +3,13 @@
 #include <cstdint>
 #include "DelegateCombinations.h"
 
+#ifdef XBUTTON1
+#undef XBUTTON1
+#endif
+#ifdef XBUTTON2
+#undef XBUTTON2
+#endif
+
 namespace BPP {
     namespace inputs {
         enum class InputType : uint8_t

@@ -1,4 +1,3 @@
-#include <glm/glm.hpp>
 #include "Core/Functions.hpp"
 
 union uif32

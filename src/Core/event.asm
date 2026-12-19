@@ -10,7 +10,6 @@ extern keys
 section .data
 idtable dq 0
 rect dq 0
-height dd 0
 sizechange dq 0 ; addres
 adrbox dq 0
 
@@ -65,16 +64,35 @@ WindowResizedCallbackImpl:
     ret
 
 init:
+    ; functions
+    ; rcx
+    ; rdx
+    ; r8
+    ; r9
+    ; stack
     push r10
     sub rsp, 40
 
-    
-    
+    mov rcx, 8200 ; size 1025*8 max 1024
+    xor rdx, rdx
+    call NwxAlocateHeap
+    mov [idtable], rax
+    push rax
+    mov rcx, 16
+    xor rdx, rdx
+    call NwxAlocateHeap
+    mov [rect], rax
+    mov rcx, 2
+    xor rdx, rdx
+    call NwxAlocateHeap
+    mov [adrbox], rax
+
+%if 0
     call GetProcessHeap
     push rax
     mov rcx, rax 
     mov rdx, 8 ; flaga
-    mov r8, 8200  ; rozmiar 1025*8 max 1024
+    mov r8, 8200
     call HeapAlloc
     mov [idtable], rax
     push rax
@@ -92,6 +110,9 @@ init:
     mov r8, 2
     call HeapAlloc
     mov [adrbox], rax
+
+%endif
+
     mov word [rax], 2
     pop rax
 
@@ -122,6 +143,33 @@ init:
     mov [rax + 131*8], rdx
     lea rdx, [s_NCHITTEST]
     mov [rax + 132*8], rdx
+    ; inputs
+    lea rdx, [s_KEYDOWN]
+    mov [rax + 256*8], rdx
+    lea rdx, [s_KEYUP]
+    mov [rax + 257*8], rdx
+    lea rdx, [s_SYSKEYDOWN]
+    mov [rax + 260*8], rdx
+    lea rdx, [s_SYSKEYUP]
+    mov [rax + 261*8], rdx
+    ; inputs mouse
+    lea rdx, [s_LBUTTONDOWN]
+    mov [rax + 513*8], rdx
+    lea rdx, [s_LBUTTONUP]
+    mov [rax + 514*8], rdx
+    lea rdx, [s_RBUTTONDOWN]
+    mov [rax + 516*8], rdx
+    lea rdx, [s_RBUTTONUP]
+    mov [rax + 517*8], rdx
+    lea rdx, [s_MBUTTONDOWN]
+    mov [rax + 519*8], rdx
+    lea rdx, [s_MBUTTONUP]
+    mov [rax + 520*8], rdx
+    lea rdx, [s_XBUTTONDOWN]
+    mov [rax + 523*8], rdx
+    lea rdx, [s_XBUTTONUP]
+    mov [rax + 524*8], rdx
+    ;end
     lea rdx, [s_ENTERSIZEMOVE]
     mov [rax + 561*8], rdx
     lea rdx, [s_EXITSIZEMOVE]
@@ -263,7 +311,7 @@ WindowProc:
 ; Parametry wejściowe (zgodnie z Windows x64 ABI):
 ; RCX = hWnd (Uchwyt okna - bierzemy go stąd!)
 ; RDX = uMsg (np. WM_MOUSEMOVE)
-; R8  = wParam (stan klawiszy, ignorujemy)
+; R8  = wParam (keys on keyboard)
 ; R9  = lParam (Pozycja myszy: dolne 16-bit to X, górne 16-bit to Y)
 ; =========================================================================
 
@@ -494,11 +542,28 @@ s_EXITSIZEMOVE: ; id 0x0232 = 562
     pop r10
     ret
 
-s_KEYDOWN:
+s_KEYDOWN: ; id 0x0100 = 256
+    cmp r8, 
 
-s_KEYUP:
 
-s_SYSKEYDOWN:
+s_KEYUP: ; id 0x0101 = 257
 
-s_SYSKEYUP:
+s_SYSKEYDOWN: ; id 0x0104 = 260
 
+s_SYSKEYUP: ; id 0x0105 = 261
+
+s_LBUTTONDOWN: ; id 0x0201 = 513
+
+s_LBUTTONUP: ; id 0x0202 = 514
+
+s_RBUTTONDOWN: ; id 0x0204 = 516
+
+s_RBUTTONUP: ; id 0x0205 = 517
+
+s_MBUTTONDOWN: ; id 0x0207 = 519
+
+s_MBUTTONUP: ; id 0x0208 = 520
+
+s_XBUTTONDOWN: ; id 0x020B = 523
+
+s_XBUTTONUP: ; id 0x020C = 524
