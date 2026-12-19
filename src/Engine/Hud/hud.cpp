@@ -70,7 +70,7 @@ namespace BPP {
 
     HudDraw InitHud(const std::string& filename, HResult& result) {
         WinResult result2 = WinResult::FILE_READ_FAILURE;
-        auto mapped = nwx::NwxReadfileMapped(filename, result2);
+        auto mapped = nwx::NwxReadfileMapped(filename, &result2);
         
         // Check file access errors.
         if (result2 == WinResult::FILE_FAILURE_CREATEFILEA) {
