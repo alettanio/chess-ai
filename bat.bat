@@ -127,7 +127,7 @@ if not exist event.obj (
         exit /b 1
     )
 )
-set "core_files=src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp"
+set "core_files=src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
 g++ -std=c++17 -O3 -shared -DBPP_CORE_EXPORTS %core_files% event.obj -o Core.dll %INC% %LIBS% %SYS_LIBS% -Wl,--out-implib,libCore.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji Core.dll

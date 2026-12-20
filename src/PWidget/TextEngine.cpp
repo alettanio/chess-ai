@@ -133,7 +133,7 @@ static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint,
     return true;
 }
 
-// FUNKCJA 1
+// Load the font atlas and upload it to the engine.
 FontAtlas LoadFontAtlas(
     ITextEngine& engine,
     const std::string& fontPath,
@@ -204,7 +204,7 @@ FontAtlas LoadFontAtlas(
 
     DeleteDC(hdc);
 
-    // Przesłanie do Engine.cpp (nowa tekstura na GPU)
+    // Upload the new font texture to the engine.
     atlas.textureID = engine.uploadFontTexture(
         atlas.pixels.data(),
         atlas.width,
@@ -215,7 +215,7 @@ FontAtlas LoadFontAtlas(
     return atlas;
 }
 
-// FUNKCJA 2
+// Rasterize missing glyphs and generate HUD vertices.
 void ProcessTextAndGenerateHUD(
     ITextEngine& engine,
     FontAtlas& atlas,
@@ -231,7 +231,7 @@ void ProcessTextAndGenerateHUD(
     float fontSize = fontInfo.Size > 0.0f ? fontInfo.Size : 12.0f;
     uint32_t sizeKey = MakeSizeKey(fontSize);
 
-    // 1. Sprawdzenie brakujących znaków
+    // 1. Find codepoints that are missing from the atlas.
     std::vector<uint32_t> missingCodepoints;
     const char* ptr = textUtf8.c_str();
     const char* end = ptr + textUtf8.size();
@@ -244,7 +244,7 @@ void ProcessTextAndGenerateHUD(
         }
     }
 
-    // 2. Jeśli brakuje znaków, dorysuj i zaktualizuj GPU
+    // 2. Rasterize missing glyphs and update the GPU texture.
     if (!missingCodepoints.empty()) {
         HDC hdc = CreateCompatibleDC(NULL);
         LOGFONTW lf{};
@@ -263,7 +263,7 @@ void ProcessTextAndGenerateHUD(
         DeleteObject(hFont);
         DeleteDC(hdc);
 
-        // Aktualizacja tekstury na GPU (podanie istniejącego textureID)
+        // Update the existing GPU texture using its current texture ID.
         atlas.textureID = engine.uploadFontTexture(
             atlas.pixels.data(),
             atlas.width,
@@ -272,7 +272,7 @@ void ProcessTextAndGenerateHUD(
         );
     }
 
-    // 3. Generowanie wierzchołków Vertex_hud
+    // 3. Generate Vertex_hud vertices and indices.
     float penX = pos.x;
     float penY = pos.y + fontSize;
 
@@ -303,7 +303,7 @@ void ProcessTextAndGenerateHUD(
             }
             const uint16_t baseIdx = static_cast<uint16_t>(outVertices.size());
 
-            // Pakowanie współrzędnych UV do hvec2
+            // Pack UV coordinates into hvec2 values.
             hvec2 uv0 = PackHalf2x16Bits(glm::vec2(g.u0, g.v0));
             hvec2 uv1 = PackHalf2x16Bits(glm::vec2(g.u1, g.v0));
             hvec2 uv2 = PackHalf2x16Bits(glm::vec2(g.u1, g.v1));

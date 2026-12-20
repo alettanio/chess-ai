@@ -304,10 +304,10 @@ uint32_t BppEngine::uploadFontTexture(
         return UINT32_MAX;
     }
 
-    // 1 bajt na piksel: maska alfy/szarosci (R8_UNORM)
+    // One byte per pixel: an alpha/grayscale mask in R8_UNORM format.
     const VkDeviceSize imageSize = static_cast<VkDeviceSize>(width) * height * 1;
 
-    // 1. Bufor stagingowy
+    // 1. Create the staging buffer.
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
     VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
     if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -322,7 +322,7 @@ uint32_t BppEngine::uploadFontTexture(
     memcpy(data, pixelData, static_cast<size_t>(imageSize));
     vkUnmapMemory(device, stagingBufferMemory);
 
-    // 2. Jeśli aktualizujemy istniejący slot tekstury, zwalniamy stare zasoby GPU
+    // 2. Release old GPU resources when replacing an existing texture slot.
     if (existingTextureID != UINT32_MAX && existingTextureID < textureImages.size()) {
         if (textureImageViews[existingTextureID] != VK_NULL_HANDLE) {
             vkDestroyImageView(device, textureImageViews[existingTextureID], nullptr);
@@ -338,7 +338,7 @@ uint32_t BppEngine::uploadFontTexture(
         }
     }
 
-    // 3. Utworzenie obrazu GPU o formacie R8_UNORM
+    // 3. Create the GPU image in R8_UNORM format.
     VkImage textureImage = VK_NULL_HANDLE;
     VkDeviceMemory textureImageMemory = VK_NULL_HANDLE;
     createImage(width, height,
@@ -347,7 +347,7 @@ uint32_t BppEngine::uploadFontTexture(
                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                 textureImage, textureImageMemory);
 
-    // 4. Kopiowanie z bufora stagingowego do obrazu
+    // 4. Copy the staging buffer into the GPU image.
     transitionImageLayout(textureImage, VK_FORMAT_R8_UNORM,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copyBufferToImage(stagingBuffer, textureImage, width, height);
@@ -358,11 +358,11 @@ uint32_t BppEngine::uploadFontTexture(
     vkDestroyBuffer(device, stagingBuffer, nullptr);
     vkFreeMemory(device, stagingBufferMemory, nullptr);
 
-    // 5. Utworzenie widoku tekstury (ImageView)
+    // 5. Create the texture image view.
     VkImageView textureImageView =
         createImageView(textureImage, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
 
-    // 6. Przypisanie do tablicy bindless deskryptorów
+    // 6. Assign the texture to the bindless descriptor array.
     uint32_t targetID = existingTextureID;
     if (targetID == UINT32_MAX) {
         for (uint32_t i = 0; i < textureImages.size(); ++i) {

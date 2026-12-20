@@ -2,7 +2,8 @@ bits 64
 default rel
 
 extern GetProcessHeap, HeapAlloc, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, HeapReAlloc
-extern GetStdHandle, WriteFile
+extern GetStdHandle, WriteFile, GetKeyboardState
+extern PushInput
 extern windowshuldclose, minimalized, boundssize
 extern NwxAlocateHeap, NwxFreeHeap
 extern keys
@@ -542,28 +543,166 @@ s_EXITSIZEMOVE: ; id 0x0232 = 562
     pop r10
     ret
 
-s_KEYDOWN: ; id 0x0100 = 256
-    cmp r8, 
+QueueKeyboardEvent:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 304
 
+    mov ebx, r10d
+    mov r12d, r8d
+    mov r13d, r9d
+
+    lea rcx, [rsp+32]
+    call GetKeyboardState
+    xor r10d, r10d
+    test eax, eax
+    jz .modifiers_ready
+
+    movzx eax, byte [rsp+32+0x10]
+    movzx ecx, byte [rsp+32+0xA0]
+    or al, cl
+    movzx ecx, byte [rsp+32+0xA1]
+    or al, cl
+    shr eax, 7
+    shl eax, 1
+    or r10d, eax
+
+    movzx eax, byte [rsp+32+0x11]
+    movzx ecx, byte [rsp+32+0xA2]
+    or al, cl
+    movzx ecx, byte [rsp+32+0xA3]
+    or al, cl
+    shr eax, 7
+    shl eax, 2
+    or r10d, eax
+
+    movzx eax, byte [rsp+32+0x12]
+    movzx ecx, byte [rsp+32+0xA4]
+    or al, cl
+    movzx ecx, byte [rsp+32+0xA5]
+    or al, cl
+    shr eax, 7
+    shl eax, 3
+    or r10d, eax
+
+    movzx eax, byte [rsp+32+0x14]
+    and eax, 1
+    shl eax, 4
+    or r10d, eax
+
+.modifiers_ready:
+    or r10d, ebx
+    mov ecx, r12d
+    mov edx, r13d
+    or edx, r10d
+    call PushInput
+
+    add rsp, 304
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+s_KEYDOWN: ; id 0x0100 = 256
+    mov r9d, 1
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_KEYUP: ; id 0x0101 = 257
+    mov r9d, 128
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_SYSKEYDOWN: ; id 0x0104 = 260
+    mov r9d, 1
+    mov r10d, 8
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_SYSKEYUP: ; id 0x0105 = 261
+    mov r9d, 128
+    mov r10d, 8
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_LBUTTONDOWN: ; id 0x0201 = 513
+    mov r8d, 1
+    mov r9d, 1
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_LBUTTONUP: ; id 0x0202 = 514
+    mov r8d, 1
+    mov r9d, 128
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_RBUTTONDOWN: ; id 0x0204 = 516
+    mov r8d, 2
+    mov r9d, 1
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_RBUTTONUP: ; id 0x0205 = 517
+    mov r8d, 2
+    mov r9d, 128
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_MBUTTONDOWN: ; id 0x0207 = 519
+    mov r8d, 4
+    mov r9d, 1
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_MBUTTONUP: ; id 0x0208 = 520
+    mov r8d, 4
+    mov r9d, 128
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_XBUTTONDOWN: ; id 0x020B = 523
+    shr r8, 16
+    cmp r8d, 1
+    je .xbutton1_down
+    cmp r8d, 2
+    jne InputEventDone
+    mov r8d, 6
+    jmp .ready_down
+.xbutton1_down:
+    mov r8d, 5
+.ready_down:
+    mov r9d, 1
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
 
 s_XBUTTONUP: ; id 0x020C = 524
+    shr r8, 16
+    cmp r8d, 1
+    je .xbutton1_up
+    cmp r8d, 2
+    jne InputEventDone
+    mov r8d, 6
+    jmp .ready_up
+.xbutton1_up:
+    mov r8d, 5
+.ready_up:
+    mov r9d, 128
+    xor r10d, r10d
+    call QueueKeyboardEvent
+    jmp InputEventDone
+
+InputEventDone:
+    xor eax, eax
+    pop r10
+    ret
