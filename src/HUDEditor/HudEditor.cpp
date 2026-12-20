@@ -1496,9 +1496,9 @@ private:
         EditorLog::Write("CreateUi: combo attach");
         uiRoot_->AddChildToCanvas(addCombo_);
         float comboWidth = 150.0f;
-        comboWidth = (std::max)(comboWidth, MeasureText(combo->Placeholder) + 34.0f);
-        for (int32_t i = 0; i < combo->GetOptionCount(); ++i)
-            comboWidth = (std::max)(comboWidth, MeasureText(combo->GetOptionAtIndex(i)) + 34.0f);
+        comboWidth = (std::max)(comboWidth, MeasureText(addCombo_->Placeholder) + 34.0f);
+        for (int32_t i = 0; i < addCombo_->GetOptionCount(); ++i)
+            comboWidth = (std::max)(comboWidth, MeasureText(addCombo_->GetOptionAtIndex(i)) + 34.0f);
         addComboRect_ = FRect(100, 5, comboWidth, 24);
         SetSlotRect(addCombo_, addComboRect_.X, addComboRect_.Y, addComboRect_.Width, addComboRect_.Height);
         EditorLog::Write("CreateUi: combo attached");
