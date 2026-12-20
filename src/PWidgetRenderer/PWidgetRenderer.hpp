@@ -25,16 +25,16 @@ namespace BPP {
 namespace PWidgetRenderer {
 
     /**
-     * @brief Delegat / Callback do generowania geometrii tekstu.
-     * Umożliwia wyrenderowanie tekstu przez Engine bez tworzenia zależności w PWidgetRenderer.dll.
+     * @brief Callback used to generate text geometry.
+     * Allows Engine to render text without adding a PWidgetRenderer.dll dependency.
      * 
-     * @param text Ciąg znaków UTF-8
-     * @param font Informacje o czcionce (ścieżka, rozmiar, outline)
-     * @param pos Pozycja lewego górnego rogu tekstu
-     * @param color Kolor tekstu RGBA
-     * @param outVertices Bufor wyjściowy wierzchołków
-     * @param outIndices Bufor wyjściowy indeksów
-     * @param userData Opcjonalny wskaźnik kontekstu (np. silnik)
+     * @param text UTF-8 text to render.
+     * @param font Font path, size, and outline information.
+     * @param pos Top-left position of the text.
+     * @param color RGBA text color.
+     * @param outVertices Output vertex buffer.
+     * @param outIndices Output index buffer.
+     * @param userData Optional context pointer, such as the engine instance.
      */
     using FTextRenderCallback = void(*)(
         const std::string& text,
@@ -47,12 +47,12 @@ namespace PWidgetRenderer {
     );
 
     /**
-     * @brief Główna funkcja budująca geometrię HUD ze struktur widgetów w buforze CPU.
+     * @brief Builds HUD geometry from the widget tree in CPU memory.
      * 
-     * @param hud Drzewo widgetów
-     * @param screenSize Aktualny rozmiar okna/ekranu
-     * @param textCallback Opcjonalna funkcja generująca geometrię tekstu
-     * @param userData Wskaźnik kontekstu przekazywany do textCallback
+     * @param hud Widget tree to convert into geometry.
+     * @param screenSize Current window or screen dimensions.
+     * @param textCallback Optional callback used to generate text geometry.
+     * @param userData Context pointer forwarded to textCallback.
      */
     PWIDGET_RENDERER_API void BuildHudGeometry(
         const BPP::HudDraw& hud,
@@ -61,36 +61,36 @@ namespace PWidgetRenderer {
         void* userData = nullptr
     );
 
-    /** @brief Zwraca wskaźnik do bufora wierzchołków na CPU. */
+    /** @brief Returns the CPU vertex buffer pointer. */
     PWIDGET_RENDERER_API const Vertex_hud* GetVertexData();
 
-    /** @brief Zwraca liczbę wierzchołków na CPU. */
+    /** @brief Returns the CPU vertex count. */
     PWIDGET_RENDERER_API size_t GetVertexCount();
 
-    /** @brief Zwraca rozmiar bufora wierzchołków w bajtach. */
+    /** @brief Returns the CPU vertex buffer size in bytes. */
     PWIDGET_RENDERER_API size_t GetVertexDataSizeBytes();
 
-    /** @brief Zwraca wskaźnik do bufora indeksów na CPU. */
+    /** @brief Returns the CPU index buffer pointer. */
     PWIDGET_RENDERER_API const uint16_t* GetIndexData();
 
-    /** @brief Zwraca liczbę indeksów na CPU. */
+    /** @brief Returns the CPU index count. */
     PWIDGET_RENDERER_API size_t GetIndexCount();
 
-    /** @brief Zwraca rozmiar bufora indeksów w bajtach. */
+    /** @brief Returns the CPU index buffer size in bytes. */
     PWIDGET_RENDERER_API size_t GetIndexDataSizeBytes();
 
-    /** @brief Sprawdza, czy wygenerowano geometrię. */
+    /** @brief Returns whether geometry has been generated. */
     PWIDGET_RENDERER_API bool HasData();
 
-    /** @brief Zwalnia i czyści bufory CPU po skopiowaniu danych na GPU. */
+    /** @brief Clears CPU buffers after their data has been copied to the GPU. */
     PWIDGET_RENDERER_API void ClearCpuBuffers();
 
     /**
-     * @brief Generuje pojedynczy prostokąt (quad) o podanych wymiarach i kolorze.
-     * @param pos Pozycja lewego górnego rogu
-     * @param size Wymiary (szerokość, wysokość)
-     * @param color Kolor RGBA
-     * @param baseIndex Bazowy indeks wierzchołków
+     * @brief Generates one quad with the specified dimensions and color.
+     * @param pos Top-left position of the quad.
+     * @param size Quad width and height.
+     * @param color RGBA quad color.
+     * @param baseIndex Base vertex index used by the quad.
      */
     PWIDGET_RENDERER_API HudQuadData AppendQuad(
         const glm::vec2& pos,

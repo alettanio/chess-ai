@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include "DelegateCombinations.h"
+#include "Containers/array.hpp"
 
 #ifdef XBUTTON1
 #undef XBUTTON1
@@ -12,14 +13,22 @@
 
 namespace BPP {
     namespace inputs {
+        /**
+         * Bit mask describing the event and the modifier state.
+         *
+         * KEY marks a key-down event and KEY_UP marks a key-up event. SHIFT,
+         * CONTROL, ALT, and CAPSLOCK can be combined with either event bit.
+         * The composite values below are modifier-only masks for convenience.
+         */
         enum class InputType : uint8_t
         {
             NONE = 0,
-            KEY = 1,
+            KEY = 1 << 0,
             SHIFT = 1 << 1,
             CONTROL = 1 << 2,
             ALT = 1 << 3,
             CAPSLOCK = 1 << 4,
+            KEY_UP = 1 << 7,
 
             SHIFT_CONTROL = SHIFT | CONTROL,
             SHIFT_ALT = SHIFT | ALT,
@@ -35,8 +44,24 @@ namespace BPP {
             CAPSLOCK_SHIFT_CONTROL_ALT = CAPSLOCK | SHIFT | CONTROL | ALT
         };
 
+        /** Returns the bitwise union of two input type masks. */
+        constexpr InputType operator|(InputType lhs, InputType rhs) noexcept
+        {
+            return static_cast<InputType>(static_cast<uint8_t>(lhs) |
+                                          static_cast<uint8_t>(rhs));
+        }
+
+        /** Returns the intersection of two input type masks. */
+        constexpr InputType operator&(InputType lhs, InputType rhs) noexcept
+        {
+            return static_cast<InputType>(static_cast<uint8_t>(lhs) &
+                                          static_cast<uint8_t>(rhs));
+        }
+
+        /** Virtual-key or mouse-button identifier stored with an input event. */
         enum class InputValue : uint8_t
         {
+            NONE = 0,
             LBUTTON = 1,
             RBUTTON = 2,
             MBUTTON = 4,
@@ -93,9 +118,10 @@ namespace BPP {
             OEM_7 = 222
         };
 
+        /** A compact input event: modifier/event mask plus a key or button ID. */
         struct InputMsg {
-            InputType type;
-            InputValue value;
+            InputType type = InputType::NONE;
+            InputValue value = InputValue::NONE;
 
             bool operator==(const InputMsg& other) const
             {
@@ -105,8 +131,26 @@ namespace BPP {
 
         DECLARE_DYNAMIC_MULTICAST_DELEGATE(FUNC);
 
+        /** FIFO queue filled by the Win32 event dispatcher in event.asm. */
+        extern "C" TArray<InputMsg> keys;
+
+        /**
+         * Appends one event to keys, growing its capacity when necessary.
+         * The value and type arguments use the Windows x64 integer ABI.
+         */
+        extern "C" void PushInput(uint8_t value, uint8_t type);
+
+        /**
+         * Returns and removes the oldest event when get is true.
+         * When get is false, broadcasts all pending events and empties the queue
+         * without releasing its allocated capacity.
+         */
         void GetInput(bool get, InputMsg* a = nullptr);
 
+        /** Registers or replaces the callback for an input event. */
         void SetInputKF(FUNC func, InputMsg key);
+
+        /** Reserves initial queue storage without clearing existing events. */
+        void InitInput();
     }
 }

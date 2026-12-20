@@ -14,11 +14,9 @@ struct UniformBufferObject {
     glm::mat4 proj;
 };
 
+/** Result codes returned by engine initialization. */
 enum BppEngineout {
-    // errors -
-    ENGINE_SUCES_EXIT = 0
-    // warnings +
-    // TODO: do it warings and errors
+    ENGINE_SUCES_EXIT = 0 // Successful initialization.
 };
 
 namespace BPP{
@@ -26,7 +24,7 @@ namespace BPP{
 }
 
 
-// TODO: Deleate unused things
+/** Owns the Vulkan device, swapchain, pipelines, and HUD resources. */
 class BPP_ENGINE BppEngine : public ITextEngine {
 public:
     ObjectBuffers objbuffers;
@@ -88,17 +86,23 @@ public:
     uint32_t maxTextureCount = 3000;
     BPP::FontAtlas hudFontAtlas;
 
+    /** Initializes Vulkan resources and uploads scene and HUD geometry. */
     uint32_t initEngine(std::vector<Object>& objects, const BPP::HudDraw& hud);
+    /** Records scene, HUD, and FXAA commands for one swapchain image. */
     void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t currentFrame);
+    /** Recreates swapchain-dependent resources after a resize. */
     void recswapchain();
+    /** Loads a cached BC7 texture and returns its ID, or UINT32_MAX on failure. */
     uint32_t loadCachedTextureFromGPU(const std::string& filepath);
+    /** Releases a texture while preserving the IDs of other textures. */
     void unloadTextureFromGPU(uint32_t textureID);
+    /** Uploads or replaces an R8 font texture and returns its texture ID. */
     uint32_t uploadFontTexture(const void* pixelData, uint32_t width,
                                    uint32_t height,
                                    uint32_t existingTextureID) override;
-    // Records a full-screen HUD primitive. hud.vert/hud.frag generate the
-    // geometry from gl_VertexIndex and consume vec4 RGBA push constants.
+    /** Uploads object records and their indirect draw commands. */
     void updateObjects(const std::vector<Object>& objects);
+    /** Releases the engine's GPU resources in dependency order. */
     void cleanup();
 private:
 
@@ -141,7 +145,7 @@ private:
     void copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
 
     void cleanupSwapChain();
-    //
+    /** Creates a Vulkan image and allocates its backing memory. */
     void createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
     VkImageView createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspectFlags);
     VkFormat findSupportedFormat(const std::vector<VkFormat>& candidates, VkImageTiling tiling, VkFormatFeatureFlags features);

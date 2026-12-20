@@ -38,6 +38,8 @@ namespace nwx {
 
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
+        Nwxinit();
+        BPP::inputs::InitInput();
         init();
 
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -235,7 +237,7 @@ namespace nwx {
             return {};
         }
     
-        if (result) *result = WinResult::FILE_SUCES; // literówka w nazwie enuma? (SUCCESS)
+        if (result) *result = WinResult::FILE_SUCES; // Keep the existing enum name for API compatibility.
         return buffer;
     }
 

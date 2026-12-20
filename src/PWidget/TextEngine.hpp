@@ -52,7 +52,7 @@ struct FontAtlas {
 
     uint32_t width = 1024;
     uint32_t height = 1024;
-    std::vector<uint8_t> pixels; // 1 bajt na piksel (Maska szarości/alfy R8)
+    std::vector<uint8_t> pixels; // One byte per pixel: an R8 grayscale/alpha mask.
 
     uint32_t cursorX = 2;
     uint32_t cursorY = 2;
@@ -66,7 +66,7 @@ struct FontAtlas {
 
 TEXT_ENGINE_API  uint32_t DecodeNextUTF8(const char*& src, const char* end);
 
-// FUNKCJA 1: Wczytuje font przez WinAPI, inicjalizuje atlas 1024x1024 (1 bajt na piksel), ładuje bazowe znaki i tworzy teksturę w Engine.
+// Loads a font through WinAPI, initializes a 1024x1024 atlas, rasterizes basic glyphs, and uploads the texture to Engine.
 TEXT_ENGINE_API  FontAtlas LoadFontAtlas(
     ITextEngine& engine,
     const std::string& fontPath,
@@ -74,7 +74,7 @@ TEXT_ENGINE_API  FontAtlas LoadFontAtlas(
     const std::vector<uint32_t>& initialChars = {}
 );
 
-// FUNKCJA 2: Sprawdza obecność znaków wg FSlateFontInfo, dorysowuje brakujące, powiększa atlas o +1024x+1024 i generuje geometrię Vertex_hud.
+// Finds missing glyphs for FSlateFontInfo, rasterizes them, grows the atlas, and generates Vertex_hud geometry.
 TEXT_ENGINE_API void ProcessTextAndGenerateHUD(
     ITextEngine& engine,
     FontAtlas& atlas,

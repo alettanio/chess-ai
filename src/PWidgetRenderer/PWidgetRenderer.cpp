@@ -38,7 +38,7 @@ static inline void PushQuad(const glm::vec2& pos, const glm::vec2& size, const g
 }
 
 /**
- * @brief Rekurencyjnie generuje geometrię dla wszystkich typów kontrolek i paneli.
+ * @brief Recursively generates geometry for every widget and panel type.
  */
 static void GenerateGeometryRecursive(
     BPP::Widget* widget,
@@ -284,7 +284,7 @@ static void GenerateGeometryRecursive(
         }
     }
 
-    // Rekurencyjne przetwarzanie dzieci
+    // Process child widgets after the current widget.
     if (auto* panel = dynamic_cast<BPP::Panel*>(widget)) {
         for (int32_t i = 0; i < panel->GetChildrenCount(); ++i) {
             GenerateGeometryRecursive(panel->GetChildAt(i), myRect, screenSize, textCallback, userData, hudVertices, hudIndices);

@@ -3,6 +3,7 @@
 #include <new>
 #include <utility>
 #include <type_traits>
+#include <limits>
 
 using int32 = int32_t;
 using uint32 = uint32_t;
@@ -23,23 +24,37 @@ private:
     int32 ArrayMax = 0;
 
     /**
-     * @brief Reallocates the internal buffer to a new capacity and relocates existing elements.
+     * @brief Grows the internal buffer and relocates existing elements.
+     *
+     * Capacity is never reduced. If allocation fails, the original buffer,
+     * element count, and capacity remain unchanged.
+     *
      * @param NewMax Target capacity (number of elements) for the new buffer.
+     * @return true when the requested capacity is available, false on failure.
      */
-    void Reallocate(int32 NewMax)
+    bool Reallocate(int32 NewMax)
     {
-        int32 ElementsToMove = (ArrayNum < NewMax) ? ArrayNum : NewMax;
+        if (NewMax <= ArrayMax) return true;
+        if (NewMax <= 0) return false;
+
+        const int32 ElementsToMove = (ArrayNum < NewMax) ? ArrayNum : NewMax;
+        const size_t NewSize = static_cast<size_t>(NewMax) * sizeof(ElementType);
 
         if constexpr (std::is_trivially_copyable_v<ElementType>)
         {
-            Data = static_cast<ElementType*>(nwx::NwxReAllocHeap(Data, NewMax * sizeof(ElementType)));
-            ArrayMax = (Data != nullptr) ? NewMax : 0;
+            void* NewData = nwx::NwxReAllocHeap(Data, NewSize);
+            if (NewData == nullptr) return false;
+
+            Data = static_cast<ElementType*>(NewData);
+            ArrayMax = NewMax;
             ArrayNum = ElementsToMove;
+            return true;
         }
-        else{
-            ElementType* NewData = (NewMax > 0)
-                ? static_cast<ElementType*>(nwx::NwxAlocateHeap(NewMax * sizeof(ElementType)))
-                : nullptr;
+        else
+        {
+            ElementType* NewData = static_cast<ElementType*>(
+                nwx::NwxAlocateHeap(NewSize));
+            if (NewData == nullptr) return false;
 
             for (int32 i = 0; i < ElementsToMove; ++i)
             {
@@ -58,7 +73,18 @@ private:
             Data = NewData;
             ArrayMax = NewMax;
             ArrayNum = ElementsToMove;
+            return true;
         }
+    }
+
+    /** Ensures that one more element can be appended without losing data. */
+    bool EnsureCapacityForOneMore()
+    {
+        if (ArrayNum < ArrayMax) return true;
+        if (ArrayMax > std::numeric_limits<int32>::max() / 2) return false;
+
+        const int32 NewMax = (ArrayMax == 0) ? 4 : ArrayMax * 2;
+        return Reallocate(NewMax);
     }
 
 public:
@@ -144,48 +170,40 @@ public:
     }
 
     /**
-     * @brief Appends a copy of a new item to the end of the array, growing capacity if needed.
+     * @brief Appends a copy of an item, growing capacity only when necessary.
      * @param Item Constant reference to the element to copy into the array.
+     * @return true if the element was appended, false on allocation failure.
      */
-    void add(const ElementType& Item)
+    bool add(const ElementType& Item)
     {
-        if (ArrayNum >= ArrayMax)
-        {
-            int32 NewMax = (ArrayMax == 0) ? 4 : ArrayMax * 2;
-            Reallocate(NewMax);
-        }
+        if (!EnsureCapacityForOneMore()) return false;
         new (&Data[ArrayNum++]) ElementType(Item);
+        return true;
     }
 
     /**
-     * @brief Appends a new item to the end of the array by moving it, growing capacity if needed.
+     * @brief Appends an item by moving it, growing capacity only when necessary.
      * @param Item Rvalue reference to the element to move into the array.
+     * @return true if the element was appended, false on allocation failure.
      */
-    void add(ElementType&& Item)
+    bool add(ElementType&& Item)
     {
-        if (ArrayNum >= ArrayMax)
-        {
-            int32 NewMax = (ArrayMax == 0) ? 4 : ArrayMax * 2;
-            Reallocate(NewMax);
-        }
+        if (!EnsureCapacityForOneMore()) return false;
         new (&Data[ArrayNum++]) ElementType(std::move(Item));
+        return true;
     }
 
     /**
      * @brief Constructs a new element in-place at the end of the array.
      * @tparam ArgsType Types of constructor arguments forwarded to ElementType.
      * @param Args Arguments forwarded to construct the new element.
-     * @return Index of the newly constructed element.
+     * @return Index of the new element, or -1 on allocation failure.
      */
     template<typename... ArgsType>
     int32 emplace(ArgsType&&... Args)
     {
-        if (ArrayNum >= ArrayMax)
-        {
-            int32 NewMax = (ArrayMax == 0) ? 4 : ArrayMax * 2;
-            Reallocate(NewMax);
-        }
-        int32 Index = ArrayNum;
+        if (!EnsureCapacityForOneMore()) return -1;
+        const int32 Index = ArrayNum;
         new (&Data[ArrayNum++]) ElementType(std::forward<ArgsType>(Args)...);
         return Index;
     }
@@ -252,7 +270,10 @@ public:
     }
 
     /**
-     * @brief Destroys all active elements without freeing the allocated heap buffer.
+     * @brief Destroys all active elements while retaining the allocated capacity.
+     *
+     * This is the appropriate operation for a reusable queue: its size becomes
+     * zero, but ArrayMax and the heap buffer are preserved for subsequent appends.
      */
     void reset()
     {
@@ -285,10 +306,7 @@ public:
 
         if (NewNum > ArrayNum)
         {
-            if (NewNum > ArrayMax)
-            {
-                Reallocate(NewNum);
-            }
+            if (NewNum > ArrayMax && !Reallocate(NewNum)) return;
             for (int32 i = ArrayNum; i < NewNum; ++i)
             {
                 new (&Data[i]) ElementType();
@@ -369,14 +387,14 @@ public:
      * @return true if the element exists in the array, false otherwise.
     */
     bool contains(const ElementType& Item) const{
-        return Find(Item) != -1;
+        return find(Item) != -1;
     }
     /** @return Pointer to the first element (for range-based for loops). */
-    ElementType begin() { return Data; }
+    ElementType* begin() { return Data; }
     /** @return Pointer past the last active element (for range-based for loops). */
-    ElementType end() { return Data + ArrayNum; }
+    ElementType* end() { return Data + ArrayNum; }
     /** @return Const pointer to the first element (for range-based for loops). */
-    const ElementType begin() const { return Data; }
+    const ElementType* begin() const { return Data; }
     /** @return Const pointer past the last active element (for range-based for loops). */
-    const ElementType end() const { return Data + ArrayNum; }
+    const ElementType* end() const { return Data + ArrayNum; }
 };
