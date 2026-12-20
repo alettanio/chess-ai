@@ -38,6 +38,13 @@
 - Zainicjalizowano stage’e bariery layoutu obrazu i zabezpieczono cleanup po
   zmianie rozdzielczości przed podwójnym zniszczeniem uchwytów.
 - Parser HUD sprawdza granice każdego pola i odrzuca uszkodzone rekordy.
+- Naprawiono start `hudeditor.exe`: usunięto niepotrzebny import vtable
+  `ITextEngine`, a wczytywanie fontu jest nieobowiązkowe i nie blokuje okna.
+- Dodano `hudeditor.log` obok executable (z fallbackiem do katalogu tymczasowego)
+  oraz logi `OutputDebugString` dla etapów startu i błędów Win32.
+- Target `[8]` statycznie linkuje biblioteki runtime MinGW w edytorze i jego
+  wymaganych DLL, ograniczając problemy z brakującymi runtime DLL. DLL edytora
+  nie wymagają już GLFW, Vulkan ani shaderc przy ładowaniu.
 - Naprawiono podwójną własność widgetów między `HudDraw` a `Panel`.
 - Dodano kontrolę przepełnienia 16-bitowych indeksów w geometrii HUD i tekście.
 - `ClearCpuBuffers` zachowuje pojemność zamiast alokować ponownie co klatkę.
@@ -49,6 +56,8 @@
 - Kompilacja obiektowa modułów Windows: `Core`, `PWidget`, `PWidgetRenderer`,
   `Engine`, `TextureEngine`, `App`.
 - Kompilacja `hudeditor.exe` jako Windows PE, również z `-Wall -Wextra`.
+- Sprawdzono czysty cross-build `PWidget`, `PWidgetRenderer` i edytora po
+  poprawkach startu oraz logowania; nie uruchamiano GUI bez Windowsa/Wine.
 - Testy natywne parsera/hierarchii wszystkich 12 typów HUD, round-trip zapisu
   edytora do `InitHud`, konwersji/odtwarzania modelu widgetów oraz zapisu i
   odczytu `.events`. Testy natywne kolejki inputów, otwierania `ComboBoxString`

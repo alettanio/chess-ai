@@ -46,7 +46,7 @@ top of `bat.bat`.
 The editor can also be built directly after the required DLLs have been built:
 
 ```bat
-g++ -std=c++17 -O3 -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe -I"src" -I"third_party\glm" -L. -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe -I"src" -I"third_party\glm" -L. -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
 ```
 
 ## HUD editor
@@ -76,6 +76,16 @@ HUD and editor-preview text use `PWidget.dll`, `TextEngine.cpp` and
 is the fallback). Native Win32 property controls and owner-drawn menus also use
 Arial 10 px. Target `[8]` builds `hudeditor.exe`, Core, PWidget,
 PWidgetRenderer and the HUD parser without requiring Vulkan or Engine.dll.
+Keep `Core.dll`, `PWidget.dll`, and `PWidgetRenderer.dll` next to
+`hudeditor.exe`; the build statically links the MinGW runtime libraries. The
+editor DLLs use only Win32 system libraries, not GLFW, Vulkan, or shaderc at
+load time.
+
+Startup writes `hudeditor.log` beside the executable (or in the temp directory
+if that location is not writable) and mirrors messages to the Windows debugger.
+The log records `WinMain`, DLL/UI initialization, font loading, HUD loading, and
+fatal exceptions. A missing font is non-fatal: the editor continues with
+fallback text measurements.
 
 ## Validation performed
 
