@@ -78,12 +78,15 @@ static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint,
     if (atlas.glyphs.find({ codepoint, sizeKey }) != atlas.glyphs.end()) {
         return true;
     }
+    if (!hdc) return false;
 
     GLYPHMETRICS gm{};
     MAT2 mat = { {0,1}, {0,0}, {0,0}, {0,1} };
 
     DWORD bufSize = GetGlyphOutlineW(hdc, codepoint, GGO_GRAY8_BITMAP, &gm, 0, NULL, &mat);
-    if (bufSize == GDI_ERROR) {
+    // Whitespace can have no bitmap even when GDI reports nonzero black-box
+    // metrics. Cache only its advance instead of indexing a zero-sized buffer.
+    if (bufSize == GDI_ERROR || bufSize == 0) {
         if (GetGlyphOutlineW(hdc, codepoint, GGO_METRICS, &gm, 0, NULL, &mat) != GDI_ERROR) {
             DynamicGlyph g{};
             g.codepoint = codepoint;
@@ -96,11 +99,16 @@ static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint,
     }
 
     std::vector<uint8_t> grayBuffer(bufSize, 0);
-    GetGlyphOutlineW(hdc, codepoint, GGO_GRAY8_BITMAP, &gm, bufSize, grayBuffer.data(), &mat);
+    const DWORD outlineResult = GetGlyphOutlineW(
+        hdc, codepoint, GGO_GRAY8_BITMAP, &gm, bufSize, grayBuffer.data(), &mat);
+    if (outlineResult == GDI_ERROR || outlineResult == 0) return false;
 
     uint32_t glyphW = gm.gmBlackBoxX;
     uint32_t glyphH = gm.gmBlackBoxY;
-    uint32_t pitch = (glyphW + 3) & ~3;
+    const size_t pitch = (static_cast<size_t>(glyphW) + 3) & ~static_cast<size_t>(3);
+    const size_t requiredSize = static_cast<size_t>(glyphH) * pitch;
+    if (requiredSize > grayBuffer.size()) return false;
+    if (glyphW > atlas.width - atlas.padding) return false;
 
     if (atlas.cursorX + glyphW + atlas.padding >= atlas.width) {
         atlas.cursorX = atlas.padding;
@@ -114,6 +122,8 @@ static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint,
 
     uint32_t destX = atlas.cursorX;
     uint32_t destY = atlas.cursorY;
+    if (glyphW > atlas.width || glyphH > atlas.height ||
+        destX > atlas.width - glyphW || destY > atlas.height - glyphH) return false;
 
     for (uint32_t y = 0; y < glyphH; ++y) {
         for (uint32_t x = 0; x < glyphW; ++x) {
@@ -164,7 +174,7 @@ FontAtlas LoadFontAtlasWithFamily(
 
     atlas.fontRawData = nwx::NwxReadFile(fontPath);
     if (atlas.fontRawData.empty()) {
-        LOG_ERR("Nie udalo sie wczytac pliku fontu: " + fontPath);
+        LOG_WARN("Nie udalo sie wczytac pliku fontu: " + fontPath, true);
         return atlas;
     }
 
@@ -177,7 +187,7 @@ FontAtlas LoadFontAtlasWithFamily(
     );
 
     if (!atlas.fontMemResource) {
-        LOG_ERR("AddFontMemResourceEx nie powiodlo sie dla fontu: " + fontPath);
+        LOG_WARN("AddFontMemResourceEx nie powiodlo sie dla fontu: " + fontPath, true);
         return atlas;
     }
 
@@ -200,6 +210,14 @@ FontAtlas LoadFontAtlasWithFamily(
     if (sizes.empty()) sizes = { 12.0f, 16.0f, 24.0f };
 
     HDC hdc = CreateCompatibleDC(NULL);
+    if (!hdc) {
+        LOG_WARN("Nie udalo sie utworzyc kontekstu GDI dla fontu: " + fontPath, true);
+        if (atlas.fontMemResource) {
+            RemoveFontMemResourceEx(atlas.fontMemResource);
+            atlas.fontMemResource = nullptr;
+        }
+        return atlas;
+    }
 
     for (float fSize : sizes) {
         HFONT hFont = CreateAtlasFont(atlas, fSize);

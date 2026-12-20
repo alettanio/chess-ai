@@ -1,6 +1,7 @@
 #include "PWidgetRenderer/PWidgetRenderer.hpp"
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 
 namespace BPP {
 namespace PWidgetRenderer {
@@ -48,9 +49,10 @@ static void GenerateGeometryRecursive(
     FTextRenderCallback textCallback,
     void* userData,
     std::vector<Vertex_hud>& hudVertices,
-    std::vector<uint16_t>& hudIndices)
+    std::vector<uint16_t>& hudIndices,
+    std::unordered_set<const Widget*>& activeWidgets)
 {
-    if (!widget || !widget->IsVisible()) return;
+    if (!widget || !widget->IsVisible() || !activeWidgets.insert(widget).second) return;
 
     FRect myRect;
     if (!widget->Slot) {
@@ -345,9 +347,11 @@ static void GenerateGeometryRecursive(
     // Process child widgets after the current widget.
     if (auto* panel = dynamic_cast<BPP::Panel*>(widget)) {
         for (int32_t i = 0; i < panel->GetChildrenCount(); ++i) {
-            GenerateGeometryRecursive(panel->GetChildAt(i), myRect, screenSize, textCallback, userData, hudVertices, hudIndices);
+            GenerateGeometryRecursive(panel->GetChildAt(i), myRect, screenSize, textCallback, userData,
+                                      hudVertices, hudIndices, activeWidgets);
         }
     }
+    activeWidgets.erase(widget);
 }
 
 void AppendHudGeometry(
@@ -357,9 +361,10 @@ void AppendHudGeometry(
     void* userData)
 {
     const FVector2D screenSize(rootRect.Width, rootRect.Height);
+    std::unordered_set<const Widget*> activeWidgets;
     for (auto* root : hud.rootWidgets) {
         GenerateGeometryRecursive(root, rootRect, screenSize, textCallback, userData,
-                                  s_CpuHudVertices, s_CpuHudIndices);
+                                  s_CpuHudVertices, s_CpuHudIndices, activeWidgets);
     }
 }
 

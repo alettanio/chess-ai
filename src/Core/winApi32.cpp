@@ -144,13 +144,18 @@ namespace nwx {
         }
 
         LARGE_INTEGER fileSize;
-        if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart == 0) {
+        if (!GetFileSizeEx(hFile, &fileSize)) {
             CloseHandle(hFile);
             if(result != nullptr){
                 *result = WinResult::FILE_WRONG_SIZE;
             }else{
-                LOG_ERR("Błąd rozmiaru lub pusty plik: " + filename);
+                LOG_ERR("Błąd rozmiaru pliku: " + filename);
             }
+            return {};
+        }
+        if (fileSize.QuadPart == 0) {
+            CloseHandle(hFile);
+            if (result != nullptr) *result = WinResult::FILE_EMPTY;
             return {};
         }
 
