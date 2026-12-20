@@ -587,7 +587,39 @@ FRect CalculateChildGeometry(
 
     if (const auto* CanvasSlot = dynamic_cast<const CanvasPanelSlot*>(Slot))
     {
-        return CalculateChildGeometry(ParentSize, CanvasSlot->LayoutData);
+        FRect Result = CalculateChildGeometry(ParentSize, CanvasSlot->LayoutData);
+        if (CanvasSlot->bAutoSize)
+        {
+            // CanvasPanelSlot stores an explicit size in Offsets.Right/Bottom.
+            // When automatic sizing is enabled, use the caller's desired size
+            // instead, while retaining the anchor and pivot semantics.
+            const float Width = (std::max)(0.0f, ChildDesiredSize.X);
+            const float Height = (std::max)(0.0f, ChildDesiredSize.Y);
+            const FAnchorData& Data = CanvasSlot->LayoutData;
+            if (Data.Anchors.Minimum.X == Data.Anchors.Maximum.X)
+            {
+                Result.Width = Width;
+                Result.X = ParentSize.X * Data.Anchors.Minimum.X + Data.Offsets.Left -
+                           Width * Data.Alignment.X;
+            }
+            else
+            {
+                Result.X = ParentSize.X * Data.Anchors.Minimum.X + Data.Offsets.Left;
+                Result.Width = Width;
+            }
+            if (Data.Anchors.Minimum.Y == Data.Anchors.Maximum.Y)
+            {
+                Result.Height = Height;
+                Result.Y = ParentSize.Y * Data.Anchors.Minimum.Y + Data.Offsets.Top -
+                           Height * Data.Alignment.Y;
+            }
+            else
+            {
+                Result.Y = ParentSize.Y * Data.Anchors.Minimum.Y + Data.Offsets.Top;
+                Result.Height = Height;
+            }
+        }
+        return Result;
     }
 
     if (const auto* GSlot = dynamic_cast<const GridSlot*>(Slot))
