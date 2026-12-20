@@ -25,6 +25,8 @@ namespace BPP {
         std::unordered_map<InputMsg, FUNC> lupfunction;
 
         namespace {
+            MouseState g_mouseState;
+
             InputMsg NormalizeInput(InputMsg msg) {
                 const uint8_t rawType = static_cast<uint8_t>(msg.type);
                 constexpr uint8_t eventBits =
@@ -78,6 +80,16 @@ namespace BPP {
         void InitInput() {
             // Reserve once; later appends grow the array without shrinking it.
             keys.reserve(16);
+        }
+
+        void SetMousePosition(int32_t x, int32_t y, uint8_t buttons) {
+            g_mouseState.x = x;
+            g_mouseState.y = y;
+            g_mouseState.buttons = buttons;
+        }
+
+        MouseState GetMouseState() {
+            return g_mouseState;
         }
     }
 }

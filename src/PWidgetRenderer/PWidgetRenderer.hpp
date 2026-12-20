@@ -47,6 +47,12 @@ namespace PWidgetRenderer {
     );
 
     /**
+     * @brief Samples the active font atlas at normalized UV coordinates.
+     * @return Coverage in the range [0, 1], where 0 is transparent.
+     */
+    using FFontAlphaCallback = float(*)(float u, float v, void* userData);
+
+    /**
      * @brief Builds HUD geometry from the widget tree in CPU memory.
      * 
      * @param hud Widget tree to convert into geometry.
@@ -58,6 +64,29 @@ namespace PWidgetRenderer {
         const BPP::HudDraw& hud,
         FVector2D screenSize,
         FTextRenderCallback textCallback = nullptr,
+        void* userData = nullptr
+    );
+
+    /**
+     * @brief Appends HUD geometry using a custom root viewport.
+     * Existing CPU buffers are retained so several HUD layers can be composed.
+     */
+    PWIDGET_RENDERER_API void AppendHudGeometry(
+        const BPP::HudDraw& hud,
+        FRect rootRect,
+        FTextRenderCallback textCallback = nullptr,
+        void* userData = nullptr
+    );
+
+    /**
+     * @brief Rasterizes the current CPU HUD buffers into a 32-bit BGRA framebuffer.
+     * Pixels are packed as 0x00RRGGBB for a top-down 32-bit DIB.
+     */
+    PWIDGET_RENDERER_API void RenderCpuHud(
+        uint32_t* outPixels,
+        uint32_t width,
+        uint32_t height,
+        FFontAlphaCallback fontAlphaCallback = nullptr,
         void* userData = nullptr
     );
 

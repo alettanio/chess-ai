@@ -4,7 +4,9 @@
 #include "Core/Functions.hpp"
 #include <glm/gtc/packing.hpp>
 #include <algorithm>
+#include <cstring>
 #include <limits>
+#include <cwchar>
 
 namespace BPP {
 
@@ -31,6 +33,18 @@ uint32_t DecodeNextUTF8(const char*& src, const char* end) {
 
 static inline uint32_t MakeSizeKey(float fontSize) {
     return static_cast<uint32_t>(fontSize * 10.0f);
+}
+
+static HFONT CreateAtlasFont(const FontAtlas& atlas, float fontSize) {
+    LOGFONTW lf{};
+    lf.lfHeight = -static_cast<int>(fontSize);
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    if (!atlas.fontFamily.empty()) {
+        std::wcsncpy(lf.lfFaceName, atlas.fontFamily.c_str(), LF_FACESIZE - 1);
+    }
+    return CreateFontIndirectW(&lf);
 }
 
 static void ExpandAtlas1Byte(FontAtlas& atlas) {
@@ -134,14 +148,16 @@ static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint,
 }
 
 // Load the font atlas and upload it to the engine.
-FontAtlas LoadFontAtlas(
+FontAtlas LoadFontAtlasWithFamily(
     ITextEngine& engine,
     const std::string& fontPath,
     const std::vector<float>& requiredSizes,
-    const std::vector<uint32_t>& initialChars)
+    const std::vector<uint32_t>& initialChars,
+    const std::wstring& fontFamily)
 {
     FontAtlas atlas{};
     atlas.fontPath = fontPath;
+    atlas.fontFamily = fontFamily;
     atlas.width = 1024;
     atlas.height = 1024;
     atlas.pixels.resize(atlas.width * atlas.height, 0x00);
@@ -186,12 +202,7 @@ FontAtlas LoadFontAtlas(
     HDC hdc = CreateCompatibleDC(NULL);
 
     for (float fSize : sizes) {
-        LOGFONTW lf{};
-        lf.lfHeight = -static_cast<int>(fSize);
-        lf.lfWeight = FW_NORMAL;
-        lf.lfQuality = CLEARTYPE_QUALITY;
-
-        HFONT hFont = CreateFontIndirectW(&lf);
+        HFONT hFont = CreateAtlasFont(atlas, fSize);
         HGDIOBJ oldFont = SelectObject(hdc, hFont);
 
         for (uint32_t cp : charsToLoad) {
@@ -213,6 +224,15 @@ FontAtlas LoadFontAtlas(
     );
 
     return atlas;
+}
+
+FontAtlas LoadFontAtlas(
+    ITextEngine& engine,
+    const std::string& fontPath,
+    const std::vector<float>& requiredSizes,
+    const std::vector<uint32_t>& initialChars)
+{
+    return LoadFontAtlasWithFamily(engine, fontPath, requiredSizes, initialChars, L"");
 }
 
 // Rasterize missing glyphs and generate HUD vertices.
@@ -247,12 +267,7 @@ void ProcessTextAndGenerateHUD(
     // 2. Rasterize missing glyphs and update the GPU texture.
     if (!missingCodepoints.empty()) {
         HDC hdc = CreateCompatibleDC(NULL);
-        LOGFONTW lf{};
-        lf.lfHeight = -static_cast<int>(fontSize);
-        lf.lfWeight = FW_NORMAL;
-        lf.lfQuality = CLEARTYPE_QUALITY;
-
-        HFONT hFont = CreateFontIndirectW(&lf);
+        HFONT hFont = CreateAtlasFont(atlas, fontSize);
         HGDIOBJ oldFont = SelectObject(hdc, hFont);
 
         for (uint32_t cp : missingCodepoints) {
