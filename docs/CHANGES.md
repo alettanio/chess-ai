@@ -25,8 +25,8 @@
 - Event bindings are persisted in a companion `.events` file, leaving the HUD
   v1500 payload unchanged. Grid/box desired sizes are not invented in v1500;
   non-canvas sizing uses the serialized render scale.
-- Target `[8]` now compiles `src/Engine/Hud/hud.cpp` into `hudeditor.exe` and
-  still builds the required Core/PWidget/PWidgetRenderer DLLs.
+- Target `[8]` now builds a standalone `hudeditor.exe` with the HUD parser,
+  widgets, renderer and required Core code; project DLLs are not required.
 
 ## Poprawki błędów
 
@@ -40,11 +40,13 @@
 - Parser HUD sprawdza granice każdego pola i odrzuca uszkodzone rekordy.
 - Naprawiono start `hudeditor.exe`: usunięto niepotrzebny import vtable
   `ITextEngine`, a wczytywanie fontu jest nieobowiązkowe i nie blokuje okna.
-- Dodano `hudeditor.log` obok executable (z fallbackiem do katalogu tymczasowego)
-  oraz logi `OutputDebugString` dla etapów startu i błędów Win32.
-- Target `[8]` statycznie linkuje biblioteki runtime MinGW w edytorze i jego
-  wymaganych DLL, ograniczając problemy z brakującymi runtime DLL. DLL edytora
-  nie wymagają już GLFW, Vulkan ani shaderc przy ładowaniu.
+- Logowanie startu korzysta z `Core/Logger.cpp`; plik `hudeditor.log` jest
+  tworzony obok executable (z fallbackiem do katalogu roboczego), a wiadomości
+  są mirrorowane do `OutputDebugString`. Usunięto zbędne logi informacyjne,
+  zostawiając kluczowe etapy `CreateUi` i błędy.
+- Target `[8]` buduje samodzielny edytor ze statycznym runtime MinGW. Eliminuje
+  to cross-DLL problemy `std::string`/`TArray` oraz zależności od projektowych
+  DLL, GLFW, Vulkan i shaderc przy ładowaniu.
 - Naprawiono podwójną własność widgetów między `HudDraw` a `Panel`.
 - Dodano kontrolę przepełnienia 16-bitowych indeksów w geometrii HUD i tekście.
 - `ClearCpuBuffers` zachowuje pojemność zamiast alokować ponownie co klatkę.
@@ -58,6 +60,9 @@
 - Kompilacja `hudeditor.exe` jako Windows PE, również z `-Wall -Wextra`.
 - Sprawdzono czysty cross-build `PWidget`, `PWidgetRenderer` i edytora po
   poprawkach startu oraz logowania; nie uruchamiano GUI bez Windowsa/Wine.
+- Zweryfikowano samodzielny build `hudeditor.exe` bez importów projektowych DLL.
+- Natywny test sekwencji tworzenia UI z ASan/UBSan przeszedł (canvas, tekst,
+  obraz, 12 opcji combo i przycisk z etykietą).
 - Testy natywne parsera/hierarchii wszystkich 12 typów HUD, round-trip zapisu
   edytora do `InitHud`, konwersji/odtwarzania modelu widgetów oraz zapisu i
   odczytu `.events`. Testy natywne kolejki inputów, otwierania `ComboBoxString`

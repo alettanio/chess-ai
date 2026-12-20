@@ -36,6 +36,7 @@ namespace nwx {
         }
     }
 
+#ifndef BPP_HUD_EDITOR_STANDALONE
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
         Nwxinit();
@@ -67,6 +68,7 @@ namespace nwx {
         if (!hwnd) LOG_ERR("CreateWindowExW failed; error=" + std::to_string(GetLastError()));
         return hwnd;
     }
+#endif // BPP_HUD_EDITOR_STANDALONE
 
     void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
         void* alloc = HeapAlloc(heapHandle, HEAP_ZERO_MEMORY, BUFFER_SIZE);
@@ -286,6 +288,7 @@ namespace nwx {
     }
 }
 
+#ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     void WindowResizedCallbackImpl(bool* resized);
     void iboxImpl(Rect* rect, int8_t type);
@@ -298,3 +301,4 @@ extern "C" {
         iboxImpl(rect, type);
     }
 }
+#endif // BPP_HUD_EDITOR_STANDALONE

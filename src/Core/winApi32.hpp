@@ -23,10 +23,12 @@ struct Rect{
     int16_t bottom[2];
 }; 
 
+#ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C"{
     BPP_CORE void WindowResizedCallback(bool* resized);
     BPP_CORE void ibox(Rect* rect, int8_t type);
 }
+#endif // BPP_HUD_EDITOR_STANDALONE
 
 enum class WinResult{
     FILE_SUCES = 0,
@@ -86,7 +88,9 @@ namespace nwx {
     extern "C" BPP_CORE uint8_t minimalized;
     extern "C" BPP_CORE uint8_t boundssize;
 
+#ifndef BPP_HUD_EDITOR_STANDALONE
     BPP_CORE HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title);
+#endif // BPP_HUD_EDITOR_STANDALONE
     BPP_CORE void GetWindowSize(HWND window, uint32_t* width, uint32_t* height);
     BPP_CORE void NwxDestroyWindow(HWND hwnd);
 
