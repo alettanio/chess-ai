@@ -20,13 +20,22 @@
     #define TEXT_ENGINE_API
 #endif
 
-class TEXT_ENGINE_API ITextEngine {
+// This is an interface, not a DLL-exported class. Exporting/importing the
+// class also imports its vtable, which can prevent the editor from loading
+// when the interface has no out-of-line key function.
+class ITextEngine {
 public:
     virtual ~ITextEngine() = default;
 
     virtual uint32_t uploadFontTexture(const void* pixelData, uint32_t width,
-                                   uint32_t height,
-                                   uint32_t existingTextureID);
+                                       uint32_t height,
+                                       uint32_t existingTextureID) {
+        (void)pixelData;
+        (void)width;
+        (void)height;
+        (void)existingTextureID;
+        return UINT32_MAX;
+    }
 };
 
 namespace BPP {

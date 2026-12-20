@@ -182,6 +182,91 @@ std::string Utf8FromWide(const std::wstring& text) {
     return result;
 }
 
+namespace EditorLog {
+
+std::wstring ModulePath() {
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return L"hudeditor.exe";
+    return std::wstring(path, length);
+}
+
+bool CanCreateLog(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(file);
+    return true;
+}
+
+const std::wstring& Path() {
+    static std::wstring path;
+    if (!path.empty()) return path;
+
+    const std::wstring module = ModulePath();
+    const size_t separator = module.find_last_of(L"\\/");
+    const std::wstring directory = separator == std::wstring::npos
+        ? L"." : module.substr(0, separator);
+    path = directory + L"\\hudeditor.log";
+    if (CanCreateLog(path)) return path;
+
+    wchar_t tempPath[MAX_PATH]{};
+    const DWORD length = GetTempPathW(MAX_PATH, tempPath);
+    if (length > 0 && length < MAX_PATH)
+        path = std::wstring(tempPath, length) + L"hudeditor.log";
+    else
+        path = L"hudeditor.log";
+    return path;
+}
+
+void Write(const std::string& message) {
+    const std::string line = "[hudeditor] " + message + "\n";
+    OutputDebugStringA(line.c_str());
+
+    const std::wstring path = Path();
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+
+    LARGE_INTEGER distance{};
+    if (SetFilePointerEx(file, distance, nullptr, FILE_END)) {
+        DWORD written = 0;
+        WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    }
+    CloseHandle(file);
+}
+
+void Win32Error(const char* step) {
+    const DWORD error = GetLastError();
+    Write(std::string(step) + ": Win32 error=" + std::to_string(error));
+}
+
+void ShowError(const std::string& message) {
+    Write("FATAL: " + message);
+    const std::string fullMessage = message + "\nLog: " + Utf8FromWide(Path());
+    const std::wstring wideMessage = WideFromUtf8(fullMessage);
+    MessageBoxW(nullptr, wideMessage.c_str(), L"HUD Editor - error",
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+
+} // namespace EditorLog
+
+LONG WINAPI HudEditorExceptionFilter(EXCEPTION_POINTERS* exception) {
+    if (exception && exception->ExceptionRecord) {
+        const EXCEPTION_RECORD* record = exception->ExceptionRecord;
+        std::ostringstream message;
+        message << "Unhandled exception code=0x" << std::hex << record->ExceptionCode
+                << " address=0x" << reinterpret_cast<uintptr_t>(record->ExceptionAddress);
+        EditorLog::Write(message.str());
+    } else {
+        EditorLog::Write("Unhandled exception with no exception record");
+    }
+    EditorLog::ShowError("HUD Editor crashed. See hudeditor.log for details.");
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 std::string Trim(const std::string& value) {
     const size_t first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
@@ -811,13 +896,19 @@ public:
 class HudEditorApp {
 public:
     int Run(HINSTANCE instance) {
+        EditorLog::Write("Run: begin");
         instance_ = instance;
+
+        EditorLog::Write("Run: Nwxinit");
         nwx::Nwxinit();
+        EditorLog::Write("Run: InitInput");
         BPP::inputs::InitInput();
+
         uiFont_ = CreateFontW(-10, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
-        LoadFont();
+        if (!uiFont_) EditorLog::Win32Error("CreateFontW");
+        else EditorLog::Write("Run: UI font created");
 
         WNDCLASSEXW windowClass{};
         windowClass.cbSize = sizeof(windowClass);
@@ -825,7 +916,12 @@ public:
         windowClass.hInstance = instance_;
         windowClass.lpszClassName = L"BppHudEditorWindow";
         windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+        if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            EditorLog::Win32Error("RegisterClassExW(window)");
+            EditorLog::ShowError("Nie udalo sie zarejestrowac glownego okna edytora.");
+            return 1;
+        }
+        EditorLog::Write("Run: window class registered");
 
         WNDCLASSEXW propertyClass{};
         propertyClass.cbSize = sizeof(propertyClass);
@@ -834,8 +930,14 @@ public:
         propertyClass.lpszClassName = L"BppHudPropertyWindow";
         propertyClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
         propertyClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(LTGRAY_BRUSH));
-        if (!RegisterClassExW(&propertyClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+        if (!RegisterClassExW(&propertyClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            EditorLog::Win32Error("RegisterClassExW(properties)");
+            EditorLog::ShowError("Nie udalo sie zarejestrowac okna wlasciwosci edytora.");
+            return 1;
+        }
+        EditorLog::Write("Run: property class registered");
 
+        EditorLog::Write("Run: CreateWindowExW");
         window_ = CreateWindowExW(
             0, windowClass.lpszClassName, L"HUD Editor - kliknij Dodaj widget",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -843,35 +945,53 @@ public:
             nullptr, nullptr, instance_, this
         );
         if (!window_) {
-            if (atlas_) DestroyFontAtlas(*atlas_);
+            EditorLog::Win32Error("CreateWindowExW");
+            if (uiFont_) { DeleteObject(uiFont_); uiFont_ = nullptr; }
+            EditorLog::ShowError("Nie udalo sie utworzyc glownego okna edytora.");
             return 1;
         }
+        EditorLog::Write("Run: main window created");
 
+        EditorLog::Write("Run: ResetDocument");
         ResetDocument();
+        EditorLog::Write("Run: CreateUi");
         CreateUi();
+        EditorLog::Write("Run: UI created; loading optional font atlas");
+        LoadFont();
         initialized_ = true;
         LayoutUi();
+
+        EditorLog::Write("Run: loading startup HUD");
         LoadHudFile(kHudPath, true);
         if (statusMessage.empty()) SetStatus(fontReady_ ? "Gotowe - kliknij Dodaj widget" : fontError_);
         ShowWindow(window_, SW_SHOW);
         UpdateWindow(window_);
+        EditorLog::Write("Run: entering message loop");
 
         MSG message{};
         while (true) {
             const BOOL result = GetMessageW(&message, nullptr, 0, 0);
-            if (result == -1) break;
-            if (result == 0) break;
+            if (result == -1) {
+                EditorLog::Win32Error("GetMessageW");
+                break;
+            }
+            if (result == 0) {
+                EditorLog::Write("Run: WM_QUIT");
+                break;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
             ProcessInput();
         }
 
+        EditorLog::Write("Run: message loop finished; cleanup");
         if (propertyWindow_) DestroyWindow(propertyWindow_);
         if (uiFont_) { DeleteObject(uiFont_); uiFont_ = nullptr; }
         if (atlas_) {
             BPP::DestroyFontAtlas(*atlas_);
             atlas_.reset();
         }
+        EditorLog::Write("Run: cleanup finished");
         return 0;
     }
 
@@ -936,6 +1056,7 @@ private:
             app = static_cast<HudEditorApp*>(create->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
             if (app) app->window_ = hwnd;
+            EditorLog::Write("WindowProc: WM_NCCREATE");
         }
         if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
 
@@ -1014,6 +1135,7 @@ private:
                 DestroyWindow(hwnd);
                 return 0;
             case WM_DESTROY:
+                EditorLog::Write("WindowProc: WM_DESTROY");
                 PostQuitMessage(0);
                 return 0;
             default:
@@ -1028,19 +1150,46 @@ private:
     }
 
     void LoadFont() {
-        const auto load = [this](const char* path) {
-            atlas_ = std::make_unique<BPP::FontAtlas>(BPP::LoadFontAtlasWithFamily(
-                textEngine_, path, {kUiFontSize}, {}, L"Arial"));
-            return atlas_ && atlas_->fontMemResource && atlas_->textureID != UINT32_MAX &&
-                   !atlas_->glyphs.empty();
+        EditorLog::Write("LoadFont: begin");
+        const auto discardAtlas = [this]() {
+            if (!atlas_) return;
+            if (atlas_->fontMemResource) BPP::DestroyFontAtlas(*atlas_);
+            atlas_.reset();
+        };
+        const auto load = [this, &discardAtlas](const char* path) {
+            EditorLog::Write(std::string("LoadFont: trying ") + path);
+            try {
+                atlas_ = std::make_unique<BPP::FontAtlas>(BPP::LoadFontAtlasWithFamily(
+                    textEngine_, path, {kUiFontSize}, {}, L"Arial"));
+                const bool ready = atlas_ && atlas_->fontMemResource &&
+                                   atlas_->textureID != UINT32_MAX && !atlas_->glyphs.empty();
+                EditorLog::Write(std::string("LoadFont: result=") + (ready ? "ready" : "invalid") +
+                                 " path=" + path);
+                if (!ready) discardAtlas();
+                return ready;
+            } catch (const std::exception& error) {
+                EditorLog::Write(std::string("LoadFont: exception=") + error.what());
+                discardAtlas();
+                return false;
+            } catch (...) {
+                EditorLog::Write("LoadFont: unknown exception");
+                discardAtlas();
+                return false;
+            }
         };
 
         fontReady_ = load(kFontPath);
         if (!fontReady_) {
-            if (atlas_ && atlas_->fontMemResource) BPP::DestroyFontAtlas(*atlas_);
+            discardAtlas();
             fontReady_ = load(kSystemFontPath);
         }
-        if (!fontReady_) fontError_ = "Nie znaleziono ARIAL.TTF; tekst bedzie niedostepny";
+        if (!fontReady_) {
+            discardAtlas();
+            fontError_ = "Nie znaleziono ARIAL.TTF; tekst bedzie niedostepny";
+            EditorLog::Write("LoadFont: font unavailable; continuing with fallback text metrics");
+        } else {
+            EditorLog::Write("LoadFont: ready");
+        }
     }
 
     BPP::Widget* OwnDocument(std::unique_ptr<BPP::Widget> widget) {
@@ -1251,9 +1400,11 @@ private:
     }
 
     bool LoadHudFile(const std::string& path, bool startup = false) {
+        EditorLog::Write("LoadHudFile: " + path);
         try {
             BPP::HResult result = BPP::HResult::FILE_FAILED_TO_LOAD;
             BPP::HudDraw loaded = BPP::InitHud(path, result);
+            EditorLog::Write("LoadHudFile: InitHud result=" + std::to_string(static_cast<int>(result)));
             if (result != BPP::HResult::SUCES) {
                 if (startup && result == BPP::HResult::FILE_IS_EMPTY)
                     SetStatus("Plik hud.hud jest pusty - utworzono nowy dokument");
@@ -1273,10 +1424,12 @@ private:
             }
             currentHudPath_ = path;
             selectedId_ = 0;
+            EditorLog::Write("LoadHudFile: loaded " + path);
             SetStatus("Wczytano: " + path);
             InvalidateRect(window_, nullptr, TRUE);
             return true;
         } catch (const std::exception& error) {
+            EditorLog::Write(std::string("LoadHudFile: exception=") + error.what());
             SetStatus(std::string("Blad wczytywania HUD: ") + error.what());
             return false;
         }
@@ -2546,7 +2699,7 @@ private:
                              std::vector<Vertex_hud>& outVertices,
                              std::vector<uint16_t>& outIndices, void* userData) {
         auto* app = static_cast<HudEditorApp*>(userData);
-        if (app && app->fontReady_) {
+        if (app && app->fontReady_ && app->atlas_) {
             BPP::FSlateFontInfo editorFont = font;
             editorFont.FontPath = kFontPath;
             BPP::ProcessTextAndGenerateHUD(app->textEngine_, *app->atlas_, text, editorFont, pos, color,
@@ -2598,6 +2751,22 @@ private:
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
-    HudEditorApp app;
-    return app.Run(instance);
+    SetUnhandledExceptionFilter(&HudEditorExceptionFilter);
+    EditorLog::Write("WinMain entered");
+    EditorLog::Write("module=" + Utf8FromWide(EditorLog::ModulePath()));
+    EditorLog::Write("log file=" + Utf8FromWide(EditorLog::Path()));
+
+    try {
+        HudEditorApp app;
+        EditorLog::Write("HudEditorApp constructed");
+        const int result = app.Run(instance);
+        EditorLog::Write("Run returned code=" + std::to_string(result));
+        return result;
+    } catch (const std::exception& error) {
+        EditorLog::ShowError(std::string("HUD Editor startup failed: ") + error.what());
+        return 1;
+    } catch (...) {
+        EditorLog::ShowError("HUD Editor startup failed with an unknown exception.");
+        return 1;
+    }
 }

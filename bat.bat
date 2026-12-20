@@ -12,6 +12,7 @@ set "NAME=app.exe"
 set INC=-I"src" -I"include" -I"C:\glfw-3.4\include" -I"%VULKAN_SDK%\Include" -I"third_party\glm"
 set LIBS=-L. -L"%VULKAN_SDK%\Lib" -L"C:\glfw-3.4\lib-mingw-w64"
 set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32"
+set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32"
 
 echo [INFO] Katalog projektu: "%CD%"
 
@@ -133,7 +134,7 @@ if not exist event.obj (
     )
 )
 set "core_files=src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
-g++ -std=c++17 -O3 -shared -DBPP_CORE_EXPORTS %core_files% event.obj -o Core.dll %INC% %LIBS% %SYS_LIBS% -Wl,--out-implib,libCore.a
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBPP_CORE_EXPORTS %core_files% event.obj -o Core.dll %INC% %LIBS% %HUD_SYS_LIBS% -Wl,--out-implib,libCore.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji Core.dll
     exit /b 1
@@ -145,7 +146,7 @@ exit /b 0
 echo.
 echo === [7] Kompilacja PWidgetRenderer.dll ===
 set "pwidget_renderer_files=src/PWidgetRenderer/PWidgetRenderer.cpp"
-g++ -std=c++17 -O3 -shared -DBPP_PWIDGET_RENDERER_EXPORTS %pwidget_renderer_files% -o PWidgetRenderer.dll %INC% %LIBS% -lCore -lPWidget %SYS_LIBS% -Wl,--out-implib,libPWidgetRenderer.a
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBPP_PWIDGET_RENDERER_EXPORTS %pwidget_renderer_files% -o PWidgetRenderer.dll %INC% %LIBS% -lCore -lPWidget %HUD_SYS_LIBS% -Wl,--out-implib,libPWidgetRenderer.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji PWidgetRenderer.dll
     exit /b 1
@@ -157,7 +158,7 @@ exit /b 0
 echo.
 echo === [6] Kompilacja PWidget.dll ===
 set "pwidget_files=src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp"
-g++ -std=c++17 -O3 -shared -DBUILD_PANNELS_DLL %pwidget_files% -o PWidget.dll %INC% %LIBS% -lCore %SYS_LIBS% -Wl,--out-implib,libPWidget.a
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBUILD_PANNELS_DLL %pwidget_files% -o PWidget.dll %INC% %LIBS% -lCore %HUD_SYS_LIBS% -Wl,--out-implib,libPWidget.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji PWidget.dll
     exit /b 1
@@ -204,12 +205,13 @@ exit /b 0
 :build_hudeditor
 echo.
 echo === [8] Kompilacja hudeditor.exe ===
-g++ -std=c++17 -O3 -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe %INC% %LIBS% -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe %INC% %LIBS% -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji hudeditor.exe
     exit /b 1
 )
 echo hudeditor.exe skompilowany pomyslnie.
+echo [INFO] Log startowy: hudeditor.log obok hudeditor.exe (fallback: katalog tymczasowy).
 exit /b 0
 
 :cleanup_fail
