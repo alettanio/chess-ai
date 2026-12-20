@@ -36,17 +36,18 @@ bat.bat
 
 Useful menu choices:
 
-- `8` — build `hudeditor.exe` and its required Core/PWidget/Renderer DLLs
+- `8` — build a self-contained `hudeditor.exe` without project DLL dependencies
 - `0` — build all DLLs, `app.exe`, and `hudeditor.exe`
 - `3 4 5 6 7` — build the engine modules
 
 `VULKAN_SDK` must point to the Vulkan SDK. The other dependency paths are at the
 top of `bat.bat`.
 
-The editor can also be built directly after the required DLLs have been built:
+The editor can also be built directly as a standalone executable:
 
 ```bat
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe -I"src" -I"third_party\glm" -L. -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
+set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_HUD_EDITOR_STANDALONE -DBPP_CORE_EXPORTS -DBUILD_PANNELS_DLL -DBPP_PWIDGET_RENDERER_EXPORTS -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows %hudeditor_files% -o hudeditor.exe -I"src" -I"include" -I"third_party\glm" -luser32 -lgdi32 -lcomdlg32 -lkernel32
 ```
 
 ## HUD editor
@@ -71,27 +72,27 @@ companion `<name>.hud.events` file so the HUD payload remains binary v1500.
 The v1500 format does not serialize grid/box `DesiredSize`; for non-canvas
 children the editor exposes the serialized render scale for size editing.
 
-HUD and editor-preview text use `PWidget.dll`, `TextEngine.cpp` and
-`PWidgetRenderer.dll` with `Engine/assets/Fonts/arial/ARIAL.TTF` (Windows Arial
-is the fallback). Native Win32 property controls and owner-drawn menus also use
-Arial 10 px. Target `[8]` builds `hudeditor.exe`, Core, PWidget,
-PWidgetRenderer and the HUD parser without requiring Vulkan or Engine.dll.
-Keep `Core.dll`, `PWidget.dll`, and `PWidgetRenderer.dll` next to
-`hudeditor.exe`; the build statically links the MinGW runtime libraries. The
-editor DLLs use only Win32 system libraries, not GLFW, Vulkan, or shaderc at
-load time.
+HUD and editor-preview text use `TextEngine.cpp` and `PWidgetRenderer.cpp`
+with `Engine/assets/Fonts/arial/ARIAL.TTF` (Windows Arial is the fallback).
+Native Win32 property controls and owner-drawn menus also use Arial 10 px.
+Target `[8]` compiles the editor, HUD parser, widgets, renderer and required
+Core code into a standalone `hudeditor.exe`, without requiring project DLLs,
+Vulkan or Engine.dll. The executable statically links the MinGW runtime and
+needs only Windows system DLLs. Other build targets still use the Core,
+PWidget and PWidgetRenderer DLLs.
 
-Startup writes `hudeditor.log` beside the executable (or in the temp directory
-if that location is not writable) and mirrors messages to the Windows debugger.
-The log records `WinMain`, DLL/UI initialization, font loading, HUD loading, and
-fatal exceptions. A missing font is non-fatal: the editor continues with
-fallback text measurements.
+Startup initializes `Core/Logger.cpp` and writes a fresh `hudeditor.log` beside
+the executable (or in the working directory if that location is not writable).
+Messages are also mirrored to the Windows debugger. Only key `CreateUi` stages
+and errors are logged, including font/HUD failures and fatal exceptions. A
+missing font is non-fatal: the editor continues with fallback text measurements.
 
 ## Validation performed
 
-The changed modules and the graphical HUD editor were cross-compiled for
-Windows x64 and linked with Core, PWidget, and PWidgetRenderer. The editor PE
-uses the Windows GUI subsystem and imports no Engine.dll/Vulkan dependency.
+The standalone HUD editor and the separate DLL modules were cross-compiled for
+Windows x64. The editor PE uses the Windows GUI subsystem and imports no
+Core/PWidget/PWidgetRenderer/Engine DLL or Vulkan dependency. A native ASan/UBSan
+test of the `CreateUi` widget-creation sequence also passed.
 Native tests cover all 12 HUD widget types, nested button/dropdown children,
 canvas/grid/box/scroll slots, empty and invalid files, function signatures,
 colors, an editor `SaveHud` to engine `InitHud` roundtrip, widget-model

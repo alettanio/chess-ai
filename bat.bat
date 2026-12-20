@@ -27,7 +27,7 @@ echo   [4] TextureEngine.dll
 echo   [5] Core.dll
 echo   [6] PWidget.dll
 echo   [7] PWidgetRenderer.dll
-echo   [8] hudeditor.exe (okno graficzne, wymaga DLL)
+echo   [8] hudeditor.exe (samodzielny, bez projektowych DLL)
 echo ----------------------------------------------------------------------------
 echo Mozesz podac maksymalnie 5 celow po spacji, np.: "2 3 5" lub "3 2 4 5 6"
 echo ============================================================================
@@ -87,9 +87,11 @@ if %DO_ALL%==1 (
 )
 if %DO_PWIDGETRENDERER%==1 set DO_PWIDGET=1
 if %DO_HUDEDITOR%==1 (
-    set DO_CORE=1
-    set DO_PWIDGET=1
-    set DO_PWIDGETRENDERER=1
+    if %DO_MAIN%==1 (
+        set DO_CORE=1
+        set DO_PWIDGET=1
+        set DO_PWIDGETRENDERER=1
+    )
 )
 
 if %DO_CORE%==1 (
@@ -205,7 +207,8 @@ exit /b 0
 :build_hudeditor
 echo.
 echo === [8] Kompilacja hudeditor.exe ===
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe %INC% %LIBS% -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
+set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
+g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_HUD_EDITOR_STANDALONE -DBPP_CORE_EXPORTS -DBUILD_PANNELS_DLL -DBPP_PWIDGET_RENDERER_EXPORTS -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows %hudeditor_files% -o hudeditor.exe %INC% -luser32 -lgdi32 -lcomdlg32 -lkernel32
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji hudeditor.exe
     exit /b 1
