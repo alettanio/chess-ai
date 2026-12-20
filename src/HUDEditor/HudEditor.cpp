@@ -55,6 +55,8 @@ constexpr UINT_PTR kContextPropertiesBaseId = 1400;
 constexpr UINT_PTR kPropertyRemoveArgumentBaseId = 2000;
 constexpr UINT_PTR kPropertyToggleSectionBaseId = 2100;
 constexpr UINT_PTR kPropertyRefreshTimer = 41;
+constexpr UINT kOpenPropertiesMessage = WM_APP + 1;
+constexpr const wchar_t* kPropertyContentClassName = L"BppHudPropertyContentWindow";
 constexpr size_t kMaxContextProperties = 8;
 constexpr int kPropertyWindowWidth = 620;
 constexpr int kPropertyWindowHeight = 640;
@@ -114,6 +116,8 @@ struct PropertyField {
     bool fullWidth = false;
     std::string section = "Dane";
     std::vector<std::string> options;
+    // Child-list choices use 0 for the placeholder and a widget ID otherwise.
+    std::vector<uint32_t> childIds;
 };
 
 struct PropertyControlPlacement {
@@ -1066,6 +1070,19 @@ public:
             return 1;
         }
 
+        WNDCLASSEXW propertyContentClass{};
+        propertyContentClass.cbSize = sizeof(propertyContentClass);
+        propertyContentClass.lpfnWndProc = &HudEditorApp::PropertyContentWindowProc;
+        propertyContentClass.hInstance = instance_;
+        propertyContentClass.lpszClassName = kPropertyContentClassName;
+        propertyContentClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        propertyContentClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(LTGRAY_BRUSH));
+        if (!RegisterClassExW(&propertyContentClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            EditorLog::Win32Error("RegisterClassExW(property content)");
+            EditorLog::ShowError("Nie udalo sie zarejestrowac okna tresci wlasciwosci.");
+            return 1;
+        }
+
         window_ = CreateWindowExW(
             0, windowClass.lpszClassName, L"HUD Editor - kliknij Dodaj widget",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -1747,24 +1764,28 @@ private:
         WidgetNode node = MakeDefaultNode(type);
         node.id = g_nextId++;
         node.parentId = parentId;
-        int32_t siblingIndex = 0;
-        for (const auto& sibling : g_nodes) if (sibling.parentId == parentId) ++siblingIndex;
-        float width = 130.0f;
-        float height = 28.0f;
-        switch (type) {
-            case T_CanvasPanel: width = 180.0f; height = 120.0f; break;
-            case T_HorizontalBox:
-            case T_GridPanel:
-            case T_ScrollBox: width = 180.0f; height = 100.0f; break;
-            case T_Image: width = 48.0f; height = 48.0f; break;
-            case T_TextBlock: width = 120.0f; height = 20.0f; break;
-            case T_ProgressBar: height = 20.0f; break;
-            default: break;
-        }
-        SetNodeRect(node, 12.0f + (siblingIndex % 4) * 150.0f,
-                    12.0f + (siblingIndex / 4) * 100.0f, width, height);
-        if (parent->type != T_CanvasPanel) {
+        FRect parentRect = NodeRectForAutoAnchor(parentId);
+        if ((parentRect.Width <= 0.0f || parentRect.Height <= 0.0f) && parentId == documentRootId_)
+            parentRect = DocumentViewport();
+        const float parentWidth = parentRect.Width > 0.0f ? parentRect.Width : 180.0f;
+        const float parentHeight = parentRect.Height > 0.0f ? parentRect.Height : 120.0f;
+        if (parent->type == T_CanvasPanel) {
+            // Canvas slots use explicit dimensions. Keep the new child at 60%
+            // of the actual parent rectangle and center it without cascading.
+            const float childWidth = parentWidth * 0.6f;
+            const float childHeight = parentHeight * 0.6f;
+            SetNodeRect(node, (parentWidth - childWidth) * 0.5f,
+                        (parentHeight - childHeight) * 0.5f, childWidth, childHeight);
+        } else {
+            // Other panel slots lay out their children themselves; render
+            // scale is the common way to keep the new child at 60% there.
+            node.scale[0] = node.scale[1] = 0.6f;
             node.offsets[0] = node.offsets[1] = node.offsets[2] = node.offsets[3] = 0.0f;
+            if (parent->type == T_HorizontalBox) node.sizeRule = 1; // ESlateSizeRule::Fill
+            if (parent->type == T_Button || parent->type == T_CheckBox || parent->type == T_ComboBox) {
+                node.translation[0] = parentWidth * 0.2f;
+                node.translation[1] = parentHeight * 0.2f;
+            }
         }
         const uint32_t newId = node.id;
         g_nodes.push_back(node);
@@ -1773,6 +1794,7 @@ private:
             WidgetNode label = MakeDefaultNode(T_TextBlock);
             label.id = g_nextId++;
             label.parentId = newId;
+            label.scale[0] = label.scale[1] = 0.6f;
             label.text = type == T_Button ? "Przycisk" : "Checkbox";
             label.fontSize = kUiFontSize;
             label.translation[0] = type == T_Button ? 6.0f : 26.0f;
@@ -1927,8 +1949,26 @@ private:
         auto found = g_widgetById.find(dragId_);
         if (found == g_widgetById.end()) { dragging_ = false; return; }
         BPP::Widget* widget = found->second;
-        widget->RenderTransform.Translation.X += x - dragLastX_;
-        widget->RenderTransform.Translation.Y += y - dragLastY_;
+        const WidgetNode* node = FindNode(dragId_);
+        float deltaX = x - dragLastX_;
+        float deltaY = y - dragLastY_;
+        if (node && node->parentId != 0) {
+            const FRect parentRect = NodeRectForAutoAnchor(node->parentId);
+            const FRect childRect = NodeRectForAutoAnchor(dragId_);
+            if (parentRect.Width > 0.0f && parentRect.Height > 0.0f &&
+                childRect.Width > 0.0f && childRect.Height > 0.0f) {
+                const float minX = parentRect.X;
+                const float minY = parentRect.Y;
+                const float maxX = parentRect.X + (std::max)(0.0f, parentRect.Width - childRect.Width);
+                const float maxY = parentRect.Y + (std::max)(0.0f, parentRect.Height - childRect.Height);
+                const float newX = (std::max)(minX, (std::min)(childRect.X + deltaX, maxX));
+                const float newY = (std::max)(minY, (std::min)(childRect.Y + deltaY, maxY));
+                deltaX = newX - childRect.X;
+                deltaY = newY - childRect.Y;
+            }
+        }
+        widget->RenderTransform.Translation.X += deltaX;
+        widget->RenderTransform.Translation.Y += deltaY;
         dragLastX_ = x;
         dragLastY_ = y;
         SyncNodeFromWidget(dragId_);
@@ -2375,6 +2415,19 @@ private:
             add("scale", "Skala XY", NumberString(node.scale[0]) + "," + NumberString(node.scale[1]));
         number("angle", "Kat", node.angle);
 
+        if (CanHaveChildren(node.type)) {
+            add("children", "Children", "", PropertyKind::Choice, true);
+            PropertyField& children = fields.back();
+            children.options.push_back("Wybierz dziecko...");
+            children.childIds.push_back(0);
+            for (const auto& child : g_nodes) {
+                if (child.parentId != node.id || child.id == node.id) continue;
+                children.options.push_back(std::string(WidgetOptionName(child.type)) + " #" +
+                                           std::to_string(child.id));
+                children.childIds.push_back(child.id);
+            }
+        }
+
         switch (node.type) {
             case T_Button:
                 add("background", "Kolor tla RGBA", ColorString(node.backgroundColor), PropertyKind::Text, true);
@@ -2517,6 +2570,8 @@ private:
         SyncNodeFromWidget(id);
         WidgetNode* node = FindNode(id);
         if (!node) return;
+        selectedId_ = id;
+        contextWidgetId_ = id;
         propertyNodeId_ = id;
         propertyNode_ = *node;
         if (HasEventBinding(propertyNode_.type) && propertyNode_.eventName.empty())
@@ -2534,6 +2589,7 @@ private:
         BuildPropertyControls();
         EnableWindow(window_, FALSE);
         ShowWindow(propertyWindow_, SW_SHOW);
+        SetForegroundWindow(propertyWindow_);
         SetFocus(propertyWindow_);
     }
 
@@ -2594,10 +2650,22 @@ private:
                 const std::wstring wide = WideFromUtf8(option);
                 SendMessageW(editor, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
             }
-            const std::wstring selected = WideFromUtf8(field.value);
-            LRESULT selectedIndex = SendMessageW(editor, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
-                                                 reinterpret_cast<LPARAM>(selected.c_str()));
-            if (selectedIndex == CB_ERR && SendMessageW(editor, CB_GETCOUNT, 0, 0) > 0) selectedIndex = 0;
+            LRESULT selectedIndex = CB_ERR;
+            if (field.key == "children") {
+                const uint32_t selectedId = static_cast<uint32_t>(std::strtoul(field.value.c_str(), nullptr, 10));
+                selectedIndex = 0;
+                for (size_t i = 0; i < field.childIds.size(); ++i) {
+                    if (field.childIds[i] == selectedId) {
+                        selectedIndex = static_cast<LRESULT>(i);
+                        break;
+                    }
+                }
+            } else {
+                const std::wstring selected = WideFromUtf8(field.value);
+                selectedIndex = SendMessageW(editor, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                             reinterpret_cast<LPARAM>(selected.c_str()));
+                if (selectedIndex == CB_ERR && SendMessageW(editor, CB_GETCOUNT, 0, 0) > 0) selectedIndex = 0;
+            }
             if (selectedIndex != CB_ERR) SendMessageW(editor, CB_SETCURSEL, selectedIndex, 0);
         } else {
             const std::wstring wide = WideFromUtf8(field.value);
@@ -2646,10 +2714,10 @@ private:
         propertyClientWidth_ = (std::max)(320, static_cast<int>(client.right - client.left));
         propertyClientHeight_ = (std::max)(240, static_cast<int>(client.bottom - client.top));
         propertyViewportHeight_ = (std::max)(80, propertyClientHeight_ - 48);
-        propertyContentWindow_ = CreateWindowExW(0, L"STATIC", L"",
+        propertyContentWindow_ = CreateWindowExW(0, kPropertyContentClassName, L"",
                                                  WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                                                  0, 0, propertyClientWidth_, propertyViewportHeight_,
-                                                 propertyWindow_, nullptr, instance_, nullptr);
+                                                 propertyWindow_, nullptr, instance_, this);
 
         propertySections_.clear();
         auto addSection = [&](const std::string& section) {
@@ -2705,7 +2773,10 @@ private:
             CreatePropertyButton(kPropertyToggleSectionBaseId + static_cast<UINT_PTR>(sectionIndex),
                                  title, margin, y, contentWidth, 24);
             y += 28;
-            if (!expanded) continue;
+            if (!expanded) {
+                y += 8;
+                continue;
+            }
 
             std::vector<size_t> indices;
             for (size_t i = 0; i < propertyFields_.size(); ++i)
@@ -2739,6 +2810,8 @@ private:
         CreatePropertyButton(kPropertyCancelId, "Anuluj", propertyClientWidth_ - 90, buttonsY, 78, 24, true);
         LayoutPropertyControls();
         refreshingProperties_ = false;
+        if (propertyWindow_) InvalidateRect(propertyWindow_, nullptr, TRUE);
+        if (propertyContentWindow_) InvalidateRect(propertyContentWindow_, nullptr, TRUE);
     }
 
     void UpdatePropertyScrollBar() {
@@ -2766,13 +2839,16 @@ private:
         propertyScrollOffset_ = (std::max)(0, (std::min)(propertyScrollOffset_, maxOffset));
         if (propertyContentWindow_)
             SetWindowPos(propertyContentWindow_, nullptr, 0, 0, propertyClientWidth_, propertyViewportHeight_,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
         for (const auto& placement : propertyControlPlacements_) {
             if (!placement.handle) continue;
             const int y = placement.fixedToBottom ? propertyClientHeight_ - 34 : placement.y - propertyScrollOffset_;
             SetWindowPos(placement.handle, nullptr, placement.x, y, placement.width, placement.height,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
         }
+        if (propertyContentWindow_)
+            RedrawWindow(propertyContentWindow_, nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         UpdatePropertyScrollBar();
     }
 
@@ -2814,8 +2890,27 @@ private:
         RebuildPropertyFieldsPreservingValues();
     }
 
+    void ChangePropertyChild(size_t index) {
+        if (refreshingProperties_ || index >= propertyFields_.size()) return;
+        PropertyField& field = propertyFields_[index];
+        if (field.key != "children") return;
+        ReadPropertyControls();
+        if (field.value.empty()) return;
+        const uint32_t childId = static_cast<uint32_t>(std::strtoul(field.value.c_str(), nullptr, 10));
+        if (childId == 0 || childId == propertyNodeId_ || !FindNode(childId)) return;
+        // Keep edits made in the parent before replacing the property window.
+        if (!ApplyPropertyFieldsToNode()) return;
+        PostMessageW(propertyWindow_, kOpenPropertiesMessage,
+                     static_cast<WPARAM>(childId), 0);
+    }
+
     void ChangePropertyEvent(size_t index) {
-        if (index >= propertyFields_.size() || propertyFields_[index].kind != PropertyKind::Choice) return;
+        if (refreshingProperties_ || index >= propertyFields_.size() ||
+            propertyFields_[index].kind != PropertyKind::Choice) return;
+        if (propertyFields_[index].key == "children") {
+            ChangePropertyChild(index);
+            return;
+        }
         ReadPropertyControls();
         const std::string newEvent = propertyFields_[index].value;
         if (newEvent.empty() || newEvent == propertyNode_.eventName) return;
@@ -2849,6 +2944,13 @@ private:
             } else if (field.kind == PropertyKind::Choice) {
                 const LRESULT selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
                 if (selected == CB_ERR) continue;
+                if (field.key == "children") {
+                    if (selected >= 0 && static_cast<size_t>(selected) < field.childIds.size()) {
+                        const uint32_t childId = field.childIds[static_cast<size_t>(selected)];
+                        field.value = childId == 0 ? "" : std::to_string(childId);
+                    }
+                    continue;
+                }
                 const int length = static_cast<int>(SendMessageW(control, CB_GETLBTEXTLEN, selected, 0));
                 if (length < 0) continue;
                 std::wstring value(static_cast<size_t>(length) + 1, L'\0');
@@ -3359,8 +3461,13 @@ private:
                 app->OnPropertyDestroyed(hwnd);
                 return 0;
             case WM_COMMAND: {
+                if (app->refreshingProperties_) return 0;
                 const UINT id = LOWORD(wParam);
                 const UINT notification = HIWORD(wParam);
+                if (notification == CBN_SELCHANGE || notification == CBN_CLOSEUP) {
+                    HWND combo = reinterpret_cast<HWND>(lParam);
+                    if (combo) SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
+                }
                 if (notification == CBN_SELCHANGE) {
                     auto control = app->propertyControlIndices_.find(reinterpret_cast<HWND>(lParam));
                     if (control != app->propertyControlIndices_.end()) {
@@ -3386,6 +3493,14 @@ private:
                     app->ScheduleFunctionRefresh();
                 return 0;
             }
+            case kOpenPropertiesMessage: {
+                const uint32_t childId = static_cast<uint32_t>(wParam);
+                if (FindNode(childId)) {
+                    DestroyWindow(hwnd);
+                    app->ShowProperties(childId);
+                }
+                return 0;
+            }
             case WM_TIMER:
                 if (wParam == kPropertyRefreshTimer) app->RefreshFunctionArguments();
                 return 0;
@@ -3401,6 +3516,20 @@ private:
             default:
                 return DefWindowProcW(hwnd, message, wParam, lParam);
         }
+    }
+
+    static LRESULT CALLBACK PropertyContentWindowProc(HWND hwnd, UINT message,
+                                                       WPARAM wParam, LPARAM lParam) {
+        HudEditorApp* app = reinterpret_cast<HudEditorApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            app = static_cast<HudEditorApp*>(create->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+        }
+        if (!app || !app->propertyWindow_) return DefWindowProcW(hwnd, message, wParam, lParam);
+        if (message == WM_COMMAND || message == WM_MOUSEWHEEL)
+            return PropertyWindowProc(app->propertyWindow_, message, wParam, lParam);
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     }
 
     void MeasureMenuItem(MEASUREITEMSTRUCT* item) {
