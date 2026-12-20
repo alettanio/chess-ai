@@ -183,6 +183,23 @@ std::string Utf8FromWide(const std::wstring& text) {
     return result;
 }
 
+std::wstring ReadMenuItemText(ULONG_PTR itemData, HMENU menu, UINT itemId) {
+    if (itemData != 0) {
+        const auto* text = reinterpret_cast<const std::wstring*>(itemData);
+        if (text) return *text;
+    }
+
+    // Normal menu items use the system string instead of application data.
+    if (!menu) return {};
+    const int length = GetMenuStringW(menu, itemId, nullptr, 0, MF_BYCOMMAND);
+    if (length <= 0) return {};
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    const int copied = GetMenuStringW(menu, itemId, text.data(), length + 1, MF_BYCOMMAND);
+    if (copied <= 0) return {};
+    text.resize(static_cast<size_t>(copied));
+    return text;
+}
+
 namespace EditorLog {
 
 bool initialized = false;
@@ -1851,9 +1868,22 @@ private:
     void ShowContextMenu(int x, int y) {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
-        auto append = [menu](UINT_PTR id, const std::string& text) {
-            const std::wstring wide = WideFromUtf8(text);
-            AppendMenuW(menu, MF_STRING | MF_OWNERDRAW, id, wide.c_str());
+        // Keep each string alive until TrackPopupMenu returns. Owner-drawn
+        // items receive this pointer as itemData in both menu messages.
+        std::vector<std::unique_ptr<std::wstring>> menuText;
+        auto append = [menu, &menuText](UINT_PTR id, const std::string& text) {
+            menuText.push_back(std::make_unique<std::wstring>(WideFromUtf8(text)));
+            const std::wstring* wide = menuText.back().get();
+
+            // Create a normal text item first. If changing it to owner-draw
+            // fails, this normal item still remains visible.
+            if (!AppendMenuW(menu, MF_STRING, id, wide->c_str())) return;
+            MENUITEMINFOW info{};
+            info.cbSize = sizeof(info);
+            info.fMask = MIIM_FTYPE | MIIM_DATA;
+            info.fType = MFT_OWNERDRAW;
+            info.dwItemData = reinterpret_cast<ULONG_PTR>(wide);
+            SetMenuItemInfoW(menu, id, FALSE, &info);
         };
         if (contextWidgetId_ != 0) {
             WidgetNode* node = FindNode(contextWidgetId_);
@@ -2625,15 +2655,7 @@ private:
     void MeasureMenuItem(MEASUREITEMSTRUCT* item) {
         if (!item || item->CtlType != ODT_MENU) return;
         if (item->itemID == 0) { item->itemHeight = 6; item->itemWidth = 120; return; }
-        std::wstring text;
-        if (activeMenu_) {
-            const int length = GetMenuStringW(activeMenu_, item->itemID, nullptr, 0, MF_BYCOMMAND);
-            if (length > 0) {
-                text.resize(static_cast<size_t>(length) + 1);
-                GetMenuStringW(activeMenu_, item->itemID, text.data(), length + 1, MF_BYCOMMAND);
-                text.resize(length);
-            }
-        }
+        const std::wstring text = ReadMenuItemText(item->itemData, activeMenu_, item->itemID);
         item->itemWidth = static_cast<UINT>(std::max(120.0f, std::ceil(MeasureText(Utf8FromWide(text)) + 24.0f)));
         item->itemHeight = static_cast<UINT>(kMenuRowHeight);
     }
@@ -2646,16 +2668,8 @@ private:
         FillRect(dc, &item->rcItem, background);
         DeleteObject(background);
         if (item->itemID == 0) return;
-        std::wstring text;
         HMENU menu = item->hwndItem ? reinterpret_cast<HMENU>(item->hwndItem) : activeMenu_;
-        if (menu) {
-            const int length = GetMenuStringW(menu, item->itemID, nullptr, 0, MF_BYCOMMAND);
-            if (length > 0) {
-                text.resize(static_cast<size_t>(length) + 1);
-                GetMenuStringW(menu, item->itemID, text.data(), length + 1, MF_BYCOMMAND);
-                text.resize(length);
-            }
-        }
+        const std::wstring text = ReadMenuItemText(item->itemData, menu, item->itemID);
         SetBkMode(dc, TRANSPARENT);
         HFONT oldFont = static_cast<HFONT>(SelectObject(dc, uiFont_));
         const COLORREF oldColor = SetTextColor(dc, (item->itemState & ODS_DISABLED) ? RGB(130, 130, 130) :
