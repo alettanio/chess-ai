@@ -9,7 +9,7 @@
   i `Engine/Renderer/HudRenderer.cpp` (HUD).
 - Typy `Vertex_hud`/`HudQuadData` przeniesiono do `PWidgetRenderer/Types.hpp`,
   a makra eksportu Engine do `Engine/Api.hpp`.
-- Dodano cel `[8] hudeditor.exe` w `bat.bat`; samodzielny edytor nie wymaga Vulkan.
+- Dodano cel `[8] hudeditor.exe` w `bat.bat`; edytor jest oknem Win32 i korzysta z `Core`, `PWidget` oraz `PWidgetRenderer` DLL.
 
 ## Poprawki błędów
 
@@ -32,5 +32,5 @@
 - Kompilacja obiektowa modułów Windows: `Core`, `PWidget`, `PWidgetRenderer`,
   `Engine`, `TextureEngine`, `App`.
 - Kompilacja `hudeditor.exe` jako Windows PE.
-- Test interaktywnego dodania `TextBlock`, zapisu pliku i sprawdzenia nagłówka
-  HUD v1500.
+- Testy natywne kolejki inputów, otwierania `ComboBoxString` oraz renderowania
+  CPU HUD. Interaktywne testy okna wymagają uruchomienia na Windows.

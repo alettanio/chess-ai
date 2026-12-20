@@ -1,23 +1,36 @@
 // ============================================================================
 // hudeditor.cpp
-// Console HUD editor. Builds widget hierarchies and saves them in the
-// binary HUD format v1500 read by BPP::ChekV1500() inside Engine.dll.
-// Also verifies saved files by loading them back through Engine.dll.
+// Small Win32 HUD editor. PWidget supplies widgets and font rasterization,
+// PWidgetRenderer supplies CPU HUD rendering, and Core supplies input events.
 // ============================================================================
 
-#ifdef BPP_HUDEDITOR_WITH_ENGINE
-#include "Engine/Hud/hud.hpp" // Optional Engine.dll verification.
-#endif
+#include "Core/winApi32.hpp"
+#include "Core/inputs.hpp"
+#include "PWidget/Pannels.hpp"
+#include "PWidget/TextEngine.hpp"
+#include "PWidgetRenderer/PWidgetRenderer.hpp"
 
-#include <iostream>
-#include <fstream>
-#include <string>
-#include <vector>
-#include <cstring>
+#include <windows.h>
+#include <commdlg.h>
+#include <algorithm>
 #include <cstdint>
-#ifdef _WIN32
-#include <conio.h> // _getch (Windows console input)
-#endif
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr int kInitialWidth = 560;
+constexpr int kInitialHeight = 440;
+constexpr int kToolbarHeight = 34;
+constexpr int kStatusHeight = 20;
+constexpr float kDropdownOptionHeight = 18.0f;
+constexpr const char* kFontPath = "Engine\\assets\\Fonts\\arial\\ARIAL.TTF";
+constexpr const char* kSystemFontPath = "C:\\Windows\\Fonts\\arial.ttf";
 
 // ============================================================================
 // BINARY WRITER - mirrors the read order of ChekV1500() byte by byte
@@ -39,7 +52,7 @@ public:
         U32(bits);
     }
 
-    void Str(const std::string& s) { // u16 length prefix + raw bytes
+    void Str(const std::string& s) {
         U16(static_cast<uint16_t>(s.size()));
         buffer.insert(buffer.end(), s.begin(), s.end());
     }
@@ -57,11 +70,7 @@ public:
     }
 };
 
-// ============================================================================
-// EDITOR DATA MODEL
-// ============================================================================
-
-// Type markers matching ChekV1500()
+// Type markers matching ChekV1500().
 enum WidgetType : uint8_t {
     T_CanvasPanel = 1, T_HorizontalBox = 2, T_GridPanel = 3, T_ScrollBox = 4,
     T_Button = 5, T_TextBlock = 6, T_Image = 7, T_CheckBox = 8,
@@ -73,138 +82,51 @@ struct WidgetNode {
     uint32_t parentId = 0;
     uint8_t type = 0;
 
-    // ---- Base widget properties ----
-    uint8_t visibility = 0;              // BPP::Visibility
+    uint8_t visibility = 0;
     float opacity = 1.0f;
     bool enabled = true;
     float translation[2] = {0, 0};
     float scale[2] = {1, 1};
     float angle = 0.0f;
 
-    // ---- Type payloads ----
-    // ScrollBox
     uint8_t orientation = 0;
     float scrollOffset = 0.0f;
-    // Button
     float colorAndOpacity[4] = {1, 1, 1, 1};
-    float backgroundColor[4] = {1, 1, 1, 1};
+    float backgroundColor[4] = {0.20f, 0.45f, 0.70f, 1.0f};
     uint8_t clickMethod = 0;
-    // TextBlock
     std::string text;
     float fontSize = 12.0f;
-    // Image
     std::string resourceName;
-    float imageSize[2] = {32, 32};
-    // CheckBox
+    float imageSize[2] = {48, 48};
     uint8_t checkedState = 0;
-    // ComboBoxString
     std::vector<std::string> options;
     int32_t selectedIndex = -1;
-    // EditableTextBox
     std::string hintText;
     bool readOnly = false;
     bool password = false;
-    // Slider
-    float minValue = 0.0f, maxValue = 1.0f, value = 0.0f, stepSize = 0.01f;
-    // ProgressBar
-    float percent = 0.0f;
+    float minValue = 0.0f, maxValue = 100.0f, value = 50.0f, stepSize = 1.0f;
+    float percent = 0.5f;
     bool marquee = false;
 
-    // ---- Slot data (interpretation depends on the PARENT type) ----
-    // CanvasPanelSlot
     float offsets[4] = {0, 0, 0, 0};
     float anchorMin[2] = {0, 0};
     float anchorMax[2] = {0, 0};
     float alignment[2] = {0, 0};
     bool autoSize = false;
     int32_t zOrder = 0;
-    // GridSlot
     int32_t row = 0, col = 0, rowSpan = 1, colSpan = 1;
-    // HorizontalBoxSlot / ScrollBoxSlot
     float padding[4] = {0, 0, 0, 0};
     uint8_t hAlign = 0, vAlign = 0;
     uint8_t sizeRule = 0;
     float sizeValue = 1.0f;
 };
 
-static std::vector<WidgetNode> g_nodes;
-static uint32_t g_nextId = 1;
+std::vector<WidgetNode> g_nodes;
+uint32_t g_nextId = 1;
+std::unordered_map<uint32_t, BPP::Widget*> g_widgetById;
 
-// ============================================================================
-// INPUT HELPERS (Windows console)
-// ============================================================================
-
-static std::string AskStr(const std::string& prompt, const std::string& def = "") {
-    std::cout << prompt;
-    if (!def.empty()) std::cout << " [" << def << "]";
-    std::cout << ": ";
-    std::string line;
-    std::getline(std::cin, line);
-    return line.empty() ? def : line;
-}
-
-static int AskInt(const std::string& prompt, int def) {
-    std::string s = AskStr(prompt, std::to_string(def));
-    try { return std::stoi(s); } catch (...) { return def; }
-}
-
-static float AskFloat(const std::string& prompt, float def) {
-    std::string s = AskStr(prompt, std::to_string(def));
-    try { return std::stof(s); } catch (...) { return def; }
-}
-
-static bool AskBool(const std::string& prompt, bool def) {
-    std::string s = AskStr(prompt + " (t/n)", def ? "t" : "n");
-    return s == "t" || s == "T" || s == "1" || s == "y" || s == "Y";
-}
-
-static int AskEnum(const std::string& prompt, const char* names[], int count, int def) {
-    std::cout << prompt << ":\n";
-    for (int i = 0; i < count; ++i)
-        std::cout << "  [" << i << "] " << names[i] << "\n";
-    int v = AskInt("Wybor", def);
-    if (v < 0 || v >= count) v = def;
-    return v;
-}
-
-static void AskColor(const std::string& prompt, float out[4]) {
-    std::cout << prompt << " (skladowe 0.0 - 1.0):\n";
-    out[0] = AskFloat("  R", out[0]);
-    out[1] = AskFloat("  G", out[1]);
-    out[2] = AskFloat("  B", out[2]);
-    out[3] = AskFloat("  A", out[3]);
-}
-
-static void AskVec2(const std::string& prompt, float out[2]) {
-    std::cout << prompt << ":\n";
-    out[0] = AskFloat("  X", out[0]);
-    out[1] = AskFloat("  Y", out[1]);
-}
-
-static void AskMargin(const std::string& prompt, float out[4]) {
-    std::cout << prompt << " (Left, Top, Right, Bottom):\n";
-    out[0] = AskFloat("  Left",   out[0]);
-    out[1] = AskFloat("  Top",    out[1]);
-    out[2] = AskFloat("  Right",  out[2]);
-    out[3] = AskFloat("  Bottom", out[3]);
-}
-
-static void Pause() {
-    std::cout << "\nNacisnij dowolny klawisz...";
-#ifdef _WIN32
-    _getch();
-#else
-    std::cin.get();
-#endif
-    std::cout << "\n";
-}
-
-// ============================================================================
-// EDITOR HELPERS
-// ============================================================================
-
-static const char* TypeName(uint8_t t) {
-    switch (t) {
+const char* TypeName(uint8_t type) {
+    switch (type) {
         case T_CanvasPanel:     return "CanvasPanel";
         case T_HorizontalBox:   return "HorizontalBox";
         case T_GridPanel:       return "GridPanel";
@@ -221,492 +143,938 @@ static const char* TypeName(uint8_t t) {
     }
 }
 
-// Only these types accept children (Panel subclasses)
-static bool CanHaveChildren(uint8_t t) {
-    return t == T_CanvasPanel || t == T_HorizontalBox || t == T_GridPanel ||
-           t == T_ScrollBox  || t == T_Button       || t == T_CheckBox;
+const char* WidgetOptionName(uint8_t type) {
+    switch (type) {
+        case T_CanvasPanel:     return "Panel";
+        case T_HorizontalBox:   return "Pole poziome";
+        case T_GridPanel:       return "Siatka";
+        case T_ScrollBox:       return "ScrollBox";
+        case T_Button:          return "Przycisk";
+        case T_TextBlock:       return "Tekst";
+        case T_Image:           return "Obraz";
+        case T_CheckBox:        return "Checkbox";
+        case T_ComboBox:        return "Lista rozwijana";
+        case T_EditableTextBox: return "Pole tekstowe";
+        case T_Slider:          return "Suwak";
+        case T_ProgressBar:     return "Pasek postep u";
+        default:                return "Nieznany";
+    }
 }
 
-static WidgetNode* FindNode(uint32_t id) {
-    for (auto& n : g_nodes) if (n.id == id) return &n;
+WidgetNode* FindNode(uint32_t id) {
+    for (auto& node : g_nodes) if (node.id == id) return &node;
     return nullptr;
 }
 
-static int CountChildren(uint32_t parentId) {
-    int c = 0;
-    for (auto& n : g_nodes) if (n.parentId == parentId) ++c;
-    return c;
-}
-
-static void PrintNodeTree(uint32_t parentId, int depth) {
-    for (auto& n : g_nodes) {
-        if (n.parentId != parentId) continue;
-        for (int i = 0; i < depth; ++i) std::cout << "  ";
-        std::cout << "[" << n.id << "] " << TypeName(n.type);
-        if (n.type == T_TextBlock) std::cout << " \"" << n.text << "\"";
-        std::cout << "\n";
-        PrintNodeTree(n.id, depth + 1);
-    }
-}
-
-// ============================================================================
-// ADD WIDGET FLOW
-// ============================================================================
-
-static void AskBaseProperties(WidgetNode& n) {
-    if (!AskBool("Ustawic wlasciwosci bazowe (visibility/opacity/transform)?", false))
-        return;
-
-    static const char* visNames[] = {
-        "Visible", "Collapsed", "Hidden", "HitTestInvisible", "SelfHitTestInvisible"
-    };
-    n.visibility = (uint8_t)AskEnum("Visibility", visNames, 5, 0);
-    n.opacity = AskFloat("RenderOpacity (0-1)", 1.0f);
-    n.enabled = AskBool("bIsEnabled", true);
-    AskVec2("RenderTransform.Translation", n.translation);
-    AskVec2("RenderTransform.Scale", n.scale);
-    n.angle = AskFloat("RenderTransform.Angle", 0.0f);
-}
-
-static void AskPayload(WidgetNode& n) {
-    static const char* orientNames[] = {"Horizontal", "Vertical"};
-    static const char* clickNames[]  = {"DownAndUp", "MouseDown", "MouseUp", "PreciseClick"};
-    static const char* checkNames[]  = {"Unchecked", "Checked", "Undetermined"};
-
-    switch (n.type) {
-        case T_ScrollBox:
-            n.orientation = (uint8_t)AskEnum("Orientation", orientNames, 2, 1);
-            n.scrollOffset = AskFloat("ScrollOffset", 0.0f);
-            break;
-
-        case T_Button:
-            AskColor("ColorAndOpacity", n.colorAndOpacity);
-            AskColor("BackgroundColor", n.backgroundColor);
-            n.clickMethod = (uint8_t)AskEnum("ClickMethod", clickNames, 4, 0);
-            break;
-
-        case T_TextBlock:
-            n.text = AskStr("Text", "Text");
-            AskColor("ColorAndOpacity", n.colorAndOpacity);
-            n.fontSize = AskFloat("FontSize", 12.0f);
-            break;
-
-        case T_Image:
-            n.resourceName = AskStr("ResourceName (np. icon.png)", "icon.png");
-            AskVec2("ImageSize", n.imageSize);
-            AskColor("ColorAndOpacity", n.colorAndOpacity);
-            break;
-
-        case T_CheckBox:
-            n.checkedState = (uint8_t)AskEnum("CheckedState", checkNames, 3, 0);
-            AskColor("ForegroundColor", n.colorAndOpacity);
-            break;
-
-        case T_ComboBox: {
-            int count = AskInt("Liczba opcji", 3);
-            for (int i = 0; i < count; ++i)
-                n.options.push_back(AskStr("  Opcja " + std::to_string(i)));
-            n.selectedIndex = AskInt("SelectedIndex (-1 = brak)", -1);
-            break;
-        }
-
-        case T_EditableTextBox:
-            n.text = AskStr("Text", "");
-            n.hintText = AskStr("HintText", "Wpisz...");
-            n.readOnly = AskBool("bIsReadOnly", false);
-            n.password = AskBool("bIsPassword", false);
-            AskColor("ForegroundColor", n.colorAndOpacity);
-            break;
-
-        case T_Slider:
-            n.minValue = AskFloat("MinValue", 0.0f);
-            n.maxValue = AskFloat("MaxValue", 100.0f);
-            n.value    = AskFloat("Value", 50.0f);
-            n.stepSize = AskFloat("StepSize", 1.0f);
-            n.orientation = (uint8_t)AskEnum("Orientation", orientNames, 2, 0);
-            break;
-
-        case T_ProgressBar:
-            n.percent = AskFloat("Percent (0.0 - 1.0)", 0.5f);
-            AskColor("FillColorAndOpacity", n.colorAndOpacity);
-            n.marquee = AskBool("bIsMarquee", false);
-            break;
-
-        default: break; // Panels have no payload
-    }
-}
-
-static void AskSlotData(WidgetNode& n, const WidgetNode* parent) {
-    if (!parent) return; // Root widget - no slot data
-
-    static const char* hNames[] = {"Fill", "Left", "Center", "Right"};
-    static const char* vNames[] = {"Fill", "Top", "Center", "Bottom"};
-    static const char* sizeRuleNames[] = {"Automatic", "Fill"};
-
-    switch (parent->type) {
-        case T_CanvasPanel:
-            std::cout << "--- Slot: CanvasPanelSlot ---\n";
-            std::cout << "(Fixed anchor: Right/Bottom = Width/Height; stretched = marginesy)\n";
-            AskMargin("Offsets", n.offsets);
-            AskVec2("Anchors.Minimum (0-1)", n.anchorMin);
-            AskVec2("Anchors.Maximum (0-1)", n.anchorMax);
-            AskVec2("Alignment (0=start, 0.5=center, 1=end)", n.alignment);
-            n.autoSize = AskBool("bAutoSize", false);
-            n.zOrder = AskInt("ZOrder", 0);
-            break;
-
-        case T_GridPanel:
-            std::cout << "--- Slot: GridSlot ---\n";
-            n.row = AskInt("Row", 0);
-            n.col = AskInt("Column", 0);
-            n.rowSpan = AskInt("RowSpan", 1);
-            n.colSpan = AskInt("ColumnSpan", 1);
-            AskMargin("Padding", n.padding);
-            n.hAlign = (uint8_t)AskEnum("HorizontalAlignment", hNames, 4, 0);
-            n.vAlign = (uint8_t)AskEnum("VerticalAlignment", vNames, 4, 0);
-            break;
-
-        case T_HorizontalBox:
-            std::cout << "--- Slot: HorizontalBoxSlot ---\n";
-            AskMargin("Padding", n.padding);
-            n.sizeRule = (uint8_t)AskEnum("SizeRule", sizeRuleNames, 2, 1);
-            if (n.sizeRule == 1) n.sizeValue = AskFloat("Fill Weight", 1.0f);
-            n.hAlign = (uint8_t)AskEnum("HorizontalAlignment", hNames, 4, 0);
-            n.vAlign = (uint8_t)AskEnum("VerticalAlignment", vNames, 4, 0);
-            break;
-
-        case T_ScrollBox:
-            std::cout << "--- Slot: ScrollBoxSlot ---\n";
-            AskMargin("Padding", n.padding);
-            n.hAlign = (uint8_t)AskEnum("HorizontalAlignment", hNames, 4, 0);
-            n.vAlign = (uint8_t)AskEnum("VerticalAlignment", vNames, 4, 0);
-            break;
-
-        case T_Button:
-        case T_CheckBox:
-            std::cout << "(ContentWidget - brak danych slotu)\n";
-            break;
-
-        default: break;
-    }
-}
-
-static void AddWidgetFlow() {
-    static const char* typeNames[] = {
-        "CanvasPanel", "HorizontalBox", "GridPanel", "ScrollBox",
-        "Button", "TextBlock", "Image", "CheckBox",
-        "ComboBoxString", "EditableTextBox", "Slider", "ProgressBar"
-    };
-
-    std::cout << "\n=== DODAJ WIDGET ===\n";
-    int typeIdx = AskEnum("Typ widgetu", typeNames, 12, 0);
-
-    WidgetNode n;
-    n.id = g_nextId++;
-    n.type = (uint8_t)(typeIdx + 1);
-
-    // Parent selection (0 = root)
-    std::cout << "\nIstniejace widgety (tylko panele moga byc rodzicami):\n";
-    PrintNodeTree(0, 1);
-    int pid = AskInt("Parent ID (0 = root)", 0);
-
-    WidgetNode* parent = nullptr;
-    if (pid != 0) {
-        parent = FindNode((uint32_t)pid);
-        if (!parent) {
-            std::cout << "BLAD: Nie ma widgetu o ID " << pid << "!\n";
-            --g_nextId;
-            Pause();
-            return;
-        }
-        if (!CanHaveChildren(parent->type)) {
-            std::cout << "BLAD: " << TypeName(parent->type) << " nie moze miec dzieci!\n";
-            --g_nextId;
-            Pause();
-            return;
-        }
-        if ((parent->type == T_Button || parent->type == T_CheckBox) &&
-            CountChildren(parent->id) >= 1) {
-            std::cout << "BLAD: ContentWidget moze miec tylko 1 dziecko!\n";
-            --g_nextId;
-            Pause();
-            return;
-        }
-        n.parentId = parent->id;
-    }
-
-    std::cout << "\n--- Wlasciwosci: " << TypeName(n.type) << " ---\n";
-    AskPayload(n);
-    AskBaseProperties(n);
-    AskSlotData(n, parent);
-
-    g_nodes.push_back(n);
-    std::cout << "\nDodano [" << n.id << "] " << TypeName(n.type) << "\n";
-    Pause();
-}
-
-// ============================================================================
-// REMOVE WIDGET (with descendants)
-// ============================================================================
-
-static void RemoveRecursive(uint32_t id) {
+void RemoveRecursive(uint32_t id) {
     for (size_t i = 0; i < g_nodes.size();) {
         if (g_nodes[i].parentId == id) {
-            uint32_t childId = g_nodes[i].id;
+            const uint32_t childId = g_nodes[i].id;
             RemoveRecursive(childId);
-        } else ++i;
+        } else {
+            ++i;
+        }
     }
-    for (size_t i = 0; i < g_nodes.size(); ++i) {
-        if (g_nodes[i].id == id) {
-            g_nodes.erase(g_nodes.begin() + i);
+    for (auto it = g_nodes.begin(); it != g_nodes.end(); ++it) {
+        if (it->id == id) {
+            g_nodes.erase(it);
             return;
         }
     }
 }
 
-static void RemoveWidgetFlow() {
-    PrintNodeTree(0, 1);
-    int id = AskInt("ID widgetu do usuniecia (wraz z dziecmi)", 0);
-    if (id > 0 && FindNode((uint32_t)id)) {
-        RemoveRecursive((uint32_t)id);
-        std::cout << "Usunieto.\n";
-    } else {
-        std::cout << "Nie znaleziono.\n";
+WidgetNode MakeDefaultNode(uint8_t type) {
+    WidgetNode node;
+    node.type = type;
+    node.options = {"Opcja 1", "Opcja 2", "Opcja 3"};
+    node.selectedIndex = 0;
+    node.hintText = "Wpisz...";
+
+    switch (type) {
+        case T_TextBlock:
+            node.text = "Tekst";
+            break;
+        case T_Image:
+            node.resourceName = "icon.png";
+            break;
+        case T_EditableTextBox:
+            node.text = "Tekst";
+            break;
+        default:
+            break;
     }
-    Pause();
+    return node;
 }
 
-// ============================================================================
-// SAVE TO .HUD (binary format v1500, byte-compatible with ChekV1500)
-// ============================================================================
+void SetNodeRect(WidgetNode& node, float x, float y, float width, float height) {
+    node.offsets[0] = x;
+    node.offsets[1] = y;
+    node.offsets[2] = width;
+    node.offsets[3] = height;
+    node.anchorMin[0] = node.anchorMin[1] = 0.0f;
+    node.anchorMax[0] = node.anchorMax[1] = 0.0f;
+    node.alignment[0] = node.alignment[1] = 0.0f;
+}
 
-static bool SaveHud(const std::string& path) {
-    HudBinaryWriter w;
+BPP::FLinearColor ToColor(const float c[4]) {
+    return BPP::FLinearColor(c[0], c[1], c[2], c[3]);
+}
 
-    // Header: magic 'HUD\0' + version 1500
-    w.U32(0x00445548u);
-    w.U16(1500);
+std::unique_ptr<BPP::Widget> MakePWidget(const WidgetNode& node) {
+    std::unique_ptr<BPP::Widget> result;
 
-    for (const auto& n : g_nodes) {
-        // Record header
-        w.U32(n.id);
-        w.U32(n.parentId);
-        w.U8(n.type);
+    switch (node.type) {
+        case T_CanvasPanel:
+            result = std::make_unique<BPP::CanvasPanel>();
+            break;
+        case T_HorizontalBox:
+            result = std::make_unique<BPP::HorizontalBox>();
+            break;
+        case T_GridPanel:
+            result = std::make_unique<BPP::GridPanel>();
+            break;
+        case T_ScrollBox: {
+            auto widget = std::make_unique<BPP::ScrollBox>();
+            widget->Orientation = static_cast<BPP::EOrientation>(node.orientation);
+            widget->ScrollOffset = node.scrollOffset;
+            result = std::move(widget);
+            break;
+        }
+        case T_Button: {
+            auto widget = std::make_unique<BPP::Button>();
+            widget->ColorAndOpacity = ToColor(node.colorAndOpacity);
+            widget->BackgroundColor = ToColor(node.backgroundColor);
+            widget->ClickMethod = static_cast<BPP::EButtonClickMethod::Type>(node.clickMethod);
+            result = std::move(widget);
+            break;
+        }
+        case T_TextBlock: {
+            auto widget = std::make_unique<BPP::TextBlock>();
+            widget->Text = node.text;
+            widget->ColorAndOpacity = ToColor(node.colorAndOpacity);
+            widget->Font.FontPath = kFontPath;
+            widget->Font.Size = node.fontSize;
+            result = std::move(widget);
+            break;
+        }
+        case T_Image: {
+            auto widget = std::make_unique<BPP::Image>();
+            widget->Brush.ResourceName = node.resourceName;
+            widget->Brush.ImageSize = FVector2D(node.imageSize[0], node.imageSize[1]);
+            widget->ColorAndOpacity = ToColor(node.colorAndOpacity);
+            result = std::move(widget);
+            break;
+        }
+        case T_CheckBox: {
+            auto widget = std::make_unique<BPP::CheckBox>();
+            widget->CheckedState = static_cast<BPP::ECheckBoxState>(node.checkedState);
+            widget->ForegroundColor = ToColor(node.colorAndOpacity);
+            result = std::move(widget);
+            break;
+        }
+        case T_ComboBox: {
+            auto widget = std::make_unique<BPP::ComboBoxString>();
+            for (const auto& option : node.options) widget->AddOption(option);
+            widget->SetSelectedIndex(node.selectedIndex);
+            widget->FontSize = 12.0f;
+            widget->ForegroundColor = BPP::FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+            widget->Placeholder = "Wybierz...";
+            result = std::move(widget);
+            break;
+        }
+        case T_EditableTextBox: {
+            auto widget = std::make_unique<BPP::EditableTextBox>();
+            widget->Text = node.text;
+            widget->HintText = node.hintText;
+            widget->bIsReadOnly = node.readOnly;
+            widget->bIsPassword = node.password;
+            widget->ForegroundColor = ToColor(node.colorAndOpacity);
+            widget->WidgetStyle.FontSize = node.fontSize;
+            widget->WidgetStyle.TextStyle.Font.FontPath = kFontPath;
+            widget->WidgetStyle.TextStyle.Font.Size = node.fontSize;
+            result = std::move(widget);
+            break;
+        }
+        case T_Slider: {
+            auto widget = std::make_unique<BPP::Slider>();
+            widget->SetMinAndMaxValues(node.minValue, node.maxValue);
+            widget->SetValue(node.value);
+            widget->SetStepSize(node.stepSize);
+            widget->Orientation = static_cast<BPP::EOrientation>(node.orientation);
+            result = std::move(widget);
+            break;
+        }
+        case T_ProgressBar: {
+            auto widget = std::make_unique<BPP::ProgressBar>();
+            widget->SetPercent(node.percent);
+            widget->SetFillColorAndOpacity(ToColor(node.colorAndOpacity));
+            widget->SetIsMarquee(node.marquee);
+            result = std::move(widget);
+            break;
+        }
+        default:
+            return nullptr;
+    }
 
-        // Type payload (order must match ChekV1500 exactly)
-        switch (n.type) {
+    if (auto* panel = dynamic_cast<BPP::Panel*>(result.get())) panel->SetOwnsChildren(false);
+    result->VisibilityState = static_cast<BPP::Visibility>(node.visibility);
+    result->RenderOpacity = node.opacity;
+    result->bIsEnabled = node.enabled;
+    result->RenderTransform.Translation = FVector2D(node.translation[0], node.translation[1]);
+    result->RenderTransform.Scale = FVector2D(node.scale[0], node.scale[1]);
+    result->RenderTransform.Angle = node.angle;
+    return result;
+}
+
+void AttachWidget(BPP::Widget* child, BPP::Panel* parent) {
+    if (!child || !parent) return;
+    if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(parent)) {
+        canvas->AddChildToCanvas(child);
+    } else if (auto* content = dynamic_cast<BPP::ContentWidget*>(parent)) {
+        content->SetContent(child);
+    } else {
+        parent->AddChild(child);
+    }
+}
+
+void SetSlotRect(BPP::Widget* widget, float x, float y, float width, float height) {
+    if (!widget) return;
+    if (auto* slot = dynamic_cast<BPP::CanvasPanelSlot*>(widget->Slot)) {
+        slot->SetPosition(FVector2D(x, y));
+        slot->SetSize(FVector2D(width, height));
+    }
+}
+
+bool Contains(const FRect& rect, float x, float y) {
+    return x >= rect.X && y >= rect.Y && x <= rect.X + rect.Width && y <= rect.Y + rect.Height;
+}
+
+// Save the model using exactly the same record order as Engine/Hud/hud.cpp.
+bool SaveHud(const std::string& path) {
+    HudBinaryWriter writer;
+    writer.U32(0x00445548u);
+    writer.U16(1500);
+
+    for (const auto& node : g_nodes) {
+        writer.U32(node.id);
+        writer.U32(node.parentId);
+        writer.U8(node.type);
+
+        switch (node.type) {
             case T_ScrollBox:
-                w.U8(n.orientation); w.F32(n.scrollOffset);
+                writer.U8(node.orientation); writer.F32(node.scrollOffset);
                 break;
             case T_Button:
-                w.Color(n.colorAndOpacity); w.Color(n.backgroundColor); w.U8(n.clickMethod);
+                writer.Color(node.colorAndOpacity); writer.Color(node.backgroundColor); writer.U8(node.clickMethod);
                 break;
             case T_TextBlock:
-                w.Str(n.text); w.Color(n.colorAndOpacity); w.F32(n.fontSize);
+                writer.Str(node.text); writer.Color(node.colorAndOpacity); writer.F32(node.fontSize);
                 break;
             case T_Image:
-                w.Str(n.resourceName); w.Vec2(n.imageSize[0], n.imageSize[1]);
-                w.Color(n.colorAndOpacity);
+                writer.Str(node.resourceName); writer.Vec2(node.imageSize[0], node.imageSize[1]);
+                writer.Color(node.colorAndOpacity);
                 break;
             case T_CheckBox:
-                w.U8(n.checkedState); w.Color(n.colorAndOpacity);
+                writer.U8(node.checkedState); writer.Color(node.colorAndOpacity);
                 break;
             case T_ComboBox:
-                w.U16((uint16_t)n.options.size());
-                for (auto& o : n.options) w.Str(o);
-                w.I32(n.selectedIndex);
+                writer.U16(static_cast<uint16_t>(node.options.size()));
+                for (const auto& option : node.options) writer.Str(option);
+                writer.I32(node.selectedIndex);
                 break;
             case T_EditableTextBox:
-                w.Str(n.text); w.Str(n.hintText);
-                w.U8(n.readOnly ? 1 : 0); w.U8(n.password ? 1 : 0);
-                w.Color(n.colorAndOpacity);
+                writer.Str(node.text); writer.Str(node.hintText);
+                writer.U8(node.readOnly ? 1 : 0); writer.U8(node.password ? 1 : 0);
+                writer.Color(node.colorAndOpacity);
                 break;
             case T_Slider:
-                w.F32(n.minValue); w.F32(n.maxValue); w.F32(n.value);
-                w.F32(n.stepSize); w.U8(n.orientation);
+                writer.F32(node.minValue); writer.F32(node.maxValue); writer.F32(node.value);
+                writer.F32(node.stepSize); writer.U8(node.orientation);
                 break;
             case T_ProgressBar:
-                w.F32(n.percent); w.Color(n.colorAndOpacity); w.U8(n.marquee ? 1 : 0);
+                writer.F32(node.percent); writer.Color(node.colorAndOpacity); writer.U8(node.marquee ? 1 : 0);
                 break;
-            default: break; // Panels have no payload
+            default:
+                break;
         }
 
-        // Base widget properties (23 bytes, always present)
-        w.U8(n.visibility);
-        w.F32(n.opacity);
-        w.U8(n.enabled ? 1 : 0);
-        w.Vec2(n.translation[0], n.translation[1]);
-        w.Vec2(n.scale[0], n.scale[1]);
-        w.F32(n.angle);
+        writer.U8(node.visibility);
+        writer.F32(node.opacity);
+        writer.U8(node.enabled ? 1 : 0);
+        writer.Vec2(node.translation[0], node.translation[1]);
+        writer.Vec2(node.scale[0], node.scale[1]);
+        writer.F32(node.angle);
 
-        // Slot data (only when the widget has a parent)
-        if (n.parentId != 0) {
-            const WidgetNode* parent = FindNode(n.parentId);
+        if (node.parentId != 0) {
+            const WidgetNode* parent = FindNode(node.parentId);
             if (parent) {
                 switch (parent->type) {
                     case T_CanvasPanel:
-                        w.Margin(n.offsets[0], n.offsets[1], n.offsets[2], n.offsets[3]);
-                        w.Vec2(n.anchorMin[0], n.anchorMin[1]);
-                        w.Vec2(n.anchorMax[0], n.anchorMax[1]);
-                        w.Vec2(n.alignment[0], n.alignment[1]);
-                        w.U8(n.autoSize ? 1 : 0);
-                        w.I32(n.zOrder);
+                        writer.Margin(node.offsets[0], node.offsets[1], node.offsets[2], node.offsets[3]);
+                        writer.Vec2(node.anchorMin[0], node.anchorMin[1]);
+                        writer.Vec2(node.anchorMax[0], node.anchorMax[1]);
+                        writer.Vec2(node.alignment[0], node.alignment[1]);
+                        writer.U8(node.autoSize ? 1 : 0);
+                        writer.I32(node.zOrder);
                         break;
                     case T_GridPanel:
-                        w.I32(n.row); w.I32(n.col); w.I32(n.rowSpan); w.I32(n.colSpan);
-                        w.Margin(n.padding[0], n.padding[1], n.padding[2], n.padding[3]);
-                        w.U8(n.hAlign); w.U8(n.vAlign);
+                        writer.I32(node.row); writer.I32(node.col); writer.I32(node.rowSpan); writer.I32(node.colSpan);
+                        writer.Margin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+                        writer.U8(node.hAlign); writer.U8(node.vAlign);
                         break;
                     case T_HorizontalBox:
-                        w.Margin(n.padding[0], n.padding[1], n.padding[2], n.padding[3]);
-                        w.U8(n.sizeRule); w.F32(n.sizeValue);
-                        w.U8(n.hAlign); w.U8(n.vAlign);
+                        writer.Margin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+                        writer.U8(node.sizeRule); writer.F32(node.sizeValue);
+                        writer.U8(node.hAlign); writer.U8(node.vAlign);
                         break;
                     case T_ScrollBox:
-                        w.Margin(n.padding[0], n.padding[1], n.padding[2], n.padding[3]);
-                        w.U8(n.hAlign); w.U8(n.vAlign);
+                        writer.Margin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+                        writer.U8(node.hAlign); writer.U8(node.vAlign);
                         break;
-                    default: break; // ContentWidget parents store no slot data
+                    default:
+                        break;
                 }
             }
         }
     }
-
-    if (!w.SaveToFile(path)) return false;
-    std::cout << "Zapisano " << w.buffer.size() << " bajtow -> " << path << "\n";
-    return true;
+    return writer.SaveToFile(path);
 }
 
-// ============================================================================
-// VERIFY VIA ENGINE.DLL (InitHud loads the file back)
-// ============================================================================
+// CPU text upload target. The atlas remains in PWidget.dll and is sampled by
+// PWidgetRenderer.dll; no Vulkan device is needed by the editor.
+class CpuTextEngine final : public ITextEngine {
+public:
+    uint32_t uploadFontTexture(const void* pixelData, uint32_t width,
+                               uint32_t height, uint32_t existingTextureID) override {
+        if (!pixelData || width == 0 || height == 0) return UINT32_MAX;
+        return existingTextureID == UINT32_MAX ? 1u : existingTextureID;
+    }
+};
 
-#ifdef BPP_HUDEDITOR_WITH_ENGINE
-static const char* LoadedTypeName(const BPP::Widget* w) {
-    if (dynamic_cast<const BPP::CanvasPanel*>(w))     return "CanvasPanel";
-    if (dynamic_cast<const BPP::GridPanel*>(w))       return "GridPanel";
-    if (dynamic_cast<const BPP::HorizontalBox*>(w))   return "HorizontalBox";
-    if (dynamic_cast<const BPP::ScrollBox*>(w))       return "ScrollBox";
-    if (dynamic_cast<const BPP::Button*>(w))          return "Button";
-    if (dynamic_cast<const BPP::CheckBox*>(w))        return "CheckBox";
-    if (dynamic_cast<const BPP::ComboBoxString*>(w))  return "ComboBoxString";
-    if (dynamic_cast<const BPP::EditableTextBox*>(w)) return "EditableTextBox";
-    if (dynamic_cast<const BPP::Slider*>(w))          return "Slider";
-    if (dynamic_cast<const BPP::ProgressBar*>(w))     return "ProgressBar";
-    if (dynamic_cast<const BPP::TextBlock*>(w))       return "TextBlock";
-    if (dynamic_cast<const BPP::Image*>(w))           return "Image";
-    return "Widget";
-}
+class HudEditorApp {
+public:
+    int Run(HINSTANCE instance) {
+        instance_ = instance;
+        nwx::Nwxinit();
+        BPP::inputs::InitInput();
+        LoadFont();
 
-static void PrintLoadedTree(const BPP::Widget* w, int depth) {
-    for (int i = 0; i < depth; ++i) std::cout << "  ";
-    std::cout << LoadedTypeName(w);
-    if (auto* tb = dynamic_cast<const BPP::TextBlock*>(w))
-        std::cout << " \"" << tb->Text << "\"";
-    std::cout << "\n";
-    if (auto* p = dynamic_cast<const BPP::Panel*>(w))
-        for (int32_t i = 0; i < p->GetChildrenCount(); ++i)
-            PrintLoadedTree(p->GetChildAt(i), depth + 1);
-}
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = &HudEditorApp::WindowProc;
+        windowClass.hInstance = instance_;
+        windowClass.lpszClassName = L"BppHudEditorWindow";
+        windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
 
-static void VerifyWithEngine() {
-    std::string path = AskStr("Plik do wczytania", "hud.hud");
+        window_ = CreateWindowExW(
+            0, windowClass.lpszClassName, L"HUD Editor - kliknij Dodaj widget",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT, CW_USEDEFAULT, kInitialWidth, kInitialHeight,
+            nullptr, nullptr, instance_, this
+        );
+        if (!window_) {
+            if (atlas_) DestroyFontAtlas(*atlas_);
+            return 1;
+        }
 
-    BPP::HResult result;
-    BPP::HudDraw hud = BPP::InitHud(path, result); // <-- Engine.dll
+        ResetDocument();
+        CreateUi();
+        initialized_ = true;
+        LayoutUi();
+        SetStatus(fontReady_ ? "Gotowe - kliknij Dodaj widget" : fontError_);
+        ShowWindow(window_, SW_SHOW);
+        UpdateWindow(window_);
 
-    if (result != BPP::HResult::SUCES) {
-        std::cout << "BLAD Engine.dll: HResult = " << (int)result << "\n";
-        Pause();
-        return;
+        MSG message{};
+        while (true) {
+            const BOOL result = GetMessageW(&message, nullptr, 0, 0);
+            if (result == -1) break;
+            if (result == 0) break;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+            ProcessInput();
+        }
+
+        if (atlas_) {
+            BPP::DestroyFontAtlas(*atlas_);
+            atlas_.reset();
+        }
+        return 0;
     }
 
-    std::cout << "\nEngine.dll wczytal pomyslnie!\n";
-    std::cout << "Wszystkich widgetow: " << hud.allWidgets.size() << "\n";
-    std::cout << "Root widgetow:       " << hud.rootWidgets.size() << "\n";
-    std::cout << "Drzewo:\n";
-    for (auto* root : hud.rootWidgets)
-        PrintLoadedTree(root, 1);
-    Pause();
-}
+private:
+    HINSTANCE instance_ = nullptr;
+    HWND window_ = nullptr;
+    bool initialized_ = false;
+    bool fontReady_ = false;
+    std::string fontError_ = "Brakuje fontu ARIAL.TTF";
+    std::string statusMessage;
 
-#else
-// Standalone build: verify the container header without loading Engine.dll.
-// The optional Engine build below performs the full widget-tree verification.
-static void VerifyWithEngine() {
-    const std::string path = AskStr("Plik do sprawdzenia", "hud.hud");
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        std::cout << "BLAD: Nie mozna otworzyc pliku.\n";
-        Pause();
-        return;
-    }
+    CpuTextEngine textEngine_;
+    std::unique_ptr<BPP::FontAtlas> atlas_;
+    std::vector<uint32_t> pixels_;
 
-    char magic[4]{};
-    uint16_t version = 0;
-    file.read(magic, sizeof(magic));
-    file.read(reinterpret_cast<char*>(&version), sizeof(version));
-    if (!file || magic[0] != 'H' || magic[1] != 'U' || magic[2] != 'D' || magic[3] != '\0' || version != 1500) {
-        std::cout << "BLAD: Nieprawidlowy naglowek HUD (oczekiwano formatu v1500).\n";
-    } else {
-        std::cout << "Naglowek HUD v1500 jest poprawny.\n";
-        std::cout << "Pelna weryfikacja drzewa wymaga builda z BPP_HUDEDITOR_WITH_ENGINE.\n";
-    }
-    Pause();
-}
-#endif
+    BPP::HudDraw document_;
+    BPP::HudDraw ui_;
+    BPP::CanvasPanel* documentRoot_ = nullptr;
+    BPP::CanvasPanel* uiRoot_ = nullptr;
+    uint32_t documentRootId_ = 0;
+    std::vector<uint32_t> documentTopLevelIds_;
+    uint32_t selectedId_ = 0;
 
-// ============================================================================
-// MAIN MENU
-// ============================================================================
+    BPP::Image* toolbarBackground_ = nullptr;
+    BPP::TextBlock* titleText_ = nullptr;
+    BPP::ComboBoxString* addCombo_ = nullptr;
+    BPP::Button* saveButton_ = nullptr;
+    BPP::Button* removeButton_ = nullptr;
+    BPP::Button* clearButton_ = nullptr;
+    BPP::Image* statusBackground_ = nullptr;
+    BPP::TextBlock* statusText_ = nullptr;
 
-int main() {
-    std::cout << "============================================\n";
-    std::cout << "  HUD EDITOR  (format v1500)\n";
-    std::cout << "============================================\n";
+    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+        HudEditorApp* app = reinterpret_cast<HudEditorApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            app = static_cast<HudEditorApp*>(create->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+            if (app) app->window_ = hwnd;
+        }
+        if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
 
-    bool running = true;
-    while (running) {
-        std::cout << "\n--- MENU ---\n";
-        std::cout << "[1] Dodaj widget\n";
-        std::cout << "[2] Lista widgetow (drzewo)\n";
-        std::cout << "[3] Usun widget\n";
-        std::cout << "[4] Zapisz do pliku .hud\n";
-        std::cout << "[5] Sprawdz plik .hud\n";
-        std::cout << "[6] Wyczysc projekt\n";
-        std::cout << "[0] Wyjscie\n";
-
-        int choice = AskInt("Wybor", 0);
-        switch (choice) {
-            case 1: AddWidgetFlow(); break;
-            case 2:
-                std::cout << "\n--- DRZEWO ---\n";
-                PrintNodeTree(0, 1);
-                Pause();
-                break;
-            case 3: RemoveWidgetFlow(); break;
-            case 4: {
-                std::string path = AskStr("Nazwa pliku", "hud.hud");
-                if (g_nodes.empty())
-                    std::cout << "Projekt pusty - nic nie zapisano.\n";
-                else if (!SaveHud(path))
-                    std::cout << "BLAD zapisu pliku!\n";
-                Pause();
-                break;
+        switch (message) {
+            case WM_MOUSEMOVE:
+                app->UpdateMouse(lParam, wParam);
+                return 0;
+            case WM_LBUTTONDOWN:
+                app->UpdateMouse(lParam, wParam);
+                SetCapture(hwnd);
+                BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::LBUTTON),
+                                       static_cast<uint8_t>(BPP::inputs::InputType::KEY));
+                app->ProcessInput();
+                return 0;
+            case WM_LBUTTONUP:
+                app->UpdateMouse(lParam, wParam);
+                BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::LBUTTON),
+                                       static_cast<uint8_t>(BPP::inputs::InputType::KEY_UP));
+                if (GetCapture() == hwnd) ReleaseCapture();
+                app->ProcessInput();
+                return 0;
+            case WM_RBUTTONDOWN:
+                app->UpdateMouse(lParam, wParam);
+                BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::RBUTTON),
+                                       static_cast<uint8_t>(BPP::inputs::InputType::KEY));
+                app->ProcessInput();
+                return 0;
+            case WM_RBUTTONUP:
+                app->UpdateMouse(lParam, wParam);
+                BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::RBUTTON),
+                                       static_cast<uint8_t>(BPP::inputs::InputType::KEY_UP));
+                app->ProcessInput();
+                return 0;
+            case WM_KEYDOWN:
+                if (wParam == VK_ESCAPE) {
+                    BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::ESC),
+                                           static_cast<uint8_t>(BPP::inputs::InputType::KEY));
+                    app->ProcessInput();
+                }
+                return 0;
+            case WM_SIZE:
+                InvalidateRect(hwnd, nullptr, TRUE);
+                return 0;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_PAINT: {
+                PAINTSTRUCT paint{};
+                HDC dc = BeginPaint(hwnd, &paint);
+                app->Render(dc);
+                EndPaint(hwnd, &paint);
+                return 0;
             }
-            case 5: VerifyWithEngine(); break;
-            case 6:
-                g_nodes.clear();
-                g_nextId = 1;
-                std::cout << "Wyczyszczono.\n";
-                break;
-            case 0: running = false; break;
-            default: break;
+            case WM_CLOSE:
+                DestroyWindow(hwnd);
+                return 0;
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, message, wParam, lParam);
         }
     }
 
-#ifdef BPP_HUDEDITOR_WITH_ENGINE
-    BPP::DestroyHud();
-#endif
-    return 0;
+    void UpdateMouse(LPARAM lParam, WPARAM wParam) {
+        const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+        const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+        BPP::inputs::SetMousePosition(x, y, static_cast<uint8_t>(wParam));
+    }
+
+    void LoadFont() {
+        const auto load = [this](const char* path) {
+            atlas_ = std::make_unique<BPP::FontAtlas>(BPP::LoadFontAtlasWithFamily(
+                textEngine_, path, {11.0f, 12.0f}, {}, L"Arial"));
+            return atlas_ && atlas_->fontMemResource && atlas_->textureID != UINT32_MAX &&
+                   !atlas_->glyphs.empty();
+        };
+
+        fontReady_ = load(kFontPath);
+        if (!fontReady_) {
+            if (atlas_ && atlas_->fontMemResource) BPP::DestroyFontAtlas(*atlas_);
+            fontReady_ = load(kSystemFontPath);
+        }
+        if (!fontReady_) fontError_ = "Nie znaleziono ARIAL.TTF; tekst bedzie niedostepny";
+    }
+
+    BPP::Widget* OwnDocument(std::unique_ptr<BPP::Widget> widget) {
+        BPP::Widget* raw = widget.get();
+        document_.allWidgets.push_back(std::move(widget));
+        return raw;
+    }
+
+    BPP::Widget* OwnUi(std::unique_ptr<BPP::Widget> widget) {
+        BPP::Widget* raw = widget.get();
+        ui_.allWidgets.push_back(std::move(widget));
+        return raw;
+    }
+
+    void ResetDocument() {
+        selectedId_ = 0;
+        documentTopLevelIds_.clear();
+        g_widgetById.clear();
+        g_nodes.clear();
+        g_nextId = 1;
+        document_ = BPP::HudDraw{};
+        documentRoot_ = nullptr;
+        documentRootId_ = 0;
+
+        auto root = std::make_unique<BPP::CanvasPanel>();
+        root->SetOwnsChildren(false);
+        documentRoot_ = root.get();
+        document_.allWidgets.push_back(std::move(root));
+        document_.rootWidgets.push_back(documentRoot_);
+
+        WidgetNode rootNode = MakeDefaultNode(T_CanvasPanel);
+        rootNode.id = g_nextId++;
+        documentRootId_ = rootNode.id;
+        g_nodes.push_back(rootNode);
+        g_widgetById[documentRootId_] = documentRoot_;
+    }
+
+    void CreateDocumentRootIfNeeded() {
+        if (!documentRoot_) ResetDocument();
+    }
+
+    BPP::TextBlock* CreateUiText(const std::string& text, const FRect& rect,
+                                 float size = 12.0f, BPP::FLinearColor color = {1, 1, 1, 1}) {
+        auto widget = std::make_unique<BPP::TextBlock>();
+        widget->Text = text;
+        widget->Font.FontPath = kFontPath;
+        widget->Font.Size = size;
+        widget->ColorAndOpacity = color;
+        BPP::TextBlock* raw = widget.get();
+        OwnUi(std::move(widget));
+        uiRoot_->AddChildToCanvas(raw);
+        SetSlotRect(raw, rect.X, rect.Y, rect.Width, rect.Height);
+        return raw;
+    }
+
+    BPP::Image* CreateUiImage(const FRect& rect, BPP::FLinearColor color) {
+        auto widget = std::make_unique<BPP::Image>();
+        widget->Brush.TintColor = color;
+        widget->ColorAndOpacity = BPP::FLinearColor(1, 1, 1, 1);
+        BPP::Image* raw = widget.get();
+        OwnUi(std::move(widget));
+        uiRoot_->AddChildToCanvas(raw);
+        SetSlotRect(raw, rect.X, rect.Y, rect.Width, rect.Height);
+        return raw;
+    }
+
+    BPP::Button* CreateUiButton(const std::string& label, const FRect& rect) {
+        auto button = std::make_unique<BPP::Button>();
+        button->SetOwnsChildren(false);
+        button->BackgroundColor = BPP::FLinearColor(0.20f, 0.38f, 0.58f, 1.0f);
+        button->ColorAndOpacity = BPP::FLinearColor(1, 1, 1, 1);
+        BPP::Button* raw = button.get();
+        OwnUi(std::move(button));
+        uiRoot_->AddChildToCanvas(raw);
+        SetSlotRect(raw, rect.X, rect.Y, rect.Width, rect.Height);
+
+        auto text = std::make_unique<BPP::TextBlock>();
+        text->Text = label;
+        text->Font.FontPath = kFontPath;
+        text->Font.Size = 11.0f;
+        text->ColorAndOpacity = BPP::FLinearColor(1, 1, 1, 1);
+        text->RenderTransform.Translation = FVector2D(6.0f, 4.0f);
+        BPP::TextBlock* textRaw = text.get();
+        OwnUi(std::move(text));
+        AttachWidget(textRaw, raw);
+        return raw;
+    }
+
+    void CreateUi() {
+        auto root = std::make_unique<BPP::CanvasPanel>();
+        root->SetOwnsChildren(false);
+        uiRoot_ = root.get();
+        ui_.allWidgets.push_back(std::move(root));
+        ui_.rootWidgets.push_back(uiRoot_);
+
+        RECT client{};
+        GetClientRect(window_, &client);
+        const int width = client.right - client.left;
+        const int height = client.bottom - client.top;
+
+        toolbarBackground_ = CreateUiImage(
+            FRect(0, 0, static_cast<float>(width), static_cast<float>(kToolbarHeight)),
+            BPP::FLinearColor(0.10f, 0.14f, 0.20f, 1.0f));
+        titleText_ = CreateUiText("HUD EDITOR", FRect(8, 8, 90, 18), 12.0f);
+
+        auto combo = std::make_unique<BPP::ComboBoxString>();
+        for (uint8_t type = T_CanvasPanel; type <= T_ProgressBar; ++type) {
+            combo->AddOption(WidgetOptionName(type));
+        }
+        combo->Placeholder = "Dodaj widget";
+        combo->FontSize = 12.0f;
+        combo->ForegroundColor = BPP::FLinearColor(1, 1, 1, 1);
+        combo->MaxListHeight = 12.0f * kDropdownOptionHeight;
+        combo->ContentPadding = BPP::FMargin(4.0f, 2.0f, 4.0f, 2.0f);
+        addCombo_ = combo.get();
+        OwnUi(std::move(combo));
+        uiRoot_->AddChildToCanvas(addCombo_);
+        SetSlotRect(addCombo_, 100, 5, 150, 24);
+
+        saveButton_ = CreateUiButton("Zapisz", FRect(260, 5, 70, 24));
+        removeButton_ = CreateUiButton("Usun", FRect(336, 5, 70, 24));
+        clearButton_ = CreateUiButton("Wyczysc", FRect(412, 5, 76, 24));
+
+        statusBackground_ = CreateUiImage(
+            FRect(0, static_cast<float>(height - kStatusHeight), static_cast<float>(width),
+                       static_cast<float>(kStatusHeight)),
+            BPP::FLinearColor(0.10f, 0.14f, 0.20f, 1.0f));
+        statusText_ = CreateUiText("", FRect(8, static_cast<float>(height - kStatusHeight + 3),
+                                                  static_cast<float>(width - 16), 16), 11.0f,
+                                   BPP::FLinearColor(0.85f, 0.90f, 1.0f, 1.0f));
+    }
+
+    void LayoutUi() {
+        if (!uiRoot_ || !window_) return;
+        RECT client{};
+        GetClientRect(window_, &client);
+        const float width = static_cast<float>(client.right - client.left);
+        const float height = static_cast<float>(client.bottom - client.top);
+        SetSlotRect(toolbarBackground_, 0, 0, width, static_cast<float>(kToolbarHeight));
+        SetSlotRect(statusBackground_, 0, height - kStatusHeight, width, static_cast<float>(kStatusHeight));
+        SetSlotRect(statusText_, 8, height - kStatusHeight + 3, width - 16, 16);
+        InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    FRect DocumentViewport() const {
+        RECT client{};
+        if (window_) GetClientRect(window_, &client);
+        const float width = static_cast<float>(client.right - client.left);
+        const float height = static_cast<float>(client.bottom - client.top);
+        return FRect(0, static_cast<float>(kToolbarHeight), width,
+                          (std::max)(0, static_cast<int>(height) - kToolbarHeight - kStatusHeight));
+    }
+
+    void SetStatus(const std::string& text) {
+        statusMessage = text;
+        if (statusText_) statusText_->Text = text;
+        if (window_) InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    void AddDocumentWidget(uint8_t type) {
+        CreateDocumentRootIfNeeded();
+        if (type < T_CanvasPanel || type > T_ProgressBar) return;
+
+        WidgetNode node = MakeDefaultNode(type);
+        node.id = g_nextId++;
+        node.parentId = documentRootId_;
+        const size_t index = documentTopLevelIds_.size();
+        float width = 130.0f;
+        float height = 28.0f;
+        switch (type) {
+            case T_CanvasPanel: width = 130.0f; height = 90.0f; break;
+            case T_HorizontalBox:
+            case T_GridPanel:
+            case T_ScrollBox: width = 130.0f; height = 80.0f; break;
+            case T_Image: width = 48.0f; height = 48.0f; break;
+            case T_TextBlock: width = 120.0f; height = 20.0f; break;
+            case T_ProgressBar: height = 20.0f; break;
+            default: break;
+        }
+        SetNodeRect(node, 12.0f + (index % 3) * 150.0f,
+                    12.0f + (index / 3) * 52.0f, width, height);
+
+        auto widget = MakePWidget(node);
+        if (!widget) return;
+        BPP::Widget* raw = OwnDocument(std::move(widget));
+        AttachWidget(raw, documentRoot_);
+        SetSlotRect(raw, node.offsets[0], node.offsets[1], node.offsets[2], node.offsets[3]);
+        g_widgetById[node.id] = raw;
+        g_nodes.push_back(node);
+        documentTopLevelIds_.push_back(node.id);
+
+        if (type == T_Button || type == T_CheckBox) {
+            WidgetNode label = MakeDefaultNode(T_TextBlock);
+            label.id = g_nextId++;
+            label.parentId = node.id;
+            label.text = type == T_Button ? "Przycisk" : "Checkbox";
+            label.fontSize = 11.0f;
+            label.translation[0] = type == T_Button ? 6.0f : 26.0f;
+            label.translation[1] = 4.0f;
+            auto labelWidget = MakePWidget(label);
+            if (labelWidget) {
+                BPP::Widget* labelRaw = OwnDocument(std::move(labelWidget));
+                AttachWidget(labelRaw, dynamic_cast<BPP::ContentWidget*>(raw));
+                g_widgetById[label.id] = labelRaw;
+                g_nodes.push_back(label);
+            }
+        }
+
+        SetStatus(std::string("Dodano: ") + WidgetOptionName(type));
+        InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    void CollectWidgets(BPP::Widget* widget, std::vector<BPP::Widget*>& output) {
+        if (!widget) return;
+        output.push_back(widget);
+        if (auto* panel = dynamic_cast<BPP::Panel*>(widget)) {
+            for (int32_t i = 0; i < panel->GetChildrenCount(); ++i) {
+                CollectWidgets(panel->GetChildAt(i), output);
+            }
+        }
+    }
+
+    void EraseDocumentWidget(BPP::Widget* widget) {
+        for (auto it = g_widgetById.begin(); it != g_widgetById.end();) {
+            if (it->second == widget) it = g_widgetById.erase(it);
+            else ++it;
+        }
+        for (auto it = document_.allWidgets.begin(); it != document_.allWidgets.end(); ++it) {
+            if (it->get() == widget) {
+                document_.allWidgets.erase(it);
+                return;
+            }
+        }
+    }
+
+    void RemoveDocumentWidget(uint32_t id) {
+        auto found = g_widgetById.find(id);
+        if (found == g_widgetById.end()) return;
+        BPP::Widget* target = found->second;
+        std::vector<BPP::Widget*> removed;
+        CollectWidgets(target, removed);
+
+        if (target->Slot && target->Slot->Parent) {
+            target->Slot->Parent->RemoveChild(target);
+        } else {
+            document_.rootWidgets.erase(
+                std::remove(document_.rootWidgets.begin(), document_.rootWidgets.end(), target),
+                document_.rootWidgets.end());
+        }
+        for (BPP::Widget* widget : removed) EraseDocumentWidget(widget);
+        RemoveRecursive(id);
+        documentTopLevelIds_.erase(
+            std::remove(documentTopLevelIds_.begin(), documentTopLevelIds_.end(), id),
+            documentTopLevelIds_.end());
+    }
+
+    FRect DocumentWidgetRect(BPP::Widget* widget) const {
+        const FRect viewport = DocumentViewport();
+        if (!widget || !widget->Slot) return FRect();
+        const FRect local = BPP::CalculateChildGeometry(
+            FVector2D(viewport.Width, viewport.Height), widget->Slot);
+        return FRect(
+            viewport.X + local.X + widget->RenderTransform.Translation.X,
+            viewport.Y + local.Y + widget->RenderTransform.Translation.Y,
+            local.Width * widget->RenderTransform.Scale.X,
+            local.Height * widget->RenderTransform.Scale.Y);
+    }
+
+    void HandleDocumentClick(float x, float y) {
+        const FRect viewport = DocumentViewport();
+        if (!Contains(viewport, x, y)) {
+            selectedId_ = 0;
+            return;
+        }
+        for (auto it = documentTopLevelIds_.rbegin(); it != documentTopLevelIds_.rend(); ++it) {
+            auto found = g_widgetById.find(*it);
+            if (found == g_widgetById.end()) continue;
+            BPP::Widget* widget = found->second;
+            if (!Contains(DocumentWidgetRect(widget), x, y)) continue;
+
+            selectedId_ = *it;
+            if (auto* check = dynamic_cast<BPP::CheckBox*>(widget)) {
+                check->ToggleCheckedState();
+                if (WidgetNode* node = FindNode(selectedId_)) {
+                    node->checkedState = static_cast<uint8_t>(check->GetCheckedState());
+                }
+                SetStatus(std::string("Checkbox: ") +
+                          (check->IsChecked() ? "zaznaczony" : "odznaczony"));
+            } else if (auto* button = dynamic_cast<BPP::Button*>(widget)) {
+                button->OnClicked.Broadcast();
+                SetStatus("Kliknieto przycisk");
+            } else if (WidgetNode* node = FindNode(selectedId_)) {
+                SetStatus(std::string("Wybrano: ") + TypeName(node->type));
+            }
+            InvalidateRect(window_, nullptr, TRUE);
+            return;
+        }
+        selectedId_ = 0;
+        SetStatus("Kliknij widget lub wybierz typ z listy");
+    }
+
+    void HandleLeftClick() {
+        const BPP::inputs::MouseState mouse = BPP::inputs::GetMouseState();
+        const float x = static_cast<float>(mouse.x);
+        const float y = static_cast<float>(mouse.y);
+        const FRect comboRect(100, 5, 150, 24);
+
+        if (addCombo_ && addCombo_->IsOpen()) {
+            const FRect listRect(100, 29, 150,
+                                      addCombo_->GetOptionCount() * kDropdownOptionHeight);
+            if (Contains(listRect, x, y)) {
+                const int index = static_cast<int>((y - listRect.Y) / kDropdownOptionHeight);
+                if (index >= 0 && index < addCombo_->GetOptionCount()) {
+                    addCombo_->SetSelectedIndex(index);
+                    AddDocumentWidget(static_cast<uint8_t>(index + 1));
+                    addCombo_->ClearSelection();
+                    addCombo_->Close();
+                }
+                InvalidateRect(window_, nullptr, TRUE);
+                return;
+            }
+            addCombo_->Close();
+            InvalidateRect(window_, nullptr, TRUE);
+            return;
+        }
+        if (Contains(comboRect, x, y)) {
+            if (addCombo_->Toggle()) addCombo_->OnOpening.Broadcast();
+            InvalidateRect(window_, nullptr, TRUE);
+            return;
+        }
+        if (Contains(FRect(260, 5, 70, 24), x, y)) {
+            SaveWithDialog();
+            return;
+        }
+        if (Contains(FRect(336, 5, 70, 24), x, y)) {
+            if (selectedId_ != 0) {
+                RemoveDocumentWidget(selectedId_);
+                selectedId_ = 0;
+                SetStatus("Usunieto widget");
+            } else {
+                SetStatus("Najpierw kliknij widget w podgladzie");
+            }
+            return;
+        }
+        if (Contains(FRect(412, 5, 76, 24), x, y)) {
+            ResetDocument();
+            SetStatus("Wyczyszczono podglad");
+            return;
+        }
+        HandleDocumentClick(x, y);
+    }
+
+    void HandleRightClick() {
+        if (addCombo_) addCombo_->Close();
+        selectedId_ = 0;
+        SetStatus("Anulowano zaznaczenie");
+        InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    void ProcessInput() {
+        if (!initialized_) return;
+        while (true) {
+            BPP::inputs::InputMsg message{};
+            BPP::inputs::GetInput(true, &message);
+            if (message.value == BPP::inputs::InputValue::NONE) break;
+            const uint8_t type = static_cast<uint8_t>(message.type);
+            const bool down = (type & static_cast<uint8_t>(BPP::inputs::InputType::KEY)) != 0 &&
+                              (type & static_cast<uint8_t>(BPP::inputs::InputType::KEY_UP)) == 0;
+            if (!down) continue;
+
+            if (message.value == BPP::inputs::InputValue::LBUTTON) HandleLeftClick();
+            else if (message.value == BPP::inputs::InputValue::RBUTTON) HandleRightClick();
+            else if (message.value == BPP::inputs::InputValue::ESC) {
+                if (addCombo_ && addCombo_->IsOpen()) addCombo_->Close();
+                else PostMessageW(window_, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
+    void SaveWithDialog() {
+        char path[MAX_PATH] = "hud.hud";
+        OPENFILENAMEA dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = window_;
+        dialog.lpstrFile = path;
+        dialog.nMaxFile = sizeof(path);
+        dialog.lpstrFilter = "HUD files (*.hud)\0*.hud\0All files (*.*)\0*.*\0";
+        dialog.lpstrDefExt = "hud";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!GetSaveFileNameA(&dialog)) {
+            SetStatus("Anulowano zapis");
+            return;
+        }
+        SetStatus(SaveHud(path) ? std::string("Zapisano: ") + path : "Blad zapisu pliku HUD");
+    }
+
+    static void TextCallback(const std::string& text, const BPP::FSlateFontInfo& font,
+                             glm::vec2 pos, glm::vec4 color,
+                             std::vector<Vertex_hud>& outVertices,
+                             std::vector<uint16_t>& outIndices, void* userData) {
+        auto* app = static_cast<HudEditorApp*>(userData);
+        if (app && app->fontReady_) {
+            BPP::FSlateFontInfo editorFont = font;
+            editorFont.FontPath = kFontPath;
+            BPP::ProcessTextAndGenerateHUD(app->textEngine_, *app->atlas_, text, editorFont, pos, color,
+                                           outVertices, outIndices);
+        }
+    }
+
+    static float FontAlphaCallback(float u, float v, void* userData) {
+        auto* app = static_cast<HudEditorApp*>(userData);
+        if (!app || !app->fontReady_ || !app->atlas_ || app->atlas_->pixels.empty()) return 0.0f;
+        const BPP::FontAtlas& atlas = *app->atlas_;
+        const int x = (std::clamp)(static_cast<int>(u * atlas.width), 0,
+                                   static_cast<int>(atlas.width) - 1);
+        const int y = (std::clamp)(static_cast<int>(v * atlas.height), 0,
+                                   static_cast<int>(atlas.height) - 1);
+        return static_cast<float>(atlas.pixels[static_cast<size_t>(y) * atlas.width + x]) / 255.0f;
+    }
+
+    void Render(HDC dc) {
+        if (!initialized_ || !dc) return;
+        RECT client{};
+        GetClientRect(window_, &client);
+        const uint32_t width = static_cast<uint32_t>(client.right - client.left);
+        const uint32_t height = static_cast<uint32_t>(client.bottom - client.top);
+        if (width == 0 || height == 0) return;
+
+        pixels_.resize(static_cast<size_t>(width) * height);
+        BPP::PWidgetRenderer::ClearCpuBuffers();
+        BPP::PWidgetRenderer::AppendHudGeometry(document_, DocumentViewport(),
+                                                &HudEditorApp::TextCallback, this);
+        BPP::PWidgetRenderer::AppendHudGeometry(
+            ui_, FRect(0, 0, static_cast<float>(width), static_cast<float>(height)),
+            &HudEditorApp::TextCallback, this);
+        BPP::PWidgetRenderer::RenderCpuHud(pixels_.data(), width, height,
+                                           &HudEditorApp::FontAlphaCallback, this);
+
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = static_cast<LONG>(width);
+        info.bmiHeader.biHeight = -static_cast<LONG>(height);
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        SetDIBitsToDevice(dc, 0, 0, static_cast<int>(width), static_cast<int>(height),
+                          0, 0, 0, static_cast<int>(height), pixels_.data(), &info, DIB_RGB_COLORS);
+    }
+};
+
+} // namespace
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+    HudEditorApp app;
+    return app.Run(instance);
 }

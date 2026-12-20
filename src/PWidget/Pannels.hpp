@@ -1117,7 +1117,9 @@ public:
     float MaxListHeight = 450.0f;
     bool bHasDownArrow = true;
     bool bEnableGamepadNavigationMode = true;
+    bool bIsOpen = false;
     float FontSize = 12.0f;
+    std::string Placeholder = "Select...";
     FLinearColor ForegroundColor{0.0f, 0.0f, 0.0f, 1.0f};
 
     FOnSelectionChangedEvent OnSelectionChanged;
@@ -1177,6 +1179,18 @@ public:
 
     /** @brief Returns the total number of options in the list. */
     int32 GetOptionCount() const;
+
+    /** @brief Opens the dropdown list without changing the selection. */
+    void Open();
+
+    /** @brief Closes the dropdown list. */
+    void Close();
+
+    /** @brief Toggles the dropdown list and returns its new state. */
+    bool Toggle();
+
+    /** @brief Returns whether the dropdown list is currently open. */
+    bool IsOpen() const;
 };
 
 /**

@@ -4,6 +4,16 @@
 #include "DelegateCombinations.h"
 #include "Containers/array.hpp"
 
+#ifdef _WIN32
+    #if defined(BPP_CORE_EXPORTS)
+        #define INPUTS_API __declspec(dllexport)
+    #else
+        #define INPUTS_API __declspec(dllimport)
+    #endif
+#else
+    #define INPUTS_API
+#endif
+
 #ifdef XBUTTON1
 #undef XBUTTON1
 #endif
@@ -129,28 +139,41 @@ namespace BPP {
             }
         };
 
+        /** Last client-area mouse position and button state. */
+        struct MouseState {
+            int32_t x = 0;
+            int32_t y = 0;
+            uint8_t buttons = 0;
+        };
+
         DECLARE_DYNAMIC_MULTICAST_DELEGATE(FUNC);
 
         /** FIFO queue filled by the Win32 event dispatcher in event.asm. */
-        extern "C" TArray<InputMsg> keys;
+        extern "C" INPUTS_API TArray<InputMsg> keys;
 
         /**
          * Appends one event to keys, growing its capacity when necessary.
          * The value and type arguments use the Windows x64 integer ABI.
          */
-        extern "C" void PushInput(uint8_t value, uint8_t type);
+        extern "C" INPUTS_API void PushInput(uint8_t value, uint8_t type);
 
         /**
          * Returns and removes the oldest event when get is true.
          * When get is false, broadcasts all pending events and empties the queue
          * without releasing its allocated capacity.
          */
-        void GetInput(bool get, InputMsg* a = nullptr);
+        INPUTS_API void GetInput(bool get, InputMsg* a = nullptr);
 
         /** Registers or replaces the callback for an input event. */
-        void SetInputKF(FUNC func, InputMsg key);
+        INPUTS_API void SetInputKF(FUNC func, InputMsg key);
 
         /** Reserves initial queue storage without clearing existing events. */
-        void InitInput();
+        INPUTS_API void InitInput();
+
+        /** Updates the client-area cursor position and button mask. */
+        INPUTS_API void SetMousePosition(int32_t x, int32_t y, uint8_t buttons = 0);
+
+        /** Returns the latest cursor position and button mask. */
+        INPUTS_API MouseState GetMouseState();
     }
 }

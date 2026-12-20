@@ -904,6 +904,27 @@ int32 ComboBoxString::GetOptionCount() const
     return Options.num();
 }
 
+void ComboBoxString::Open()
+{
+    bIsOpen = GetOptionCount() > 0;
+}
+
+void ComboBoxString::Close()
+{
+    bIsOpen = false;
+}
+
+bool ComboBoxString::Toggle()
+{
+    bIsOpen = !bIsOpen && GetOptionCount() > 0;
+    return bIsOpen;
+}
+
+bool ComboBoxString::IsOpen() const
+{
+    return bIsOpen;
+}
+
 // -----------------------------------------------------------------------------
 // EditableTextBox
 // -----------------------------------------------------------------------------

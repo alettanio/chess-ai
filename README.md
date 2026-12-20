@@ -1,6 +1,6 @@
 # BPP Chess AI / HUD engine
 
-Windows/Vulkan engine with a small, standalone HUD editor.
+Windows/Vulkan engine with a small, clickable HUD editor.
 
 ## Source layout
 
@@ -19,7 +19,7 @@ src/
 ├── PWidget/             widget/layout and text engine (PWidget.dll)
 ├── PWidgetRenderer/     CPU HUD geometry (PWidgetRenderer.dll)
 ├── TextureEngine/       BC7 and texture loading (TextureEngine.dll)
-└── HUDEditor/           standalone HUD editor
+└── HUDEditor/           clickable Win32 HUD editor
 ```
 
 The old duplicate `Engine/Engine.cpp` and `objectsfiles` copies were removed;
@@ -36,33 +36,37 @@ bat.bat
 
 Useful menu choices:
 
-- `8` — build only `hudeditor.exe` (standalone; no Vulkan/DLL required)
+- `8` — build `hudeditor.exe` and its required Core/PWidget/Renderer DLLs
 - `0` — build all DLLs, `app.exe`, and `hudeditor.exe`
 - `3 4 5 6 7` — build the engine modules
 
 `VULKAN_SDK` must point to the Vulkan SDK. The other dependency paths are at the
 top of `bat.bat`.
 
-The editor can also be built directly:
+The editor can also be built directly after the required DLLs have been built:
 
 ```bat
-g++ -std=c++17 -O3 src/HUDEditor/HudEditor.cpp -o hudeditor.exe
+g++ -std=c++17 -O3 -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp -o hudeditor.exe -I"src" -I"third_party\glm" -L. -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
 ```
-
-For an optional Engine-backed tree verification, compile with
-`BPP_HUDEDITOR_WITH_ENGINE` and link the engine modules. The normal executable
-only needs the C++ runtime and validates the HUD container without loading the
-Vulkan engine.
 
 ## HUD editor
 
-The editor supports adding/removing widgets, displaying the hierarchy, saving
-binary HUD v1500 files, and checking a file header. It uses the same record
-layout as `Engine/Hud/hud.cpp`.
+The editor opens a small Win32 window instead of a console menu. Click **Dodaj
+widget** to open a dropdown containing all 12 widget types, including panels,
+buttons, check boxes, text, images, lists, sliders, and progress bars. The
+toolbar also provides save, remove, and clear actions. Left-clicking a check
+box toggles it; right-click clears the current selection.
+
+Widgets and the complete editor HUD are rendered through `PWidget.dll` and
+`PWidgetRenderer.dll`. Text is rasterized by `TextEngine` using
+`Engine/assets/Fonts/arial/ARIAL.TTF` (with the Windows Arial font as a fallback
+when the project asset is absent). The editor uses the Core input queue for
+mouse events and preserves the binary HUD v1500 record layout used by
+`Engine/Hud/hud.cpp`.
 
 ## Validation performed
 
-The source modules were compiled as Windows objects with a MinGW-targeted
-compiler. The HUD editor was also compiled as a Windows PE executable and its
-add/save/header-check flow was exercised. A physical GPU/runtime test still
-requires the Windows Vulkan dependencies and a GPU.
+The changed modules and the graphical HUD editor were cross-compiled for
+Windows x64 and linked with Core, PWidget, and PWidgetRenderer. The editor PE
+uses the Windows GUI subsystem. Interactive testing with the project font and
+on a physical Windows desktop still requires the local runtime assets.

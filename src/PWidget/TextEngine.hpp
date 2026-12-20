@@ -62,6 +62,8 @@ struct FontAtlas {
     uint32_t textureID = 0xFFFFFFFFu;
 
     std::map<std::pair<uint32_t, uint32_t>, DynamicGlyph> glyphs;
+    // Keep the optional GDI family at the end to preserve existing field offsets.
+    std::wstring fontFamily;
 };
 
 TEXT_ENGINE_API  uint32_t DecodeNextUTF8(const char*& src, const char* end);
@@ -72,6 +74,15 @@ TEXT_ENGINE_API  FontAtlas LoadFontAtlas(
     const std::string& fontPath,
     const std::vector<float>& requiredSizes = { 12.0f, 16.0f, 24.0f },
     const std::vector<uint32_t>& initialChars = {}
+);
+
+/** Loads a font atlas and selects a specific family for GDI rasterization. */
+TEXT_ENGINE_API  FontAtlas LoadFontAtlasWithFamily(
+    ITextEngine& engine,
+    const std::string& fontPath,
+    const std::vector<float>& requiredSizes,
+    const std::vector<uint32_t>& initialChars,
+    const std::wstring& fontFamily
 );
 
 // Finds missing glyphs for FSlateFontInfo, rasterizes them, grows the atlas, and generates Vertex_hud geometry.
