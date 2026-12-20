@@ -55,6 +55,10 @@ static void GenerateGeometryRecursive(
     FRect myRect;
     if (!widget->Slot) {
         myRect = parentRect;
+        myRect.X += widget->RenderTransform.Translation.X;
+        myRect.Y += widget->RenderTransform.Translation.Y;
+        myRect.Width *= widget->RenderTransform.Scale.X;
+        myRect.Height *= widget->RenderTransform.Scale.Y;
     } else {
         FVector2D desiredSize(100.0f, 32.0f);
         if (auto* img = dynamic_cast<BPP::Image*>(widget)) {

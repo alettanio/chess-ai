@@ -274,6 +274,7 @@ namespace BPP {
 
             Widget* rawWidgetPtr = newWidget.get();
             widgetMap[widgetID] = rawWidgetPtr;
+            hud.widgetIds.push_back(widgetID);
             hud.allWidgets.push_back(std::move(newWidget));
 
             // --- PHASE 2: ATTACH TO PARENT & READ SLOT DATA ---
@@ -335,7 +336,8 @@ namespace BPP {
                     }
                     // 5. Attach to ContentWidget (Button, CheckBox)
                     else if (auto contentWidget = dynamic_cast<ContentWidget*>(parentWidget)) {
-                        contentWidget->SetContent(rawWidgetPtr);
+                        if (contentWidget->GetChildrenCount() == 0) contentWidget->SetContent(rawWidgetPtr);
+                        else contentWidget->AddChild(rawWidgetPtr);
                     }
                     // 6. Generic Panel attachment fallback
                     else if (auto panel = dynamic_cast<Panel*>(parentWidget)) {

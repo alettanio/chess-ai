@@ -9,14 +9,22 @@
 #include "PWidget/Pannels.hpp"
 #include "PWidget/TextEngine.hpp"
 #include "PWidgetRenderer/PWidgetRenderer.hpp"
+#include "Engine/Hud/hud.hpp"
 
 #include <windows.h>
 #include <commdlg.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iterator>
 #include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -24,13 +32,24 @@
 
 namespace {
 
-constexpr int kInitialWidth = 560;
-constexpr int kInitialHeight = 440;
-constexpr int kToolbarHeight = 34;
+constexpr int kInitialWidth = 800;
+constexpr int kInitialHeight = 600;
+constexpr int kToolbarHeight = 30;
 constexpr int kStatusHeight = 20;
-constexpr float kDropdownOptionHeight = 18.0f;
+constexpr float kUiFontSize = 10.0f;
+constexpr float kMenuRowHeight = 18.0f;
+constexpr float kDropdownOptionHeight = kMenuRowHeight;
 constexpr const char* kFontPath = "Engine\\assets\\Fonts\\arial\\ARIAL.TTF";
 constexpr const char* kSystemFontPath = "C:\\Windows\\Fonts\\arial.ttf";
+constexpr const char* kHudPath = "Engine\\assets\\hud\\hud.hud";
+constexpr UINT_PTR kPropertyOkId = 1001;
+constexpr UINT_PTR kPropertyCancelId = 1002;
+constexpr UINT_PTR kPropertyAddArgumentId = 1003;
+constexpr UINT_PTR kContextPropertiesId = 1100;
+constexpr UINT_PTR kContextDeleteId = 1101;
+constexpr UINT_PTR kContextAddBaseId = 1200;
+constexpr UINT_PTR kContextAddChildBaseId = 1300;
+constexpr UINT_PTR kPropertyRefreshTimer = 41;
 
 // ============================================================================
 // BINARY WRITER - mirrors the read order of ChekV1500() byte by byte
@@ -77,6 +96,22 @@ enum WidgetType : uint8_t {
     T_ComboBox = 9, T_EditableTextBox = 10, T_Slider = 11, T_ProgressBar = 12
 };
 
+enum class PropertyKind { Text, Number, Boolean, Multiline };
+
+struct PropertyField {
+    std::string key;
+    std::string label;
+    std::string value;
+    PropertyKind kind = PropertyKind::Text;
+    bool fullWidth = false;
+};
+
+struct EventArgument {
+    std::string type;
+    std::string name;
+    std::string defaultValue;
+};
+
 struct WidgetNode {
     uint32_t id = 0;
     uint32_t parentId = 0;
@@ -95,7 +130,7 @@ struct WidgetNode {
     float backgroundColor[4] = {0.20f, 0.45f, 0.70f, 1.0f};
     uint8_t clickMethod = 0;
     std::string text;
-    float fontSize = 12.0f;
+    float fontSize = kUiFontSize;
     std::string resourceName;
     float imageSize[2] = {48, 48};
     uint8_t checkedState = 0;
@@ -119,11 +154,152 @@ struct WidgetNode {
     uint8_t hAlign = 0, vAlign = 0;
     uint8_t sizeRule = 0;
     float sizeValue = 1.0f;
+
+    // Editor-only event binding metadata. The HUD v1500 payload remains unchanged.
+    std::string eventName;
+    std::string functionName;
+    std::string functionSignature;
+    std::vector<EventArgument> eventArguments;
 };
+
+std::wstring WideFromUtf8(const std::string& text) {
+    if (text.empty()) return L"";
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return std::wstring(text.begin(), text.end());
+    std::wstring result(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length);
+    return result;
+}
+
+std::string Utf8FromWide(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return std::string(text.begin(), text.end());
+    std::string result(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        result.data(), length, nullptr, nullptr);
+    return result;
+}
+
+std::string Trim(const std::string& value) {
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+std::vector<std::string> SplitString(const std::string& value, char delimiter) {
+    std::vector<std::string> result;
+    size_t start = 0;
+    while (start <= value.size()) {
+        const size_t end = value.find(delimiter, start);
+        result.push_back(value.substr(start, end == std::string::npos ? end : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return result;
+}
+
+std::string NumberString(float value) {
+    std::ostringstream stream;
+    stream << std::setprecision(7) << value;
+    return stream.str();
+}
+
+bool ParseNumber(const std::string& text, float& value) {
+    const std::string trimmed = Trim(text);
+    if (trimmed.empty()) return false;
+    char* end = nullptr;
+    value = std::strtof(trimmed.c_str(), &end);
+    return end && *end == '\0';
+}
+
+bool ParseInteger(const std::string& text, int32_t& value) {
+    const std::string trimmed = Trim(text);
+    if (trimmed.empty()) return false;
+    char* end = nullptr;
+    const long parsed = std::strtol(trimmed.c_str(), &end, 10);
+    if (!end || *end != '\0') return false;
+    value = static_cast<int32_t>(parsed);
+    return true;
+}
+
+bool ParseColor(const std::string& text, float color[4]) {
+    const auto parts = SplitString(text, ',');
+    if (parts.size() != 4) return false;
+    for (size_t i = 0; i < 4; ++i)
+        if (!ParseNumber(parts[i], color[i])) return false;
+    return true;
+}
+
+std::string ColorString(const float color[4]) {
+    return NumberString(color[0]) + "," + NumberString(color[1]) + "," +
+           NumberString(color[2]) + "," + NumberString(color[3]);
+}
+
+std::vector<EventArgument> ParseFunctionArguments(const std::string& signature,
+                                                   std::string* functionName = nullptr,
+                                                   const std::vector<EventArgument>& previous = {}) {
+    std::vector<EventArgument> result;
+    const std::string trimmed = Trim(signature);
+    const size_t open = trimmed.find('(');
+    const size_t close = trimmed.rfind(')');
+    if (functionName) *functionName = open == std::string::npos ? trimmed : Trim(trimmed.substr(0, open));
+    if (open == std::string::npos || close == std::string::npos || close <= open) return result;
+
+    const std::string arguments = trimmed.substr(open + 1, close - open - 1);
+    if (Trim(arguments).empty()) return result;
+    const auto parts = SplitString(arguments, ',');
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string part = Trim(parts[i]);
+        if (part.empty()) continue;
+        EventArgument argument;
+        bool hasExplicitDefault = false;
+        const size_t equals = part.find('=');
+        if (equals != std::string::npos) {
+            argument.defaultValue = Trim(part.substr(equals + 1));
+            hasExplicitDefault = true;
+            part = Trim(part.substr(0, equals));
+        }
+        const size_t separator = part.find_last_of(" \t");
+        if (separator == std::string::npos) {
+            argument.type = part;
+            argument.name = "arg" + std::to_string(i + 1);
+        } else {
+            argument.type = Trim(part.substr(0, separator));
+            argument.name = Trim(part.substr(separator + 1));
+        }
+        if (argument.name.empty()) argument.name = "arg" + std::to_string(i + 1);
+        const std::string key = argument.type + " " + argument.name;
+        if (!hasExplicitDefault) {
+            for (const auto& old : previous) {
+                if (old.type + " " + old.name == key) {
+                    argument.defaultValue = old.defaultValue;
+                    break;
+                }
+            }
+        }
+        result.push_back(std::move(argument));
+    }
+    return result;
+}
+
+bool HasCompleteFunctionSignature(const std::string& signature) {
+    const std::string trimmed = Trim(signature);
+    const size_t open = trimmed.find('(');
+    const size_t close = trimmed.rfind(')');
+    return open != std::string::npos && close != std::string::npos && close > open;
+}
+
+std::string EventBindingsPath(const std::string& hudPath) {
+    return hudPath + ".events";
+}
 
 std::vector<WidgetNode> g_nodes;
 uint32_t g_nextId = 1;
 std::unordered_map<uint32_t, BPP::Widget*> g_widgetById;
+std::unordered_map<BPP::Widget*, uint32_t> g_idByWidget;
 
 const char* TypeName(uint8_t type) {
     switch (type) {
@@ -167,12 +343,18 @@ WidgetNode* FindNode(uint32_t id) {
 }
 
 void RemoveRecursive(uint32_t id) {
-    for (size_t i = 0; i < g_nodes.size();) {
-        if (g_nodes[i].parentId == id) {
-            const uint32_t childId = g_nodes[i].id;
-            RemoveRecursive(childId);
-        } else {
-            ++i;
+    // Restart after every erasure: records from external files are not
+    // required to be topologically sorted.
+    bool foundChild = true;
+    while (foundChild) {
+        foundChild = false;
+        for (auto it = g_nodes.begin(); it != g_nodes.end(); ++it) {
+            if (it->parentId == id && it->id != id) {
+                const uint32_t childId = it->id;
+                RemoveRecursive(childId);
+                foundChild = true;
+                break;
+            }
         }
     }
     for (auto it = g_nodes.begin(); it != g_nodes.end(); ++it) {
@@ -189,6 +371,12 @@ WidgetNode MakeDefaultNode(uint8_t type) {
     node.options = {"Opcja 1", "Opcja 2", "Opcja 3"};
     node.selectedIndex = 0;
     node.hintText = "Wpisz...";
+    node.fontSize = kUiFontSize;
+    if (type == T_Button) node.eventName = "FOnButtonHoverEvent";
+    else if (type == T_CheckBox) node.eventName = "FOnCheckStateChanged";
+    else if (type == T_ComboBox) node.eventName = "FOnSelectionChangedEvent";
+    else if (type == T_EditableTextBox) node.eventName = "FOnTextChangedEvent";
+    else if (type == T_Slider) node.eventName = "FOnFloatValueChangedEvent";
 
     switch (type) {
         case T_TextBlock:
@@ -275,8 +463,9 @@ std::unique_ptr<BPP::Widget> MakePWidget(const WidgetNode& node) {
         case T_ComboBox: {
             auto widget = std::make_unique<BPP::ComboBoxString>();
             for (const auto& option : node.options) widget->AddOption(option);
-            widget->SetSelectedIndex(node.selectedIndex);
-            widget->FontSize = 12.0f;
+            if (node.selectedIndex >= 0) widget->SetSelectedIndex(node.selectedIndex);
+            else widget->ClearSelection();
+            widget->FontSize = node.fontSize;
             widget->ForegroundColor = BPP::FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
             widget->Placeholder = "Wybierz...";
             result = std::move(widget);
@@ -326,15 +515,183 @@ std::unique_ptr<BPP::Widget> MakePWidget(const WidgetNode& node) {
     return result;
 }
 
-void AttachWidget(BPP::Widget* child, BPP::Panel* parent) {
-    if (!child || !parent) return;
-    if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(parent)) {
-        canvas->AddChildToCanvas(child);
-    } else if (auto* content = dynamic_cast<BPP::ContentWidget*>(parent)) {
-        content->SetContent(child);
-    } else {
-        parent->AddChild(child);
+void ApplySlotLayout(BPP::Widget* widget, const WidgetNode& node) {
+    if (!widget || !widget->Slot) return;
+    if (auto* slot = dynamic_cast<BPP::CanvasPanelSlot*>(widget->Slot)) {
+        slot->LayoutData.Offsets = BPP::FMargin(node.offsets[0], node.offsets[1], node.offsets[2], node.offsets[3]);
+        slot->LayoutData.Anchors.Minimum = FVector2D(node.anchorMin[0], node.anchorMin[1]);
+        slot->LayoutData.Anchors.Maximum = FVector2D(node.anchorMax[0], node.anchorMax[1]);
+        slot->LayoutData.Alignment = FVector2D(node.alignment[0], node.alignment[1]);
+        slot->bAutoSize = node.autoSize;
+        slot->ZOrder = node.zOrder;
+    } else if (auto* slot = dynamic_cast<BPP::GridSlot*>(widget->Slot)) {
+        slot->Row = node.row;
+        slot->Column = node.col;
+        slot->RowSpan = node.rowSpan;
+        slot->ColumnSpan = node.colSpan;
+        slot->Padding = BPP::FMargin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+        slot->HorizontalAlignment = static_cast<BPP::EHorizontalAlignment>(node.hAlign);
+        slot->VerticalAlignment = static_cast<BPP::EVerticalAlignment>(node.vAlign);
+    } else if (auto* slot = dynamic_cast<BPP::HorizontalBoxSlot*>(widget->Slot)) {
+        slot->Padding = BPP::FMargin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+        slot->Size.SizeRule = static_cast<BPP::ESlateSizeRule>(node.sizeRule);
+        slot->Size.Value = node.sizeValue;
+        slot->HorizontalAlignment = static_cast<BPP::EHorizontalAlignment>(node.hAlign);
+        slot->VerticalAlignment = static_cast<BPP::EVerticalAlignment>(node.vAlign);
+    } else if (auto* slot = dynamic_cast<BPP::ScrollBoxSlot*>(widget->Slot)) {
+        slot->Padding = BPP::FMargin(node.padding[0], node.padding[1], node.padding[2], node.padding[3]);
+        slot->HorizontalAlignment = static_cast<BPP::EHorizontalAlignment>(node.hAlign);
+        slot->VerticalAlignment = static_cast<BPP::EVerticalAlignment>(node.vAlign);
     }
+}
+
+BPP::PanelSlot* AttachWidget(BPP::Widget* child, BPP::Panel* parent, const WidgetNode* node = nullptr) {
+    if (!child || !parent) return nullptr;
+    BPP::PanelSlot* slot = nullptr;
+    if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(parent)) {
+        slot = canvas->AddChildToCanvas(child);
+    } else if (auto* grid = dynamic_cast<BPP::GridPanel*>(parent)) {
+        slot = grid->AddChildToGrid(child, node ? node->row : 0, node ? node->col : 0);
+    } else if (auto* box = dynamic_cast<BPP::HorizontalBox*>(parent)) {
+        slot = box->AddChildToHorizontalBox(child);
+    } else if (auto* scroll = dynamic_cast<BPP::ScrollBox*>(parent)) {
+        slot = scroll->AddChild(child);
+    } else if (auto* content = dynamic_cast<BPP::ContentWidget*>(parent)) {
+        slot = content->GetChildrenCount() == 0 ? content->SetContent(child) : content->AddChild(child);
+    } else {
+        slot = parent->AddChild(child);
+    }
+    if (slot && node) ApplySlotLayout(child, *node);
+    return slot;
+}
+
+uint8_t WidgetTypeFrom(const BPP::Widget* widget) {
+    if (!widget) return 0;
+    if (dynamic_cast<const BPP::CanvasPanel*>(widget)) return T_CanvasPanel;
+    if (dynamic_cast<const BPP::GridPanel*>(widget)) return T_GridPanel;
+    if (dynamic_cast<const BPP::HorizontalBox*>(widget)) return T_HorizontalBox;
+    if (dynamic_cast<const BPP::ScrollBox*>(widget)) return T_ScrollBox;
+    if (dynamic_cast<const BPP::Button*>(widget)) return T_Button;
+    if (dynamic_cast<const BPP::CheckBox*>(widget)) return T_CheckBox;
+    if (dynamic_cast<const BPP::ComboBoxString*>(widget)) return T_ComboBox;
+    if (dynamic_cast<const BPP::EditableTextBox*>(widget)) return T_EditableTextBox;
+    if (dynamic_cast<const BPP::Slider*>(widget)) return T_Slider;
+    if (dynamic_cast<const BPP::ProgressBar*>(widget)) return T_ProgressBar;
+    if (dynamic_cast<const BPP::Image*>(widget)) return T_Image;
+    if (dynamic_cast<const BPP::TextBlock*>(widget)) return T_TextBlock;
+    return 0;
+}
+
+void CopyColor(const BPP::FLinearColor& color, float out[4]) {
+    out[0] = color.R; out[1] = color.G; out[2] = color.B; out[3] = color.A;
+}
+
+bool CanHaveChildren(uint8_t type) {
+    return type == T_CanvasPanel || type == T_HorizontalBox || type == T_GridPanel ||
+           type == T_ScrollBox || type == T_Button || type == T_CheckBox ||
+           type == T_ComboBox;
+}
+
+bool HasEventBinding(uint8_t type) {
+    return type == T_Button || type == T_CheckBox || type == T_ComboBox ||
+           type == T_EditableTextBox || type == T_Slider;
+}
+
+WidgetNode NodeFromWidget(const BPP::Widget* widget, uint32_t id, uint32_t parentId) {
+    WidgetNode node;
+    node.id = id;
+    node.parentId = parentId;
+    node.type = WidgetTypeFrom(widget);
+    node.fontSize = kUiFontSize;
+    node.hintText = "Wpisz...";
+    if (!widget) return node;
+
+    node.visibility = static_cast<uint8_t>(widget->VisibilityState);
+    node.opacity = widget->RenderOpacity;
+    node.enabled = widget->bIsEnabled;
+    node.translation[0] = widget->RenderTransform.Translation.X;
+    node.translation[1] = widget->RenderTransform.Translation.Y;
+    node.scale[0] = widget->RenderTransform.Scale.X;
+    node.scale[1] = widget->RenderTransform.Scale.Y;
+    node.angle = widget->RenderTransform.Angle;
+
+    if (const auto* scroll = dynamic_cast<const BPP::ScrollBox*>(widget)) {
+        node.orientation = static_cast<uint8_t>(scroll->Orientation);
+        node.scrollOffset = scroll->ScrollOffset;
+    } else if (const auto* button = dynamic_cast<const BPP::Button*>(widget)) {
+        CopyColor(button->ColorAndOpacity, node.colorAndOpacity);
+        CopyColor(button->BackgroundColor, node.backgroundColor);
+        node.clickMethod = static_cast<uint8_t>(button->ClickMethod);
+    } else if (const auto* text = dynamic_cast<const BPP::TextBlock*>(widget)) {
+        node.text = text->Text;
+        CopyColor(text->ColorAndOpacity, node.colorAndOpacity);
+        node.fontSize = text->Font.Size;
+    } else if (const auto* image = dynamic_cast<const BPP::Image*>(widget)) {
+        node.resourceName = image->Brush.ResourceName;
+        node.imageSize[0] = image->Brush.ImageSize.X;
+        node.imageSize[1] = image->Brush.ImageSize.Y;
+        CopyColor(image->ColorAndOpacity, node.colorAndOpacity);
+    } else if (const auto* check = dynamic_cast<const BPP::CheckBox*>(widget)) {
+        node.checkedState = static_cast<uint8_t>(check->CheckedState);
+        CopyColor(check->ForegroundColor, node.colorAndOpacity);
+    } else if (const auto* combo = dynamic_cast<const BPP::ComboBoxString*>(widget)) {
+        node.fontSize = combo->FontSize;
+        for (int32_t i = 0; i < combo->GetOptionCount(); ++i)
+            node.options.push_back(combo->GetOptionAtIndex(i));
+        node.selectedIndex = combo->GetSelectedIndex();
+    } else if (const auto* edit = dynamic_cast<const BPP::EditableTextBox*>(widget)) {
+        node.text = edit->Text;
+        node.hintText = edit->HintText;
+        node.readOnly = edit->bIsReadOnly;
+        node.password = edit->bIsPassword;
+        node.fontSize = edit->WidgetStyle.FontSize;
+        CopyColor(edit->ForegroundColor, node.colorAndOpacity);
+    } else if (const auto* slider = dynamic_cast<const BPP::Slider*>(widget)) {
+        node.minValue = slider->MinValue;
+        node.maxValue = slider->MaxValue;
+        node.value = slider->Value;
+        node.stepSize = slider->StepSize;
+        node.orientation = static_cast<uint8_t>(slider->Orientation);
+    } else if (const auto* progress = dynamic_cast<const BPP::ProgressBar*>(widget)) {
+        node.percent = progress->Percent;
+        CopyColor(progress->FillColorAndOpacity, node.colorAndOpacity);
+        node.marquee = progress->bIsMarquee;
+    }
+
+    if (const auto* slot = dynamic_cast<const BPP::CanvasPanelSlot*>(widget->Slot)) {
+        node.offsets[0] = slot->LayoutData.Offsets.Left;
+        node.offsets[1] = slot->LayoutData.Offsets.Top;
+        node.offsets[2] = slot->LayoutData.Offsets.Right;
+        node.offsets[3] = slot->LayoutData.Offsets.Bottom;
+        node.anchorMin[0] = slot->LayoutData.Anchors.Minimum.X;
+        node.anchorMin[1] = slot->LayoutData.Anchors.Minimum.Y;
+        node.anchorMax[0] = slot->LayoutData.Anchors.Maximum.X;
+        node.anchorMax[1] = slot->LayoutData.Anchors.Maximum.Y;
+        node.alignment[0] = slot->LayoutData.Alignment.X;
+        node.alignment[1] = slot->LayoutData.Alignment.Y;
+        node.autoSize = slot->bAutoSize;
+        node.zOrder = slot->ZOrder;
+    } else if (const auto* slot = dynamic_cast<const BPP::GridSlot*>(widget->Slot)) {
+        node.row = slot->Row; node.col = slot->Column;
+        node.rowSpan = slot->RowSpan; node.colSpan = slot->ColumnSpan;
+        node.padding[0] = slot->Padding.Left; node.padding[1] = slot->Padding.Top;
+        node.padding[2] = slot->Padding.Right; node.padding[3] = slot->Padding.Bottom;
+        node.hAlign = static_cast<uint8_t>(slot->HorizontalAlignment);
+        node.vAlign = static_cast<uint8_t>(slot->VerticalAlignment);
+    } else if (const auto* slot = dynamic_cast<const BPP::HorizontalBoxSlot*>(widget->Slot)) {
+        node.padding[0] = slot->Padding.Left; node.padding[1] = slot->Padding.Top;
+        node.padding[2] = slot->Padding.Right; node.padding[3] = slot->Padding.Bottom;
+        node.sizeRule = static_cast<uint8_t>(slot->Size.SizeRule);
+        node.sizeValue = slot->Size.Value;
+        node.hAlign = static_cast<uint8_t>(slot->HorizontalAlignment);
+        node.vAlign = static_cast<uint8_t>(slot->VerticalAlignment);
+    } else if (const auto* slot = dynamic_cast<const BPP::ScrollBoxSlot*>(widget->Slot)) {
+        node.padding[0] = slot->Padding.Left; node.padding[1] = slot->Padding.Top;
+        node.padding[2] = slot->Padding.Right; node.padding[3] = slot->Padding.Bottom;
+        node.hAlign = static_cast<uint8_t>(slot->HorizontalAlignment);
+        node.vAlign = static_cast<uint8_t>(slot->VerticalAlignment);
+    }
+    return node;
 }
 
 void SetSlotRect(BPP::Widget* widget, float x, float y, float width, float height) {
@@ -457,6 +814,9 @@ public:
         instance_ = instance;
         nwx::Nwxinit();
         BPP::inputs::InitInput();
+        uiFont_ = CreateFontW(-10, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
         LoadFont();
 
         WNDCLASSEXW windowClass{};
@@ -466,6 +826,15 @@ public:
         windowClass.lpszClassName = L"BppHudEditorWindow";
         windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
         if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+
+        WNDCLASSEXW propertyClass{};
+        propertyClass.cbSize = sizeof(propertyClass);
+        propertyClass.lpfnWndProc = &HudEditorApp::PropertyWindowProc;
+        propertyClass.hInstance = instance_;
+        propertyClass.lpszClassName = L"BppHudPropertyWindow";
+        propertyClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        propertyClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(LTGRAY_BRUSH));
+        if (!RegisterClassExW(&propertyClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
 
         window_ = CreateWindowExW(
             0, windowClass.lpszClassName, L"HUD Editor - kliknij Dodaj widget",
@@ -482,7 +851,8 @@ public:
         CreateUi();
         initialized_ = true;
         LayoutUi();
-        SetStatus(fontReady_ ? "Gotowe - kliknij Dodaj widget" : fontError_);
+        LoadHudFile(kHudPath, true);
+        if (statusMessage.empty()) SetStatus(fontReady_ ? "Gotowe - kliknij Dodaj widget" : fontError_);
         ShowWindow(window_, SW_SHOW);
         UpdateWindow(window_);
 
@@ -496,6 +866,8 @@ public:
             ProcessInput();
         }
 
+        if (propertyWindow_) DestroyWindow(propertyWindow_);
+        if (uiFont_) { DeleteObject(uiFont_); uiFont_ = nullptr; }
         if (atlas_) {
             BPP::DestroyFontAtlas(*atlas_);
             atlas_.reset();
@@ -510,6 +882,9 @@ private:
     bool fontReady_ = false;
     std::string fontError_ = "Brakuje fontu ARIAL.TTF";
     std::string statusMessage;
+    std::string currentHudPath_ = kHudPath;
+    HFONT uiFont_ = nullptr;
+    HMENU activeMenu_ = nullptr;
 
     CpuTextEngine textEngine_;
     std::unique_ptr<BPP::FontAtlas> atlas_;
@@ -522,6 +897,21 @@ private:
     uint32_t documentRootId_ = 0;
     std::vector<uint32_t> documentTopLevelIds_;
     uint32_t selectedId_ = 0;
+    uint32_t contextWidgetId_ = 0;
+    bool dragging_ = false;
+    uint32_t dragId_ = 0;
+    float dragLastX_ = 0.0f;
+    float dragLastY_ = 0.0f;
+    FRect addComboRect_{100, 5, 150, 24};
+
+    HWND propertyWindow_ = nullptr;
+    uint32_t propertyNodeId_ = 0;
+    WidgetNode propertyNode_;
+    std::vector<PropertyField> propertyFields_;
+    std::unordered_map<HWND, size_t> propertyControlIndices_;
+    std::vector<HWND> propertyChildWindows_;
+    HWND propertySignatureEdit_ = nullptr;
+    bool refreshingProperties_ = false;
 
     BPP::Image* toolbarBackground_ = nullptr;
     BPP::TextBlock* titleText_ = nullptr;
@@ -529,6 +919,13 @@ private:
     BPP::Button* saveButton_ = nullptr;
     BPP::Button* removeButton_ = nullptr;
     BPP::Button* clearButton_ = nullptr;
+    BPP::Button* loadButton_ = nullptr;
+    BPP::Button* propertiesButton_ = nullptr;
+    FRect saveButtonRect_{260, 5, 70, 24};
+    FRect removeButtonRect_{336, 5, 70, 24};
+    FRect clearButtonRect_{412, 5, 76, 24};
+    FRect loadButtonRect_{492, 5, 70, 24};
+    FRect propertiesButtonRect_{570, 5, 90, 24};
     BPP::Image* statusBackground_ = nullptr;
     BPP::TextBlock* statusText_ = nullptr;
 
@@ -545,6 +942,16 @@ private:
         switch (message) {
             case WM_MOUSEMOVE:
                 app->UpdateMouse(lParam, wParam);
+                if (app->dragging_) {
+                    if (wParam & MK_LBUTTON) {
+                        const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+                        const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                        app->DragDocumentWidget(static_cast<float>(x), static_cast<float>(y));
+                    } else {
+                        app->dragging_ = false;
+                        app->dragId_ = 0;
+                    }
+                }
                 return 0;
             case WM_LBUTTONDOWN:
                 app->UpdateMouse(lParam, wParam);
@@ -555,6 +962,8 @@ private:
                 return 0;
             case WM_LBUTTONUP:
                 app->UpdateMouse(lParam, wParam);
+                app->dragging_ = false;
+                app->dragId_ = 0;
                 BPP::inputs::PushInput(static_cast<uint8_t>(BPP::inputs::InputValue::LBUTTON),
                                        static_cast<uint8_t>(BPP::inputs::InputType::KEY_UP));
                 if (GetCapture() == hwnd) ReleaseCapture();
@@ -580,8 +989,18 @@ private:
                 }
                 return 0;
             case WM_SIZE:
-                InvalidateRect(hwnd, nullptr, TRUE);
+                app->LayoutUi();
                 return 0;
+            case WM_CAPTURECHANGED:
+                app->dragging_ = false;
+                app->dragId_ = 0;
+                return 0;
+            case WM_MEASUREITEM:
+                app->MeasureMenuItem(reinterpret_cast<MEASUREITEMSTRUCT*>(lParam));
+                return TRUE;
+            case WM_DRAWITEM:
+                app->DrawMenuItem(reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
+                return TRUE;
             case WM_ERASEBKGND:
                 return 1;
             case WM_PAINT: {
@@ -611,7 +1030,7 @@ private:
     void LoadFont() {
         const auto load = [this](const char* path) {
             atlas_ = std::make_unique<BPP::FontAtlas>(BPP::LoadFontAtlasWithFamily(
-                textEngine_, path, {11.0f, 12.0f}, {}, L"Arial"));
+                textEngine_, path, {kUiFontSize}, {}, L"Arial"));
             return atlas_ && atlas_->fontMemResource && atlas_->textureID != UINT32_MAX &&
                    !atlas_->glyphs.empty();
         };
@@ -636,10 +1055,26 @@ private:
         return raw;
     }
 
+    void DetachDocumentWidgets() {
+        // HudDraw owns every widget. Detach slots first so destruction is safe
+        // regardless of the order of unique_ptr elements.
+        for (auto& owner : document_.allWidgets) {
+            if (auto* panel = dynamic_cast<BPP::Panel*>(owner.get())) {
+                panel->SetOwnsChildren(false);
+                while (panel->GetChildrenCount() > 0)
+                    panel->RemoveChild(panel->GetChildAt(0));
+            }
+        }
+    }
+
     void ResetDocument() {
+        DetachDocumentWidgets();
         selectedId_ = 0;
+        dragging_ = false;
+        dragId_ = 0;
         documentTopLevelIds_.clear();
         g_widgetById.clear();
+        g_idByWidget.clear();
         g_nodes.clear();
         g_nextId = 1;
         document_ = BPP::HudDraw{};
@@ -655,16 +1090,216 @@ private:
         WidgetNode rootNode = MakeDefaultNode(T_CanvasPanel);
         rootNode.id = g_nextId++;
         documentRootId_ = rootNode.id;
+        document_.widgetIds.push_back(rootNode.id);
         g_nodes.push_back(rootNode);
         g_widgetById[documentRootId_] = documentRoot_;
+        g_idByWidget[documentRoot_] = documentRootId_;
+        documentTopLevelIds_.push_back(documentRootId_);
     }
 
-    void CreateDocumentRootIfNeeded() {
-        if (!documentRoot_) ResetDocument();
+    void ImportDocumentModel() {
+        g_nodes.clear();
+        g_widgetById.clear();
+        g_idByWidget.clear();
+        documentTopLevelIds_.clear();
+        documentRoot_ = nullptr;
+        documentRootId_ = 0;
+
+        std::unordered_map<BPP::Widget*, uint32_t> ids;
+        std::unordered_map<uint32_t, bool> usedIds;
+        uint32_t nextId = 1;
+        for (size_t i = 0; i < document_.allWidgets.size(); ++i) {
+            BPP::Widget* widget = document_.allWidgets[i].get();
+            uint32_t id = i < document_.widgetIds.size() ? document_.widgetIds[i] : 0;
+            if (id == 0 || usedIds[id]) {
+                while (usedIds[nextId]) ++nextId;
+                id = nextId++;
+            }
+            usedIds[id] = true;
+            nextId = (std::max)(nextId, id + 1);
+            ids[widget] = id;
+        }
+        g_nextId = nextId;
+
+        for (size_t i = 0; i < document_.allWidgets.size(); ++i) {
+            BPP::Widget* widget = document_.allWidgets[i].get();
+            const uint32_t id = ids[widget];
+            uint32_t parentId = 0;
+            if (widget->Slot && widget->Slot->Parent) {
+                auto parent = ids.find(widget->Slot->Parent);
+                if (parent != ids.end()) parentId = parent->second;
+            }
+            g_nodes.push_back(NodeFromWidget(widget, id, parentId));
+            g_widgetById[id] = widget;
+            g_idByWidget[widget] = id;
+        }
+
+        for (BPP::Widget* root : document_.rootWidgets) {
+            auto found = g_idByWidget.find(root);
+            if (found != g_idByWidget.end()) documentTopLevelIds_.push_back(found->second);
+        }
+        if (documentTopLevelIds_.empty()) {
+            for (const auto& node : g_nodes)
+                if (node.parentId == 0) documentTopLevelIds_.push_back(node.id);
+        }
+        for (BPP::Widget* root : document_.rootWidgets) {
+            if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(root)) {
+                documentRoot_ = canvas;
+                break;
+            }
+        }
+        if (!documentRoot_) {
+            for (auto& owner : document_.allWidgets) {
+                if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(owner.get())) {
+                    documentRoot_ = canvas;
+                    break;
+                }
+            }
+        }
+        if (documentRoot_) documentRootId_ = g_idByWidget[documentRoot_];
+        document_.widgetIds.clear();
+        for (const auto& node : g_nodes) document_.widgetIds.push_back(node.id);
+    }
+
+    void RebuildDocument() {
+        DetachDocumentWidgets();
+        document_ = BPP::HudDraw{};
+        g_widgetById.clear();
+        g_idByWidget.clear();
+        documentTopLevelIds_.clear();
+        documentRoot_ = nullptr;
+        documentRootId_ = 0;
+        document_.widgetIds.clear();
+
+        // Create every node first, then attach. This also accepts records whose
+        // parent appears later in an externally produced v1500 file.
+        for (auto& node : g_nodes) {
+            auto widget = MakePWidget(node);
+            if (!widget) continue;
+            BPP::Widget* raw = OwnDocument(std::move(widget));
+            g_widgetById[node.id] = raw;
+            g_idByWidget[raw] = node.id;
+            document_.widgetIds.push_back(node.id);
+            if (node.parentId == 0) {
+                document_.rootWidgets.push_back(raw);
+                documentTopLevelIds_.push_back(node.id);
+            }
+        }
+        for (auto& node : g_nodes) {
+            if (node.parentId == 0) continue;
+            auto childIt = g_widgetById.find(node.id);
+            BPP::Widget* child = childIt == g_widgetById.end() ? nullptr : childIt->second;
+            auto parentIt = g_widgetById.find(node.parentId);
+            BPP::Widget* parent = parentIt == g_widgetById.end() ? nullptr : parentIt->second;
+            BPP::Panel* panel = parent ? dynamic_cast<BPP::Panel*>(parent) : nullptr;
+            WidgetNode* parentNode = FindNode(node.parentId);
+            const bool parentCanHaveChildren = parentNode && CanHaveChildren(parentNode->type);
+            if (!child || !panel || !parentCanHaveChildren) {
+                node.parentId = 0;
+                if (child) {
+                    document_.rootWidgets.push_back(child);
+                    documentTopLevelIds_.push_back(node.id);
+                }
+                continue;
+            }
+            if (!AttachWidget(child, panel, &node)) {
+                node.parentId = 0;
+                document_.rootWidgets.push_back(child);
+                documentTopLevelIds_.push_back(node.id);
+            } else {
+                ApplySlotLayout(child, node);
+            }
+        }
+        for (BPP::Widget* root : document_.rootWidgets) {
+            if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(root)) {
+                documentRoot_ = canvas;
+                break;
+            }
+        }
+        if (!documentRoot_) {
+            for (auto& owner : document_.allWidgets) {
+                if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(owner.get())) {
+                    documentRoot_ = canvas;
+                    break;
+                }
+            }
+        }
+        if (documentRoot_) documentRootId_ = g_idByWidget[documentRoot_];
+        selectedId_ = 0;
+        dragging_ = false;
+        InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    void SyncNodeFromWidget(uint32_t id) {
+        WidgetNode* node = FindNode(id);
+        auto found = g_widgetById.find(id);
+        if (!node || found == g_widgetById.end()) return;
+        const uint32_t parentId = node->parentId;
+        const std::string eventName = node->eventName;
+        const std::string functionName = node->functionName;
+        const std::string functionSignature = node->functionSignature;
+        const std::vector<EventArgument> eventArguments = node->eventArguments;
+        *node = NodeFromWidget(found->second, id, parentId);
+        node->eventName = eventName;
+        node->functionName = functionName;
+        node->functionSignature = functionSignature;
+        node->eventArguments = eventArguments;
+    }
+
+    void SyncAllNodes() {
+        for (const auto& node : g_nodes) SyncNodeFromWidget(node.id);
+    }
+
+    bool LoadHudFile(const std::string& path, bool startup = false) {
+        try {
+            BPP::HResult result = BPP::HResult::FILE_FAILED_TO_LOAD;
+            BPP::HudDraw loaded = BPP::InitHud(path, result);
+            if (result != BPP::HResult::SUCES) {
+                if (startup && result == BPP::HResult::FILE_IS_EMPTY)
+                    SetStatus("Plik hud.hud jest pusty - utworzono nowy dokument");
+                else if (result == BPP::HResult::FILE_IS_EMPTY)
+                    SetStatus("Plik HUD jest pusty - dokument nie zostal zmieniony");
+                else
+                    SetStatus("Niepoprawny lub niedostepny plik HUD: " + path);
+                return false;
+            }
+            DetachDocumentWidgets();
+            document_ = std::move(loaded);
+            if (document_.allWidgets.empty()) {
+                ResetDocument();
+            } else {
+                ImportDocumentModel();
+                LoadEventBindings(path);
+            }
+            currentHudPath_ = path;
+            selectedId_ = 0;
+            SetStatus("Wczytano: " + path);
+            InvalidateRect(window_, nullptr, TRUE);
+            return true;
+        } catch (const std::exception& error) {
+            SetStatus(std::string("Blad wczytywania HUD: ") + error.what());
+            return false;
+        }
+    }
+
+    float MeasureText(const std::string& text, float size = kUiFontSize) {
+        if (text.empty()) return 0.0f;
+        if (!fontReady_ || !atlas_) return static_cast<float>(text.size()) * size * 0.60f;
+        std::vector<Vertex_hud> vertices;
+        std::vector<uint16_t> indices;
+        BPP::FSlateFontInfo font;
+        font.FontPath = kFontPath;
+        font.Size = size;
+        BPP::ProcessTextAndGenerateHUD(textEngine_, *atlas_, text, font,
+                                       glm::vec2(0.0f, 0.0f), glm::vec4(1.0f),
+                                       vertices, indices);
+        float right = 0.0f;
+        for (const auto& vertex : vertices) right = (std::max)(right, vertex.pos.x);
+        return right > 0.0f ? right + 2.0f : static_cast<float>(text.size()) * size * 0.60f;
     }
 
     BPP::TextBlock* CreateUiText(const std::string& text, const FRect& rect,
-                                 float size = 12.0f, BPP::FLinearColor color = {1, 1, 1, 1}) {
+                                 float size = kUiFontSize, BPP::FLinearColor color = {1, 1, 1, 1}) {
         auto widget = std::make_unique<BPP::TextBlock>();
         widget->Text = text;
         widget->Font.FontPath = kFontPath;
@@ -701,9 +1336,9 @@ private:
         auto text = std::make_unique<BPP::TextBlock>();
         text->Text = label;
         text->Font.FontPath = kFontPath;
-        text->Font.Size = 11.0f;
+        text->Font.Size = kUiFontSize;
         text->ColorAndOpacity = BPP::FLinearColor(1, 1, 1, 1);
-        text->RenderTransform.Translation = FVector2D(6.0f, 4.0f);
+        text->RenderTransform.Translation = FVector2D(6.0f, 3.0f);
         BPP::TextBlock* textRaw = text.get();
         OwnUi(std::move(text));
         AttachWidget(textRaw, raw);
@@ -725,32 +1360,49 @@ private:
         toolbarBackground_ = CreateUiImage(
             FRect(0, 0, static_cast<float>(width), static_cast<float>(kToolbarHeight)),
             BPP::FLinearColor(0.10f, 0.14f, 0.20f, 1.0f));
-        titleText_ = CreateUiText("HUD EDITOR", FRect(8, 8, 90, 18), 12.0f);
+        titleText_ = CreateUiText("HUD EDITOR", FRect(8, 8, 90, 18), kUiFontSize);
 
         auto combo = std::make_unique<BPP::ComboBoxString>();
         for (uint8_t type = T_CanvasPanel; type <= T_ProgressBar; ++type) {
             combo->AddOption(WidgetOptionName(type));
         }
         combo->Placeholder = "Dodaj widget";
-        combo->FontSize = 12.0f;
+        combo->FontSize = kUiFontSize;
         combo->ForegroundColor = BPP::FLinearColor(1, 1, 1, 1);
-        combo->MaxListHeight = 12.0f * kDropdownOptionHeight;
+        combo->MaxListHeight = combo->GetOptionCount() * kDropdownOptionHeight;
         combo->ContentPadding = BPP::FMargin(4.0f, 2.0f, 4.0f, 2.0f);
         addCombo_ = combo.get();
         OwnUi(std::move(combo));
         uiRoot_->AddChildToCanvas(addCombo_);
-        SetSlotRect(addCombo_, 100, 5, 150, 24);
+        float comboWidth = 150.0f;
+        comboWidth = (std::max)(comboWidth, MeasureText(combo->Placeholder) + 34.0f);
+        for (int32_t i = 0; i < combo->GetOptionCount(); ++i)
+            comboWidth = (std::max)(comboWidth, MeasureText(combo->GetOptionAtIndex(i)) + 34.0f);
+        addComboRect_ = FRect(100, 5, comboWidth, 24);
+        SetSlotRect(addCombo_, addComboRect_.X, addComboRect_.Y, addComboRect_.Width, addComboRect_.Height);
 
-        saveButton_ = CreateUiButton("Zapisz", FRect(260, 5, 70, 24));
-        removeButton_ = CreateUiButton("Usun", FRect(336, 5, 70, 24));
-        clearButton_ = CreateUiButton("Wyczysc", FRect(412, 5, 76, 24));
+        const float saveX = addComboRect_.X + addComboRect_.Width + 10.0f;
+        const float removeX = saveX + 80.0f;
+        const float clearX = removeX + 80.0f;
+        const float loadX = clearX + 86.0f;
+        const float propertiesX = loadX + 80.0f;
+        saveButtonRect_ = FRect(saveX, 5, 70, 24);
+        removeButtonRect_ = FRect(removeX, 5, 70, 24);
+        clearButtonRect_ = FRect(clearX, 5, 76, 24);
+        loadButtonRect_ = FRect(loadX, 5, 70, 24);
+        propertiesButtonRect_ = FRect(propertiesX, 5, 90, 24);
+        saveButton_ = CreateUiButton("Zapisz", saveButtonRect_);
+        removeButton_ = CreateUiButton("Usun", removeButtonRect_);
+        clearButton_ = CreateUiButton("Wyczysc", clearButtonRect_);
+        loadButton_ = CreateUiButton("Wczytaj", loadButtonRect_);
+        propertiesButton_ = CreateUiButton("Wlasciwosci", propertiesButtonRect_);
 
         statusBackground_ = CreateUiImage(
             FRect(0, static_cast<float>(height - kStatusHeight), static_cast<float>(width),
                        static_cast<float>(kStatusHeight)),
             BPP::FLinearColor(0.10f, 0.14f, 0.20f, 1.0f));
         statusText_ = CreateUiText("", FRect(8, static_cast<float>(height - kStatusHeight + 3),
-                                                  static_cast<float>(width - 16), 16), 11.0f,
+                                                  static_cast<float>(width - 16), 16), kUiFontSize,
                                    BPP::FLinearColor(0.85f, 0.90f, 1.0f, 1.0f));
     }
 
@@ -781,56 +1433,71 @@ private:
         if (window_) InvalidateRect(window_, nullptr, TRUE);
     }
 
-    void AddDocumentWidget(uint8_t type) {
-        CreateDocumentRootIfNeeded();
+    void AddDocumentWidget(uint8_t type, uint32_t parentId = 0, bool childOfSelection = false) {
         if (type < T_CanvasPanel || type > T_ProgressBar) return;
+        SyncAllNodes();
+        if (childOfSelection && selectedId_ != 0) {
+            WidgetNode* selected = FindNode(selectedId_);
+            if (selected && CanHaveChildren(selected->type)) parentId = selectedId_;
+        }
+        if (parentId == 0 && documentRoot_) parentId = documentRootId_;
+        if (parentId == 0) {
+            for (const auto& node : g_nodes) {
+                if (CanHaveChildren(node.type)) { parentId = node.id; break; }
+            }
+        }
+        if (parentId == 0) {
+            WidgetNode root = MakeDefaultNode(T_CanvasPanel);
+            root.id = g_nextId++;
+            root.parentId = 0;
+            parentId = root.id;
+            g_nodes.push_back(root);
+        }
+        WidgetNode* parent = FindNode(parentId);
+        if (!parent || !CanHaveChildren(parent->type)) {
+            SetStatus("Wybrany widget nie moze zawierac dzieci");
+            return;
+        }
 
         WidgetNode node = MakeDefaultNode(type);
         node.id = g_nextId++;
-        node.parentId = documentRootId_;
-        const size_t index = documentTopLevelIds_.size();
+        node.parentId = parentId;
+        int32_t siblingIndex = 0;
+        for (const auto& sibling : g_nodes) if (sibling.parentId == parentId) ++siblingIndex;
         float width = 130.0f;
         float height = 28.0f;
         switch (type) {
-            case T_CanvasPanel: width = 130.0f; height = 90.0f; break;
+            case T_CanvasPanel: width = 180.0f; height = 120.0f; break;
             case T_HorizontalBox:
             case T_GridPanel:
-            case T_ScrollBox: width = 130.0f; height = 80.0f; break;
+            case T_ScrollBox: width = 180.0f; height = 100.0f; break;
             case T_Image: width = 48.0f; height = 48.0f; break;
             case T_TextBlock: width = 120.0f; height = 20.0f; break;
             case T_ProgressBar: height = 20.0f; break;
             default: break;
         }
-        SetNodeRect(node, 12.0f + (index % 3) * 150.0f,
-                    12.0f + (index / 3) * 52.0f, width, height);
-
-        auto widget = MakePWidget(node);
-        if (!widget) return;
-        BPP::Widget* raw = OwnDocument(std::move(widget));
-        AttachWidget(raw, documentRoot_);
-        SetSlotRect(raw, node.offsets[0], node.offsets[1], node.offsets[2], node.offsets[3]);
-        g_widgetById[node.id] = raw;
+        SetNodeRect(node, 12.0f + (siblingIndex % 4) * 150.0f,
+                    12.0f + (siblingIndex / 4) * 100.0f, width, height);
+        if (parent->type != T_CanvasPanel) {
+            node.offsets[0] = node.offsets[1] = node.offsets[2] = node.offsets[3] = 0.0f;
+        }
+        const uint32_t newId = node.id;
         g_nodes.push_back(node);
-        documentTopLevelIds_.push_back(node.id);
 
         if (type == T_Button || type == T_CheckBox) {
             WidgetNode label = MakeDefaultNode(T_TextBlock);
             label.id = g_nextId++;
-            label.parentId = node.id;
+            label.parentId = newId;
             label.text = type == T_Button ? "Przycisk" : "Checkbox";
-            label.fontSize = 11.0f;
+            label.fontSize = kUiFontSize;
             label.translation[0] = type == T_Button ? 6.0f : 26.0f;
-            label.translation[1] = 4.0f;
-            auto labelWidget = MakePWidget(label);
-            if (labelWidget) {
-                BPP::Widget* labelRaw = OwnDocument(std::move(labelWidget));
-                AttachWidget(labelRaw, dynamic_cast<BPP::ContentWidget*>(raw));
-                g_widgetById[label.id] = labelRaw;
-                g_nodes.push_back(label);
-            }
+            label.translation[1] = 3.0f;
+            g_nodes.push_back(label);
         }
-
-        SetStatus(std::string("Dodano: ") + WidgetOptionName(type));
+        RebuildDocument();
+        selectedId_ = newId;
+        SetStatus(std::string("Dodano: ") + WidgetOptionName(type) +
+                  (parentId != documentRootId_ ? " jako dziecko" : ""));
         InvalidateRect(window_, nullptr, TRUE);
     }
 
@@ -849,6 +1516,7 @@ private:
             if (it->second == widget) it = g_widgetById.erase(it);
             else ++it;
         }
+        g_idByWidget.erase(widget);
         for (auto it = document_.allWidgets.begin(); it != document_.allWidgets.end(); ++it) {
             if (it->get() == widget) {
                 document_.allWidgets.erase(it);
@@ -876,62 +1544,106 @@ private:
         documentTopLevelIds_.erase(
             std::remove(documentTopLevelIds_.begin(), documentTopLevelIds_.end(), id),
             documentTopLevelIds_.end());
+        document_.widgetIds.clear();
+        for (const auto& node : g_nodes) document_.widgetIds.push_back(node.id);
+        if (documentRoot_ == target) {
+            documentRoot_ = nullptr;
+            documentRootId_ = 0;
+            for (auto& owner : document_.allWidgets) {
+                if (auto* canvas = dynamic_cast<BPP::CanvasPanel*>(owner.get())) {
+                    documentRoot_ = canvas;
+                    documentRootId_ = g_idByWidget[canvas];
+                    break;
+                }
+            }
+        }
     }
 
-    FRect DocumentWidgetRect(BPP::Widget* widget) const {
-        const FRect viewport = DocumentViewport();
-        if (!widget || !widget->Slot) return FRect();
+    FVector2D DesiredSizeFor(BPP::Widget* widget) const {
+        if (auto* image = dynamic_cast<BPP::Image*>(widget)) return image->Brush.ImageSize;
+        if (auto* text = dynamic_cast<BPP::TextBlock*>(widget))
+            return FVector2D(text->Font.Size * text->GetText().length() * 0.6f, text->Font.Size * 1.2f);
+        return FVector2D(100.0f, 32.0f);
+    }
+
+    FRect WidgetRectInParent(BPP::Widget* widget, const FRect& parentRect) const {
+        if (!widget) return FRect();
+        if (!widget->Slot) {
+            return FRect(parentRect.X + widget->RenderTransform.Translation.X,
+                         parentRect.Y + widget->RenderTransform.Translation.Y,
+                         parentRect.Width * widget->RenderTransform.Scale.X,
+                         parentRect.Height * widget->RenderTransform.Scale.Y);
+        }
         const FRect local = BPP::CalculateChildGeometry(
-            FVector2D(viewport.Width, viewport.Height), widget->Slot);
+            FVector2D(parentRect.Width, parentRect.Height), widget->Slot, DesiredSizeFor(widget));
         return FRect(
-            viewport.X + local.X + widget->RenderTransform.Translation.X,
-            viewport.Y + local.Y + widget->RenderTransform.Translation.Y,
+            parentRect.X + local.X + widget->RenderTransform.Translation.X,
+            parentRect.Y + local.Y + widget->RenderTransform.Translation.Y,
             local.Width * widget->RenderTransform.Scale.X,
             local.Height * widget->RenderTransform.Scale.Y);
     }
 
-    void HandleDocumentClick(float x, float y) {
-        const FRect viewport = DocumentViewport();
-        if (!Contains(viewport, x, y)) {
-            selectedId_ = 0;
-            return;
-        }
-        for (auto it = documentTopLevelIds_.rbegin(); it != documentTopLevelIds_.rend(); ++it) {
-            auto found = g_widgetById.find(*it);
-            if (found == g_widgetById.end()) continue;
-            BPP::Widget* widget = found->second;
-            if (!Contains(DocumentWidgetRect(widget), x, y)) continue;
-
-            selectedId_ = *it;
-            if (auto* check = dynamic_cast<BPP::CheckBox*>(widget)) {
-                check->ToggleCheckedState();
-                if (WidgetNode* node = FindNode(selectedId_)) {
-                    node->checkedState = static_cast<uint8_t>(check->GetCheckedState());
-                }
-                SetStatus(std::string("Checkbox: ") +
-                          (check->IsChecked() ? "zaznaczony" : "odznaczony"));
-            } else if (auto* button = dynamic_cast<BPP::Button*>(widget)) {
-                button->OnClicked.Broadcast();
-                SetStatus("Kliknieto przycisk");
-            } else if (WidgetNode* node = FindNode(selectedId_)) {
-                SetStatus(std::string("Wybrano: ") + TypeName(node->type));
+    bool HitTestWidget(BPP::Widget* widget, const FRect& parentRect, float x, float y,
+                       uint32_t& hitId, FRect& hitRect) {
+        if (!widget || !widget->IsVisible()) return false;
+        const FRect rect = WidgetRectInParent(widget, parentRect);
+        if (!Contains(rect, x, y)) return false;
+        if (auto* panel = dynamic_cast<BPP::Panel*>(widget)) {
+            for (int32_t i = panel->GetChildrenCount() - 1; i >= 0; --i) {
+                if (HitTestWidget(panel->GetChildAt(i), rect, x, y, hitId, hitRect)) return true;
             }
-            InvalidateRect(window_, nullptr, TRUE);
-            return;
         }
-        selectedId_ = 0;
-        SetStatus("Kliknij widget lub wybierz typ z listy");
+        auto found = g_idByWidget.find(widget);
+        if (found == g_idByWidget.end()) return false;
+        hitId = found->second;
+        hitRect = rect;
+        return true;
+    }
+
+    bool HitTestDocument(float x, float y, uint32_t& hitId, FRect& hitRect) {
+        const FRect viewport = DocumentViewport();
+        if (!Contains(viewport, x, y)) return false;
+        for (auto it = document_.rootWidgets.rbegin(); it != document_.rootWidgets.rend(); ++it) {
+            if (HitTestWidget(*it, viewport, x, y, hitId, hitRect)) return true;
+        }
+        return false;
+    }
+
+    void DragDocumentWidget(float x, float y) {
+        if (!dragging_ || dragId_ == 0) return;
+        auto found = g_widgetById.find(dragId_);
+        if (found == g_widgetById.end()) { dragging_ = false; return; }
+        BPP::Widget* widget = found->second;
+        widget->RenderTransform.Translation.X += x - dragLastX_;
+        widget->RenderTransform.Translation.Y += y - dragLastY_;
+        dragLastX_ = x;
+        dragLastY_ = y;
+        SyncNodeFromWidget(dragId_);
+        InvalidateRect(window_, nullptr, TRUE);
+    }
+
+    void HandleDocumentClick(float x, float y) {
+        uint32_t hitId = 0;
+        FRect hitRect;
+        // A click on empty canvas is intentionally a no-op.
+        if (!HitTestDocument(x, y, hitId, hitRect)) return;
+        selectedId_ = hitId;
+        dragging_ = true;
+        dragId_ = hitId;
+        dragLastX_ = x;
+        dragLastY_ = y;
+        SetStatus(std::string("Przeciagnij lub otworz wlasciwosci: ") + TypeName(FindNode(hitId)->type));
+        InvalidateRect(window_, nullptr, TRUE);
     }
 
     void HandleLeftClick() {
         const BPP::inputs::MouseState mouse = BPP::inputs::GetMouseState();
         const float x = static_cast<float>(mouse.x);
         const float y = static_cast<float>(mouse.y);
-        const FRect comboRect(100, 5, 150, 24);
 
         if (addCombo_ && addCombo_->IsOpen()) {
-            const FRect listRect(100, 29, 150,
-                                      addCombo_->GetOptionCount() * kDropdownOptionHeight);
+            const FRect listRect(addComboRect_.X, addComboRect_.Y + addComboRect_.Height,
+                                 addComboRect_.Width, addCombo_->GetOptionCount() * kDropdownOptionHeight);
             if (Contains(listRect, x, y)) {
                 const int index = static_cast<int>((y - listRect.Y) / kDropdownOptionHeight);
                 if (index >= 0 && index < addCombo_->GetOptionCount()) {
@@ -947,38 +1659,120 @@ private:
             InvalidateRect(window_, nullptr, TRUE);
             return;
         }
-        if (Contains(comboRect, x, y)) {
-            if (addCombo_->Toggle()) addCombo_->OnOpening.Broadcast();
+        if (Contains(addComboRect_, x, y)) {
+            if (addCombo_ && addCombo_->Toggle()) addCombo_->OnOpening.Broadcast();
             InvalidateRect(window_, nullptr, TRUE);
             return;
         }
-        if (Contains(FRect(260, 5, 70, 24), x, y)) {
-            SaveWithDialog();
-            return;
-        }
-        if (Contains(FRect(336, 5, 70, 24), x, y)) {
+        if (Contains(saveButtonRect_, x, y)) { SaveWithDialog(); return; }
+        if (Contains(removeButtonRect_, x, y)) {
             if (selectedId_ != 0) {
                 RemoveDocumentWidget(selectedId_);
                 selectedId_ = 0;
                 SetStatus("Usunieto widget");
-            } else {
-                SetStatus("Najpierw kliknij widget w podgladzie");
-            }
+            } else SetStatus("Najpierw wybierz widget w podgladzie");
             return;
         }
-        if (Contains(FRect(412, 5, 76, 24), x, y)) {
+        if (Contains(clearButtonRect_, x, y)) {
             ResetDocument();
             SetStatus("Wyczyszczono podglad");
+            return;
+        }
+        if (Contains(loadButtonRect_, x, y)) { OpenLoadDialog(); return; }
+        if (Contains(propertiesButtonRect_, x, y)) {
+            if (selectedId_ != 0) ShowProperties(selectedId_);
+            else SetStatus("Najpierw wybierz widget w podgladzie");
             return;
         }
         HandleDocumentClick(x, y);
     }
 
     void HandleRightClick() {
+        const BPP::inputs::MouseState mouse = BPP::inputs::GetMouseState();
+        const float x = static_cast<float>(mouse.x);
+        const float y = static_cast<float>(mouse.y);
         if (addCombo_) addCombo_->Close();
-        selectedId_ = 0;
-        SetStatus("Anulowano zaznaczenie");
-        InvalidateRect(window_, nullptr, TRUE);
+        dragging_ = false;
+        uint32_t hitId = 0;
+        FRect hitRect;
+        const bool hit = HitTestDocument(x, y, hitId, hitRect);
+        selectedId_ = hit ? hitId : 0;
+        contextWidgetId_ = selectedId_;
+        ShowContextMenu(static_cast<int>(x), static_cast<int>(y));
+    }
+
+    void HandleContextCommand(UINT command) {
+        if (command == kContextPropertiesId) {
+            if (contextWidgetId_ != 0) ShowProperties(contextWidgetId_);
+            return;
+        }
+        if (command == kContextDeleteId) {
+            if (contextWidgetId_ != 0) {
+                RemoveDocumentWidget(contextWidgetId_);
+                selectedId_ = 0;
+                SetStatus("Usunieto widget");
+            }
+            return;
+        }
+        if (command >= kContextAddBaseId && command < kContextAddBaseId + 12) {
+            AddDocumentWidget(static_cast<uint8_t>(command - kContextAddBaseId + 1));
+            return;
+        }
+        if (command >= kContextAddChildBaseId && command < kContextAddChildBaseId + 12) {
+            AddDocumentWidget(static_cast<uint8_t>(command - kContextAddChildBaseId + 1),
+                              contextWidgetId_, true);
+        }
+    }
+
+    void ShowContextMenu(int x, int y) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        auto append = [menu](UINT_PTR id, const std::string& text) {
+            const std::wstring wide = WideFromUtf8(text);
+            AppendMenuW(menu, MF_STRING | MF_OWNERDRAW, id, wide.c_str());
+        };
+        if (contextWidgetId_ != 0) {
+            WidgetNode* node = FindNode(contextWidgetId_);
+            if (node) {
+                append(kContextPropertiesId, std::string("Wlasciwosci: ") + TypeName(node->type));
+                if (CanHaveChildren(node->type)) {
+                    for (uint8_t type = T_CanvasPanel; type <= T_ProgressBar; ++type)
+                        append(kContextAddChildBaseId + type - 1,
+                               std::string("Dodaj dziecko: ") + WidgetOptionName(type));
+                }
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            append(kContextDeleteId, "Usu\u0144");
+        } else {
+            for (uint8_t type = T_CanvasPanel; type <= T_ProgressBar; ++type)
+                append(kContextAddBaseId + type - 1, std::string("Dodaj: ") + WidgetOptionName(type));
+        }
+
+        activeMenu_ = menu;
+        POINT point{x, y};
+        ClientToScreen(window_, &point);
+        const UINT command = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                                            point.x, point.y, 0, window_, nullptr);
+        activeMenu_ = nullptr;
+        DestroyMenu(menu);
+        if (command != 0) HandleContextCommand(command);
+    }
+
+    void OpenLoadDialog() {
+        char path[MAX_PATH] = {0};
+        const std::string initial = currentHudPath_.empty() ? kHudPath : currentHudPath_;
+        std::strncpy(path, initial.c_str(), MAX_PATH - 1);
+        path[MAX_PATH - 1] = '\0';
+        OPENFILENAMEA dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = window_;
+        dialog.lpstrFile = path;
+        dialog.nMaxFile = sizeof(path);
+        dialog.lpstrFilter = "HUD files (*.hud)\0*.hud\0All files (*.*)\0*.*\0";
+        dialog.lpstrDefExt = "hud";
+        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (!GetOpenFileNameA(&dialog)) { SetStatus("Anulowano wczytywanie"); return; }
+        LoadHudFile(path);
     }
 
     void ProcessInput() {
@@ -1001,8 +1795,92 @@ private:
         }
     }
 
+    bool SaveEventBindings(const std::string& hudPath) {
+        HudBinaryWriter writer;
+        writer.U32(0x31505042u); // BPP1
+        writer.U16(1);
+        uint32_t count = 0;
+        for (const auto& node : g_nodes) {
+            if (HasEventBinding(node.type) &&
+                (!node.eventName.empty() || !node.functionSignature.empty() || !node.eventArguments.empty()))
+                ++count;
+        }
+        writer.U32(count);
+        for (const auto& node : g_nodes) {
+            if (!HasEventBinding(node.type) ||
+                (node.eventName.empty() && node.functionSignature.empty() && node.eventArguments.empty()))
+                continue;
+            writer.U32(node.id);
+            writer.Str(node.eventName);
+            writer.Str(node.functionSignature);
+            writer.U32(static_cast<uint32_t>(node.eventArguments.size()));
+            for (const auto& argument : node.eventArguments) {
+                writer.Str(argument.type);
+                writer.Str(argument.name);
+                writer.Str(argument.defaultValue);
+            }
+        }
+        return writer.SaveToFile(EventBindingsPath(hudPath));
+    }
+
+    void LoadEventBindings(const std::string& hudPath) {
+        std::ifstream file(EventBindingsPath(hudPath), std::ios::binary);
+        if (!file) return;
+        std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        size_t offset = 0;
+        bool valid = true;
+        auto readPod = [&](auto& value) {
+            if (!valid || offset + sizeof(value) > data.size()) { valid = false; return; }
+            std::memcpy(&value, data.data() + offset, sizeof(value));
+            offset += sizeof(value);
+        };
+        auto readString = [&]() {
+            uint16_t length = 0;
+            readPod(length);
+            if (!valid || offset + length > data.size()) { valid = false; return std::string{}; }
+            std::string result(reinterpret_cast<const char*>(data.data() + offset), length);
+            offset += length;
+            return result;
+        };
+        uint32_t magic = 0;
+        uint16_t version = 0;
+        readPod(magic); readPod(version);
+        if (!valid || magic != 0x31505042u || version != 1) return;
+        uint32_t count = 0;
+        readPod(count);
+        if (!valid || count > 100000) return;
+        for (uint32_t i = 0; i < count && valid; ++i) {
+            uint32_t id = 0;
+            readPod(id);
+            const std::string eventName = readString();
+            const std::string signature = readString();
+            uint32_t argumentCount = 0;
+            readPod(argumentCount);
+            if (!valid || argumentCount > 1000) return;
+            std::vector<EventArgument> arguments;
+            for (uint32_t a = 0; a < argumentCount && valid; ++a) {
+                EventArgument argument;
+                argument.type = readString();
+                argument.name = readString();
+                argument.defaultValue = readString();
+                arguments.push_back(std::move(argument));
+            }
+            if (!valid) return;
+            if (WidgetNode* node = FindNode(id)) {
+                node->eventName = eventName;
+                node->functionSignature = signature;
+                node->eventArguments = std::move(arguments);
+                ParseFunctionArguments(signature, &node->functionName, node->eventArguments);
+            }
+        }
+    }
+
     void SaveWithDialog() {
-        char path[MAX_PATH] = "hud.hud";
+        SyncAllNodes();
+        char path[MAX_PATH] = {0};
+        const std::string initial = currentHudPath_.empty() ? kHudPath : currentHudPath_;
+        std::strncpy(path, initial.c_str(), MAX_PATH - 1);
+        path[MAX_PATH - 1] = '\0';
         OPENFILENAMEA dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = window_;
@@ -1015,7 +1893,652 @@ private:
             SetStatus("Anulowano zapis");
             return;
         }
-        SetStatus(SaveHud(path) ? std::string("Zapisano: ") + path : "Blad zapisu pliku HUD");
+        if (!SaveHud(path)) {
+            SetStatus("Blad zapisu pliku HUD");
+            return;
+        }
+        currentHudPath_ = path;
+        if (!SaveEventBindings(path)) {
+            SetStatus("HUD zapisano, ale metadane zdarzen nie zostaly zapisane");
+            return;
+        }
+        SetStatus(std::string("Zapisano: ") + path + " (oraz .events)");
+    }
+
+    PropertyField* FindPropertyField(const std::string& key) {
+        for (auto& field : propertyFields_) if (field.key == key) return &field;
+        return nullptr;
+    }
+
+    std::vector<PropertyField> MakePropertyFields(const WidgetNode& node) {
+        std::vector<PropertyField> fields;
+        auto add = [&](const std::string& key, const std::string& label, const std::string& value,
+                       PropertyKind kind = PropertyKind::Text, bool fullWidth = false) {
+            fields.push_back(PropertyField{key, label, value, kind, fullWidth});
+        };
+        auto number = [&](const std::string& key, const std::string& label, float value) {
+            add(key, label, NumberString(value), PropertyKind::Number);
+        };
+        auto boolean = [&](const std::string& key, const std::string& label, bool value) {
+            add(key, label, value ? "1" : "0", PropertyKind::Boolean);
+        };
+
+        number("x", "Pozycja X", node.translation[0]);
+        number("y", "Pozycja Y", node.translation[1]);
+        WidgetNode* layoutParent = FindNode(node.parentId);
+        const bool canvasLayout = layoutParent && layoutParent->type == T_CanvasPanel;
+        if (canvasLayout) {
+            number("width", "Szerokosc", node.offsets[2]);
+            number("height", "Wysokosc", node.offsets[3]);
+        } else {
+            number("width", "Szerokosc (skala)", node.scale[0]);
+            number("height", "Wysokosc (skala)", node.scale[1]);
+        }
+        add("color", "Kolor RGBA", ColorString(node.colorAndOpacity), PropertyKind::Text, true);
+        number("opacity", "Krycie", node.opacity);
+        boolean("enabled", "Aktywny", node.enabled);
+        number("visibility", "Widocznosc", node.visibility);
+        if (canvasLayout)
+            add("scale", "Skala XY", NumberString(node.scale[0]) + "," + NumberString(node.scale[1]));
+        number("angle", "Kat", node.angle);
+
+        switch (node.type) {
+            case T_Button:
+                add("background", "Kolor tla RGBA", ColorString(node.backgroundColor), PropertyKind::Text, true);
+                number("click_method", "Metoda klikniecia", node.clickMethod);
+                break;
+            case T_TextBlock:
+                add("text", "Tekst", node.text, PropertyKind::Text, true);
+                number("font_size", "Rozmiar fontu", node.fontSize);
+                break;
+            case T_Image:
+                add("resource", "Zasob obrazu", node.resourceName, PropertyKind::Text, true);
+                number("image_w", "Szerokosc obrazu", node.imageSize[0]);
+                number("image_h", "Wysokosc obrazu", node.imageSize[1]);
+                break;
+            case T_CheckBox:
+                boolean("checked", "Zaznaczony", node.checkedState != 0);
+                break;
+            case T_ComboBox: {
+                std::string options;
+                for (size_t i = 0; i < node.options.size(); ++i) {
+                    if (i) options += "\r\n";
+                    options += node.options[i];
+                }
+                add("options", "Pozycje (jedna w wierszu)", options, PropertyKind::Multiline, true);
+                number("selected", "Indeks wybranej", node.selectedIndex);
+                number("font_size", "Rozmiar fontu", node.fontSize);
+                break;
+            }
+            case T_EditableTextBox:
+                add("text", "Tekst", node.text, PropertyKind::Text, true);
+                add("hint", "Podpowiedz", node.hintText, PropertyKind::Text, true);
+                boolean("read_only", "Tylko odczyt", node.readOnly);
+                boolean("password", "Haslo", node.password);
+                number("font_size", "Rozmiar fontu", node.fontSize);
+                break;
+            case T_Slider:
+                number("min", "Minimum", node.minValue);
+                number("max", "Maximum", node.maxValue);
+                number("value", "Wartosc", node.value);
+                number("step", "Krok", node.stepSize);
+                number("orientation", "Orientacja", node.orientation);
+                break;
+            case T_ProgressBar:
+                number("percent", "Postep (0-1)", node.percent);
+                boolean("marquee", "Marquee", node.marquee);
+                break;
+            case T_ScrollBox:
+                number("orientation", "Orientacja", node.orientation);
+                number("scroll_offset", "Przesuniecie scrolla", node.scrollOffset);
+                break;
+            default:
+                break;
+        }
+
+        if (WidgetNode* parent = FindNode(node.parentId)) {
+            switch (parent->type) {
+                case T_CanvasPanel:
+                    boolean("auto_size", "Auto-fit", node.autoSize);
+                    number("z_order", "Kolejnosc Z", node.zOrder);
+                    add("anchors", "Kotwice (minX,minY,maxX,maxY)",
+                        NumberString(node.anchorMin[0]) + "," + NumberString(node.anchorMin[1]) + "," +
+                        NumberString(node.anchorMax[0]) + "," + NumberString(node.anchorMax[1]), PropertyKind::Text, true);
+                    add("alignment", "Wyrownanie XY", NumberString(node.alignment[0]) + "," + NumberString(node.alignment[1]));
+                    break;
+                case T_GridPanel:
+                    number("row", "Wiersz", node.row);
+                    number("col", "Kolumna", node.col);
+                    number("row_span", "Rozpietosc wierszy", node.rowSpan);
+                    number("col_span", "Rozpietosc kolumn", node.colSpan);
+                    add("padding", "Margines L,T,P,D", NumberString(node.padding[0]) + "," + NumberString(node.padding[1]) + "," +
+                        NumberString(node.padding[2]) + "," + NumberString(node.padding[3]), PropertyKind::Text, true);
+                    number("h_align", "Wyrownanie X", node.hAlign);
+                    number("v_align", "Wyrownanie Y", node.vAlign);
+                    break;
+                case T_HorizontalBox:
+                    add("padding", "Margines L,T,P,D", NumberString(node.padding[0]) + "," + NumberString(node.padding[1]) + "," +
+                        NumberString(node.padding[2]) + "," + NumberString(node.padding[3]), PropertyKind::Text, true);
+                    number("size_rule", "Regula rozmiaru", node.sizeRule);
+                    number("size_value", "Wartosc rozmiaru", node.sizeValue);
+                    number("h_align", "Wyrownanie X", node.hAlign);
+                    number("v_align", "Wyrownanie Y", node.vAlign);
+                    break;
+                case T_ScrollBox:
+                    add("padding", "Margines L,T,P,D", NumberString(node.padding[0]) + "," + NumberString(node.padding[1]) + "," +
+                        NumberString(node.padding[2]) + "," + NumberString(node.padding[3]), PropertyKind::Text, true);
+                    number("h_align", "Wyrownanie X", node.hAlign);
+                    number("v_align", "Wyrownanie Y", node.vAlign);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (HasEventBinding(node.type)) {
+            add("event_name", "Zdarzenie", node.eventName, PropertyKind::Text, true);
+            add("function_signature", "Funkcja", node.functionSignature, PropertyKind::Text, true);
+            for (size_t i = 0; i < node.eventArguments.size(); ++i) {
+                const auto& argument = node.eventArguments[i];
+                const std::string prefix = "arg_" + std::to_string(i) + "_";
+                add(prefix + "type", "Typ argumentu", argument.type);
+                add(prefix + "name", "Nazwa argumentu", argument.name);
+                add(prefix + "default", argument.type + " " + argument.name + ":", argument.defaultValue);
+            }
+        }
+        return fields;
+    }
+
+    void ShowProperties(uint32_t id) {
+        if (id == 0) return;
+        SyncNodeFromWidget(id);
+        WidgetNode* node = FindNode(id);
+        if (!node) return;
+        propertyNodeId_ = id;
+        propertyNode_ = *node;
+        if (HasEventBinding(propertyNode_.type) && propertyNode_.eventName.empty())
+            propertyNode_.eventName = MakeDefaultNode(propertyNode_.type).eventName;
+        propertyFields_ = MakePropertyFields(propertyNode_);
+        if (!propertyWindow_) {
+            const DWORD style = WS_OVERLAPPEDWINDOW;
+            propertyWindow_ = CreateWindowExW(0, L"BppHudPropertyWindow", L"Wlasciwosci widgetu",
+                                              style, CW_USEDEFAULT, CW_USEDEFAULT, 760, 600,
+                                              nullptr, nullptr, instance_, this);
+            if (!propertyWindow_) return;
+        }
+        BuildPropertyControls();
+        EnableWindow(window_, FALSE);
+        ShowWindow(propertyWindow_, SW_SHOW);
+        SetFocus(propertyWindow_);
+    }
+
+    void CreatePropertyLabel(const std::string& text, int x, int y, int width, int height) {
+        const std::wstring wide = WideFromUtf8(text);
+        HWND label = CreateWindowExW(0, L"STATIC", wide.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                     x, y, width, height, propertyWindow_, nullptr, instance_, nullptr);
+        if (label) {
+            SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+            propertyChildWindows_.push_back(label);
+        }
+    }
+
+    void CreatePropertyEditor(size_t index, int x, int y, int width, int height) {
+        PropertyField& field = propertyFields_[index];
+        const bool isBoolean = field.kind == PropertyKind::Boolean;
+        const wchar_t* className = isBoolean ? L"BUTTON" : L"EDIT";
+        DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+        if (isBoolean) style |= BS_AUTOCHECKBOX;
+        else {
+            style |= WS_BORDER | ES_AUTOHSCROLL;
+            if (field.kind == PropertyKind::Multiline) style |= ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL;
+        }
+        HWND editor = CreateWindowExW(isBoolean ? 0 : WS_EX_CLIENTEDGE, className, L"",
+                                      style, x, y, width, height, propertyWindow_, nullptr, instance_, nullptr);
+        if (!editor) return;
+        SendMessageW(editor, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+        if (isBoolean) {
+            SendMessageW(editor, BM_SETCHECK, field.value == "1" ? BST_CHECKED : BST_UNCHECKED, 0);
+        } else {
+            const std::wstring wide = WideFromUtf8(field.value);
+            SetWindowTextW(editor, wide.c_str());
+        }
+        propertyControlIndices_[editor] = index;
+        propertyChildWindows_.push_back(editor);
+        if (field.key == "function_signature") propertySignatureEdit_ = editor;
+    }
+
+    void CreatePropertyButton(UINT_PTR id, const std::string& text, int x, int y, int width, int height) {
+        const std::wstring wide = WideFromUtf8(text);
+        HWND button = CreateWindowExW(0, L"BUTTON", wide.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                      x, y, width, height, propertyWindow_, reinterpret_cast<HMENU>(id), instance_, nullptr);
+        if (button) {
+            SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+            propertyChildWindows_.push_back(button);
+        }
+    }
+
+    void BuildPropertyControls() {
+        if (!propertyWindow_) return;
+        refreshingProperties_ = true;
+        KillTimer(propertyWindow_, kPropertyRefreshTimer);
+        for (HWND child : propertyChildWindows_) if (child) DestroyWindow(child);
+        propertyChildWindows_.clear();
+        propertyControlIndices_.clear();
+        propertySignatureEdit_ = nullptr;
+
+        struct Row { std::vector<size_t> fields; int height = 24; };
+        std::vector<Row> rows;
+        for (size_t i = 0; i < propertyFields_.size();) {
+            Row row;
+            row.fields.push_back(i);
+            row.height = propertyFields_[i].kind == PropertyKind::Multiline ? 54 : 24;
+            if (!propertyFields_[i].fullWidth && i + 1 < propertyFields_.size() &&
+                !propertyFields_[i + 1].fullWidth) {
+                row.fields.push_back(i + 1);
+                row.height = (std::max)(row.height,
+                    propertyFields_[i + 1].kind == PropertyKind::Multiline ? 54 : 24);
+                i += 2;
+            } else ++i;
+            rows.push_back(std::move(row));
+        }
+
+        const int width = 760;
+        const int margin = 12;
+        const int gap = 12;
+        const int half = (width - margin * 2 - gap) / 2;
+        int y = margin;
+        for (const auto& row : rows) {
+            y += row.height + 4;
+        }
+        const bool hasArguments = HasEventBinding(propertyNode_.type);
+        const int buttonsY = y + 8;
+        const int clientHeight = buttonsY + 42;
+        RECT frame{0, 0, width, clientHeight};
+        AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
+        RECT current{};
+        GetWindowRect(propertyWindow_, &current);
+        MoveWindow(propertyWindow_, current.left, current.top,
+                   frame.right - frame.left, frame.bottom - frame.top, TRUE);
+
+        y = margin;
+        for (const auto& row : rows) {
+            for (size_t column = 0; column < row.fields.size(); ++column) {
+                const size_t index = row.fields[column];
+                PropertyField& field = propertyFields_[index];
+                const bool full = field.fullWidth;
+                const int x = full ? margin : margin + static_cast<int>(column) * (half + gap);
+                const int labelWidth = full ? 145 : 115;
+                const int editorWidth = full ? width - margin * 2 - labelWidth - 8 : half - labelWidth - 8;
+                CreatePropertyLabel(field.label, x, y + 3, labelWidth, 18);
+                CreatePropertyEditor(index, x + labelWidth + 8, y,
+                                     editorWidth, field.kind == PropertyKind::Multiline ? 54 : 22);
+            }
+            y += row.height + 4;
+        }
+        if (hasArguments) CreatePropertyButton(kPropertyAddArgumentId, "Dodaj argument", margin, buttonsY, 130, 24);
+        CreatePropertyButton(kPropertyOkId, "OK", width - 180, buttonsY, 80, 24);
+        CreatePropertyButton(kPropertyCancelId, "Anuluj", width - 90, buttonsY, 78, 24);
+        refreshingProperties_ = false;
+    }
+
+    void ReadPropertyControls() {
+        for (const auto& entry : propertyControlIndices_) {
+            const HWND control = entry.first;
+            if (!control || entry.second >= propertyFields_.size()) continue;
+            PropertyField& field = propertyFields_[entry.second];
+            if (field.kind == PropertyKind::Boolean) {
+                field.value = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED ? "1" : "0";
+            } else {
+                const int length = GetWindowTextLengthW(control);
+                std::wstring value(static_cast<size_t>(length) + 1, L'\0');
+                GetWindowTextW(control, value.data(), length + 1);
+                value.resize(length);
+                field.value = Utf8FromWide(value);
+            }
+        }
+    }
+
+    void ApplyEventArgumentFields() {
+        for (size_t i = 0; i < propertyNode_.eventArguments.size(); ++i) {
+            const std::string prefix = "arg_" + std::to_string(i) + "_";
+            if (PropertyField* field = FindPropertyField(prefix + "type")) propertyNode_.eventArguments[i].type = field->value;
+            if (PropertyField* field = FindPropertyField(prefix + "name")) propertyNode_.eventArguments[i].name = field->value;
+            if (PropertyField* field = FindPropertyField(prefix + "default")) propertyNode_.eventArguments[i].defaultValue = field->value;
+        }
+    }
+
+    bool ApplyPropertyFieldsToNode() {
+        WidgetNode updated = propertyNode_;
+        auto text = [&](const std::string& key, std::string& target) {
+            if (PropertyField* field = FindPropertyField(key)) target = field->value;
+        };
+        auto number = [&](const std::string& key, float& target) {
+            if (PropertyField* field = FindPropertyField(key)) {
+                float value = 0.0f;
+                if (!ParseNumber(field->value, value)) return false;
+                target = value;
+            }
+            return true;
+        };
+        auto integer = [&](const std::string& key, int32_t& target) {
+            if (PropertyField* field = FindPropertyField(key)) {
+                int32_t value = 0;
+                if (!ParseInteger(field->value, value)) return false;
+                target = value;
+            }
+            return true;
+        };
+        auto boolean = [&](const std::string& key, bool& target) {
+            if (PropertyField* field = FindPropertyField(key)) target = field->value == "1";
+        };
+        auto byte = [&](const std::string& key, uint8_t& target) {
+            if (PropertyField* field = FindPropertyField(key)) {
+                int32_t value = 0;
+                if (!ParseInteger(field->value, value) || value < 0 || value > 255) return false;
+                target = static_cast<uint8_t>(value);
+            }
+            return true;
+        };
+        auto fail = [&]() {
+            MessageBoxW(propertyWindow_, L"Nieprawidlowa wartosc liczbowa lub koloru.",
+                        L"Wlasciwosci widgetu", MB_OK | MB_ICONWARNING);
+            return false;
+        };
+
+        WidgetNode* layoutParent = FindNode(updated.parentId);
+        const bool canvasLayout = layoutParent && layoutParent->type == T_CanvasPanel;
+        if (canvasLayout) {
+            if (!number("width", updated.offsets[2]) || !number("height", updated.offsets[3])) return fail();
+        } else {
+            if (!number("width", updated.scale[0]) || !number("height", updated.scale[1])) return fail();
+        }
+        if (!number("x", updated.translation[0]) || !number("y", updated.translation[1]) ||
+            !number("opacity", updated.opacity) || !number("angle", updated.angle)) return fail();
+        if (!byte("visibility", updated.visibility)) return fail();
+        boolean("enabled", updated.enabled);
+        if (PropertyField* field = FindPropertyField("color")) {
+            float color[4]{};
+            if (!ParseColor(field->value, color)) return fail();
+            std::copy(color, color + 4, updated.colorAndOpacity);
+        }
+        if (PropertyField* field = FindPropertyField("scale")) {
+            const auto parts = SplitString(field->value, ',');
+            if (parts.size() != 2 || !ParseNumber(parts[0], updated.scale[0]) || !ParseNumber(parts[1], updated.scale[1])) return fail();
+        }
+
+        switch (updated.type) {
+            case T_Button:
+                if (PropertyField* field = FindPropertyField("background")) {
+                    float color[4]{};
+                    if (!ParseColor(field->value, color)) return fail();
+                    std::copy(color, color + 4, updated.backgroundColor);
+                }
+                if (!byte("click_method", updated.clickMethod)) return fail();
+                break;
+            case T_TextBlock:
+                text("text", updated.text);
+                if (!number("font_size", updated.fontSize)) return fail();
+                break;
+            case T_Image:
+                text("resource", updated.resourceName);
+                if (!number("image_w", updated.imageSize[0]) || !number("image_h", updated.imageSize[1])) return fail();
+                break;
+            case T_CheckBox:
+                if (PropertyField* field = FindPropertyField("checked")) updated.checkedState = field->value == "1" ? 1 : 0;
+                break;
+            case T_ComboBox: {
+                if (PropertyField* field = FindPropertyField("options")) {
+                    updated.options = SplitString(field->value, '\n');
+                    for (auto& option : updated.options) {
+                        option = Trim(option);
+                        if (!option.empty() && option.back() == '\r') option.pop_back();
+                    }
+                    updated.options.erase(std::remove_if(updated.options.begin(), updated.options.end(),
+                        [](const std::string& option) { return option.empty(); }), updated.options.end());
+                }
+                if (!integer("selected", updated.selectedIndex) || !number("font_size", updated.fontSize)) return fail();
+                break;
+            }
+            case T_EditableTextBox:
+                text("text", updated.text); text("hint", updated.hintText);
+                boolean("read_only", updated.readOnly); boolean("password", updated.password);
+                if (!number("font_size", updated.fontSize)) return fail();
+                break;
+            case T_Slider:
+                if (!number("min", updated.minValue) || !number("max", updated.maxValue) ||
+                    !number("value", updated.value) || !number("step", updated.stepSize)) return fail();
+                if (!byte("orientation", updated.orientation)) return fail();
+                break;
+            case T_ProgressBar:
+                if (!number("percent", updated.percent)) return fail();
+                boolean("marquee", updated.marquee);
+                break;
+            case T_ScrollBox:
+                if (!byte("orientation", updated.orientation)) return fail();
+                if (!number("scroll_offset", updated.scrollOffset)) return fail();
+                break;
+            default:
+                break;
+        }
+
+        if (WidgetNode* parent = FindNode(updated.parentId)) {
+            auto padding = [&]() {
+                if (PropertyField* field = FindPropertyField("padding")) {
+                    const auto parts = SplitString(field->value, ',');
+                    if (parts.size() != 4) return false;
+                    for (size_t i = 0; i < 4; ++i) if (!ParseNumber(parts[i], updated.padding[i])) return false;
+                }
+                return true;
+            };
+            auto align = [&](const std::string& key, uint8_t& target) {
+                return byte(key, target);
+            };
+            switch (parent->type) {
+                case T_CanvasPanel:
+                    boolean("auto_size", updated.autoSize);
+                    if (!integer("z_order", updated.zOrder)) return fail();
+                    if (PropertyField* field = FindPropertyField("anchors")) {
+                        const auto parts = SplitString(field->value, ',');
+                        if (parts.size() != 4) return fail();
+                        float values[4]{};
+                        for (size_t i = 0; i < 4; ++i) if (!ParseNumber(parts[i], values[i])) return fail();
+                        updated.anchorMin[0] = values[0]; updated.anchorMin[1] = values[1];
+                        updated.anchorMax[0] = values[2]; updated.anchorMax[1] = values[3];
+                    }
+                    if (PropertyField* field = FindPropertyField("alignment")) {
+                        const auto parts = SplitString(field->value, ',');
+                        if (parts.size() != 2 || !ParseNumber(parts[0], updated.alignment[0]) || !ParseNumber(parts[1], updated.alignment[1])) return fail();
+                    }
+                    break;
+                case T_GridPanel:
+                    if (!integer("row", updated.row) || !integer("col", updated.col) ||
+                        !integer("row_span", updated.rowSpan) || !integer("col_span", updated.colSpan) || !padding()) return fail();
+                    if (!align("h_align", updated.hAlign) || !align("v_align", updated.vAlign)) return fail();
+                    break;
+                case T_HorizontalBox:
+                    if (!padding() || !number("size_value", updated.sizeValue)) return fail();
+                    if (!byte("size_rule", updated.sizeRule)) return fail();
+                    if (!align("h_align", updated.hAlign) || !align("v_align", updated.vAlign)) return fail();
+                    break;
+                case T_ScrollBox:
+                    if (!padding()) return fail();
+                    if (!align("h_align", updated.hAlign) || !align("v_align", updated.vAlign)) return fail();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        text("event_name", updated.eventName);
+        text("function_signature", updated.functionSignature);
+        ApplyEventArgumentFields();
+        updated.eventArguments = propertyNode_.eventArguments;
+        std::string parsedName;
+        auto parsedArguments = ParseFunctionArguments(updated.functionSignature, &parsedName, updated.eventArguments);
+        updated.functionName = parsedName;
+        if (HasCompleteFunctionSignature(updated.functionSignature)) updated.eventArguments = std::move(parsedArguments);
+
+        if (WidgetNode* node = FindNode(propertyNodeId_)) *node = std::move(updated);
+        RebuildDocument();
+        selectedId_ = propertyNodeId_;
+        SetStatus("Zastosowano wlasciwosci widgetu");
+        return true;
+    }
+
+    void ApplyProperties() {
+        ReadPropertyControls();
+        if (ApplyPropertyFieldsToNode() && propertyWindow_) DestroyWindow(propertyWindow_);
+    }
+
+    void AddPropertyArgument() {
+        ReadPropertyControls();
+        ApplyEventArgumentFields();
+        std::string signature;
+        if (PropertyField* field = FindPropertyField("function_signature")) signature = field->value;
+        signature = Trim(signature);
+        std::string functionName;
+        auto parsed = ParseFunctionArguments(signature, &functionName, propertyNode_.eventArguments);
+        propertyNode_.functionSignature = signature;
+        propertyNode_.functionName = functionName;
+        if (signature.find('(') != std::string::npos) propertyNode_.eventArguments = std::move(parsed);
+
+        const size_t index = propertyNode_.eventArguments.size();
+        propertyNode_.eventArguments.push_back(EventArgument{"int", "arg" + std::to_string(index + 1), "0"});
+        const size_t open = signature.find('(');
+        const size_t close = signature.rfind(')');
+        const std::string declaration = "int arg" + std::to_string(index + 1);
+        if (open != std::string::npos && close != std::string::npos && close > open) {
+            const std::string inside = Trim(signature.substr(open + 1, close - open - 1));
+            signature = signature.substr(0, open + 1) + (inside.empty() ? declaration : inside + ", " + declaration) + signature.substr(close);
+        } else if (!propertyNode_.functionName.empty()) {
+            signature = propertyNode_.functionName + "(" + declaration + ")";
+        }
+        propertyNode_.functionSignature = signature;
+        propertyFields_ = MakePropertyFields(propertyNode_);
+        BuildPropertyControls();
+    }
+
+    void ScheduleFunctionRefresh() {
+        if (!propertyWindow_ || refreshingProperties_) return;
+        KillTimer(propertyWindow_, kPropertyRefreshTimer);
+        SetTimer(propertyWindow_, kPropertyRefreshTimer, 250, nullptr);
+    }
+
+    void RefreshFunctionArguments() {
+        if (!propertyWindow_ || refreshingProperties_) return;
+        const bool hadFocus = GetFocus() == propertySignatureEdit_;
+        ReadPropertyControls();
+        ApplyEventArgumentFields();
+        std::string signature;
+        if (PropertyField* field = FindPropertyField("function_signature")) signature = field->value;
+        std::string functionName;
+        const auto oldArguments = propertyNode_.eventArguments;
+        auto parsed = ParseFunctionArguments(signature, &functionName, oldArguments);
+        bool changed = parsed.size() != oldArguments.size();
+        for (size_t i = 0; !changed && i < parsed.size(); ++i)
+            changed = parsed[i].type != oldArguments[i].type || parsed[i].name != oldArguments[i].name;
+        propertyNode_.functionSignature = signature;
+        propertyNode_.functionName = functionName;
+        if (signature.find('(') != std::string::npos) propertyNode_.eventArguments = std::move(parsed);
+        if (changed) {
+            propertyFields_ = MakePropertyFields(propertyNode_);
+            BuildPropertyControls();
+            if (hadFocus && propertySignatureEdit_) {
+                SetFocus(propertySignatureEdit_);
+                const int length = GetWindowTextLengthW(propertySignatureEdit_);
+                SendMessageW(propertySignatureEdit_, EM_SETSEL, length, length);
+            }
+        }
+    }
+
+    void OnPropertyDestroyed(HWND hwnd) {
+        if (propertyWindow_ == hwnd) {
+            propertyWindow_ = nullptr;
+            propertyChildWindows_.clear();
+            propertyControlIndices_.clear();
+            propertySignatureEdit_ = nullptr;
+            if (window_) {
+                EnableWindow(window_, TRUE);
+                SetFocus(window_);
+            }
+        }
+    }
+
+    static LRESULT CALLBACK PropertyWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+        HudEditorApp* app = reinterpret_cast<HudEditorApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            app = static_cast<HudEditorApp*>(create->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+            if (app) app->propertyWindow_ = hwnd;
+        }
+        if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
+        switch (message) {
+            case WM_CLOSE:
+                DestroyWindow(hwnd);
+                return 0;
+            case WM_DESTROY:
+                app->OnPropertyDestroyed(hwnd);
+                return 0;
+            case WM_COMMAND: {
+                const UINT id = LOWORD(wParam);
+                const UINT notification = HIWORD(wParam);
+                if (id == kPropertyOkId) { app->ApplyProperties(); return 0; }
+                if (id == kPropertyCancelId) { DestroyWindow(hwnd); return 0; }
+                if (id == kPropertyAddArgumentId) { app->AddPropertyArgument(); return 0; }
+                if (notification == EN_CHANGE && reinterpret_cast<HWND>(lParam) == app->propertySignatureEdit_)
+                    app->ScheduleFunctionRefresh();
+                return 0;
+            }
+            case WM_TIMER:
+                if (wParam == kPropertyRefreshTimer) app->RefreshFunctionArguments();
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, message, wParam, lParam);
+        }
+    }
+
+    void MeasureMenuItem(MEASUREITEMSTRUCT* item) {
+        if (!item || item->CtlType != ODT_MENU) return;
+        if (item->itemID == 0) { item->itemHeight = 6; item->itemWidth = 120; return; }
+        std::wstring text;
+        if (activeMenu_) {
+            const int length = GetMenuStringW(activeMenu_, item->itemID, nullptr, 0, MF_BYCOMMAND);
+            if (length > 0) {
+                text.resize(static_cast<size_t>(length) + 1);
+                GetMenuStringW(activeMenu_, item->itemID, text.data(), length + 1, MF_BYCOMMAND);
+                text.resize(length);
+            }
+        }
+        item->itemWidth = static_cast<UINT>(std::max(120.0f, std::ceil(MeasureText(Utf8FromWide(text)) + 24.0f)));
+        item->itemHeight = static_cast<UINT>(kMenuRowHeight);
+    }
+
+    void DrawMenuItem(DRAWITEMSTRUCT* item) {
+        if (!item || item->CtlType != ODT_MENU) return;
+        HDC dc = item->hDC;
+        const bool selected = (item->itemState & ODS_SELECTED) != 0;
+        HBRUSH background = CreateSolidBrush(selected ? RGB(55, 95, 145) : RGB(245, 245, 245));
+        FillRect(dc, &item->rcItem, background);
+        DeleteObject(background);
+        if (item->itemID == 0) return;
+        std::wstring text;
+        HMENU menu = item->hwndItem ? reinterpret_cast<HMENU>(item->hwndItem) : activeMenu_;
+        if (menu) {
+            const int length = GetMenuStringW(menu, item->itemID, nullptr, 0, MF_BYCOMMAND);
+            if (length > 0) {
+                text.resize(static_cast<size_t>(length) + 1);
+                GetMenuStringW(menu, item->itemID, text.data(), length + 1, MF_BYCOMMAND);
+                text.resize(length);
+            }
+        }
+        SetBkMode(dc, TRANSPARENT);
+        HFONT oldFont = static_cast<HFONT>(SelectObject(dc, uiFont_));
+        const COLORREF oldColor = SetTextColor(dc, (item->itemState & ODS_DISABLED) ? RGB(130, 130, 130) :
+                                                (selected ? RGB(255, 255, 255) : RGB(20, 20, 20)));
+        TextOutW(dc, item->rcItem.left + 8, item->rcItem.top + 3, text.c_str(), static_cast<int>(text.size()));
+        SetTextColor(dc, oldColor);
+        SelectObject(dc, oldFont);
     }
 
     static void TextCallback(const std::string& text, const BPP::FSlateFontInfo& font,

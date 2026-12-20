@@ -11,6 +11,23 @@
   a makra eksportu Engine do `Engine/Api.hpp`.
 - Dodano cel `[8] hudeditor.exe` w `bat.bat`; edytor jest oknem Win32 i korzysta z `Core`, `PWidget` oraz `PWidgetRenderer` DLL.
 
+
+## HUD editor expansion
+
+- The editor now loads `Engine/assets/hud/hud.hud` through `InitHud`, handles
+  empty/invalid files, and preserves widget IDs from v1500 records.
+- Added auto-fitting Arial 10 px dropdowns and owner-drawn right-click menus,
+  widget properties, bottom-positioned **Usuń**, left-button dragging and
+  no-op clicks on empty canvas.
+- Added common/type-specific property editing, event function signatures with
+  default argument fields, and child widgets for panels, buttons, check boxes
+  and string dropdowns.
+- Event bindings are persisted in a companion `.events` file, leaving the HUD
+  v1500 payload unchanged. Grid/box desired sizes are not invented in v1500;
+  non-canvas sizing uses the serialized render scale.
+- Target `[8]` now compiles `src/Engine/Hud/hud.cpp` into `hudeditor.exe` and
+  still builds the required Core/PWidget/PWidgetRenderer DLLs.
+
 ## Poprawki błędów
 
 - Naprawiono przesuwanie indeksów i offsetów przy dodawaniu wielu sześcianów.
@@ -31,6 +48,9 @@
 
 - Kompilacja obiektowa modułów Windows: `Core`, `PWidget`, `PWidgetRenderer`,
   `Engine`, `TextureEngine`, `App`.
-- Kompilacja `hudeditor.exe` jako Windows PE.
-- Testy natywne kolejki inputów, otwierania `ComboBoxString` oraz renderowania
-  CPU HUD. Interaktywne testy okna wymagają uruchomienia na Windows.
+- Kompilacja `hudeditor.exe` jako Windows PE, również z `-Wall -Wextra`.
+- Testy natywne parsera/hierarchii wszystkich 12 typów HUD, round-trip zapisu
+  edytora do `InitHud`, konwersji/odtwarzania modelu widgetów oraz zapisu i
+  odczytu `.events`. Testy natywne kolejki inputów, otwierania `ComboBoxString`
+  i renderowania CPU HUD dotyczą wcześniejszego stanu kodu. Interaktywne testy
+  okna wymagają uruchomienia na Windows.

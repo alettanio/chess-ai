@@ -1105,7 +1105,7 @@ public:
  * Input: list of string options, currently selected option, style settings,
  * and OnSelectionChanged / OnOpening delegates.
  */
-class PANNELS_API ComboBoxString : public Widget
+class PANNELS_API ComboBoxString : public Panel
 {
 private:
     TArray<std::string> Options;
@@ -1414,6 +1414,9 @@ public:
 struct HudDraw {
     std::vector<std::unique_ptr<Widget>> allWidgets; ///< Complete owner storage for all UI nodes.
     std::vector<Widget*> rootWidgets;               ///< Non-owning pointers to top-level root widgets.
+    // Parallel to allWidgets. The binary HUD format stores these IDs before each
+    // widget record; tools can preserve them without parsing the file twice.
+    std::vector<uint32_t> widgetIds;
 };
 
 } // namespace BPP

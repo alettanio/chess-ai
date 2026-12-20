@@ -204,7 +204,7 @@ exit /b 0
 :build_hudeditor
 echo.
 echo === [8] Kompilacja hudeditor.exe ===
-g++ -std=c++17 -O3 -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp -o hudeditor.exe %INC% %LIBS% -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
+g++ -std=c++17 -O3 -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp -o hudeditor.exe %INC% %LIBS% -lPWidgetRenderer -lPWidget -lCore -luser32 -lgdi32 -lcomdlg32
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji hudeditor.exe
     exit /b 1
