@@ -76,6 +76,9 @@ namespace BPP {
         if (result2 == WinResult::FILE_FAILURE_CREATEFILEA) {
             result = HResult::WRONG_PATH;
             return {};
+        } else if (result2 == WinResult::FILE_EMPTY) {
+            result = HResult::FILE_IS_EMPTY;
+            return {};
         } else if (result2 != WinResult::FILE_SUCES) {
             result = HResult::FILE_FAILED_TO_LOAD;
             return {};
@@ -147,6 +150,9 @@ namespace BPP {
             uint32_t widgetID = ReadAndAdvance<uint32_t>(rawData, offset, mapped.size);
             uint32_t parentID = ReadAndAdvance<uint32_t>(rawData, offset, mapped.size);
             uint8_t typeMarker = ReadAndAdvance<uint8_t>(rawData, offset, mapped.size);
+            if (widgetID == parentID) {
+                throw std::runtime_error("Widget cannot be its own parent");
+            }
 
             std::unique_ptr<Widget> newWidget = nullptr;
 
