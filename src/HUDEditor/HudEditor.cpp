@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include <cstdint>
 #ifdef _WIN32
 #include <conio.h> // _getch (Windows console input)
 #endif
