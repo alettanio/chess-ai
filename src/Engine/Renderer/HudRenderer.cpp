@@ -3,8 +3,12 @@
 #include "Core/winApi32.hpp"
 #include "Core/Logger.hpp"
 
-// Records the HUD as a second pipeline in the same render pass. The vertex and
-// index buffer offsets point into the combined buffers built by Objects.cpp.
+/**
+ * @brief Records the HUD as a second pipeline in the active render pass.
+ * @param commandBuffer Command buffer being recorded.
+ *
+ * Vertex and index offsets address the combined buffers built by Objects.cpp.
+ */
 void BppEngine::recordHudPass(VkCommandBuffer commandBuffer) {
     if (hudIndexCount == 0 || hudPipeline == VK_NULL_HANDLE ||
         objbuffers.vertexBuffers[0] == VK_NULL_HANDLE ||
@@ -39,11 +43,16 @@ void BppEngine::recordHudPass(VkCommandBuffer commandBuffer) {
     vkCmdDrawIndexed(commandBuffer, hudIndexCount, 1, 0, 0, 0);
 }
 
+/**
+ * @brief Creates the alpha-blended HUD graphics pipeline and its layout.
+ *
+ * The pipeline shares the scene render pass but disables depth testing so
+ * interface elements remain visible. HUD vertices supply position, UV, and
+ * color attributes; a vertex-stage push constant supplies the screen size for
+ * pixel-to-normalized-device-coordinate conversion.
+ * @remarks The fragment shader receives the interpolated vertex color.
+ */
 void BppEngine::createHudPipeline() {
-    // Build a separate alpha-blended HUD pipeline. It shares the scene pass
-    // but omits depth testing so interface elements remain visible.
-    // Shader contract (kept separate from world shaders): hud.vert creates its
-    // six vertices from gl_VertexIndex; hud.frag receives push_constant vec4 color.
     const auto vertexCode = Shejdercompile(nwx::NwxReadFile("src/shaders/shader_hud.vert"),
                                            shaderc_vertex_shader, "src/shaders/shader_hud.vert");
     const auto fragmentCode = Shejdercompile(nwx::NwxReadFile("src/shaders/shader_hud.frag"),
@@ -132,5 +141,5 @@ void BppEngine::createHudPipeline() {
     const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &hudPipeline);
     vkDestroyShaderModule(device, fragmentModule, nullptr);
     vkDestroyShaderModule(device, vertexModule, nullptr);
-    if (result != VK_SUCCESS) LOG_ERR("failed to create HUD logger pipeline");
+    if (result != VK_SUCCESS) LOG_ERR("Failed to create HUD pipeline!");
 }

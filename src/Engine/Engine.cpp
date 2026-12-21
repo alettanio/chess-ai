@@ -300,7 +300,7 @@ uint32_t BppEngine::uploadFontTexture(
     uint32_t existingTextureID)
 {
     if (!pixelData || width == 0 || height == 0) {
-        LOG_ERR("Niepoprawne dane tekstury fontu do zaladowania na GPU");
+        LOG_ERR("Invalid font texture data for GPU upload");
         return UINT32_MAX;
     }
 
@@ -313,7 +313,7 @@ uint32_t BppEngine::uploadFontTexture(
     if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stagingBuffer, stagingBufferMemory) != BUFFOR_SUCES_PASS) {
-        LOG_ERR("Nie udalo sie stworzyc staging buffera dla tekstury fontu");
+        LOG_ERR("Failed to create staging buffer for the font texture");
         return UINT32_MAX;
     }
 
@@ -404,7 +404,7 @@ uint32_t BppEngine::uploadFontTexture(
         vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
     }
 
-    LOG_OUT("Atlas 1-bajtowy fontu zaktualizowany na GPU: [" + std::to_string(width) + "x" + std::to_string(height) + "] -> ID: " + std::to_string(targetID), true);
+    LOG_OUT("Single-channel font atlas updated on GPU: [" + std::to_string(width) + "x" + std::to_string(height) + "] -> ID: " + std::to_string(targetID), true);
     return targetID;
 }
 
@@ -1266,7 +1266,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     // sampled GPU image, then publish that image in every frame's descriptor set.
     std::string fileData = nwx::NwxReadFile(filepath);
     if (fileData.size() < sizeof(int) * 2) {
-        LOG_ERR("Plik tekstury jest pusty lub nie istnieje: " + filepath);
+        LOG_ERR("Texture file is empty or does not exist: " + filepath);
         return UINT32_MAX;   // Zero is a valid texture ID; use UINT32_MAX to signal failure.
     }
 
@@ -1275,7 +1275,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     memcpy(&height, fileData.data() + sizeof(int), sizeof(int));
 
     if (width <= 0 || height <= 0) {
-        LOG_ERR("Niepoprawne wymiary BC7 w pliku: " + filepath);
+        LOG_ERR("Invalid BC7 dimensions in file: " + filepath);
         return UINT32_MAX;
     }
 
@@ -1289,7 +1289,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     const VkDeviceSize expectedSize =
         static_cast<VkDeviceSize>(((width + 3) / 4) * ((height + 3) / 4) * 16);
     if (imageSize < expectedSize) {
-        LOG_ERR("Plik BC7 za krotki względem width/height: " + filepath);
+        LOG_ERR("BC7 file is too short for width/height: " + filepath);
         return UINT32_MAX;
     }
 
@@ -1298,7 +1298,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stagingBuffer, stagingBufferMemory) != BUFFOR_SUCES_PASS) {
-        LOG_ERR("Nie udalo sie stworzyc staging buffera dla BC7");
+        LOG_ERR("Failed to create staging buffer for BC7");
         return UINT32_MAX;
     }
 
@@ -1365,7 +1365,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
         vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
     }
 
-    LOG_OUT("BC7 zaladowane: " + filepath + " -> ID " + std::to_string(textureID), true);
+    LOG_OUT("BC7 texture loaded: " + filepath + " -> ID " + std::to_string(textureID), true);
     return textureID;
 }
 
