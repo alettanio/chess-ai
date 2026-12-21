@@ -8,6 +8,7 @@
 #include <optional> 
 #include <unordered_map>
 #include "Engine/fxaa.hpp"
+#include "Image.hpp"
 
 struct UniformBufferObject {
     glm::mat4 view;
