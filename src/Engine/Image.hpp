@@ -1,5 +1,17 @@
+/**
+ * @file Image.hpp
+ * @brief Vulkan image memory-arena utilities.
+ */
 #pragma once
+
 #include <vulkan/vulkan.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <stdexcept>
+#include <vector>
+=======
 #include <cstdint>
 #include <utility>
 #include "Core/Containers/array.hpp"
@@ -7,8 +19,56 @@
 
 constexpr uint32 INVALID_IMAGE = UINT32_MAX;
 
+/**
+ * @brief Describes a region of device memory bound to an image.
+ * @remarks The arena owns the memory block; callers must not free it directly.
+ */
 struct ImageAlloc {
-    VkDeviceMemory memory = VK_NULL_HANDLE;  // wspólny blok, NIE zwalniać ręcznie
+
+    VkDeviceMemory memory = VK_NULL_HANDLE; ///< Device-memory block owned by the arena.
+    VkDeviceSize offset = 0;                ///< Byte offset of the image within the block.
+    VkDeviceSize size = 0;                  ///< Size of the image allocation in bytes.
+    uint32_t block = UINT32_MAX;            ///< Optional block identifier.
+};
+
+/**
+ * @brief Represents a free range within a device-memory block.
+ */
+struct HeapRange {
+    VkDeviceSize offset; ///< Start of the free range.
+    VkDeviceSize size;   ///< Length of the free range in bytes.
+};
+
+/**
+ * @brief Describes a reusable device-memory block and its free ranges.
+ */
+struct ImageHeapBlock {
+    VkDeviceMemory memory = VK_NULL_HANDLE; ///< Backing device-memory allocation.
+    VkDeviceSize size = 0;                  ///< Total block size in bytes.
+    uint32_t typeIndex = 0;                 ///< Vulkan memory-type index.
+    std::vector<HeapRange> freeRanges;      ///< Free ranges sorted by offset.
+};
+
+/**
+ * @brief Allocates and binds Vulkan images from reusable device-memory blocks.
+ *
+ * The arena reuses compatible memory blocks and allocates a new block when
+ * the requested image does not fit into an existing one.
+ */
+class ImageArena {
+public:
+    /**
+     * @brief Initializes the arena with a physical device and logical device.
+     * @param phys Physical device used to query memory properties.
+     * @param dev Logical device used for memory allocation and image binding.
+     * @param blockSize Default size of a newly allocated memory block in bytes.
+     * @remarks Call after creating the logical device and before binding images.
+     */
+    void init(VkPhysicalDevice phys, VkDevice dev, VkDeviceSize blockSize = 64ull * 1024 * 1024) {
+        physicalDevice = phys;
+        device = dev;
+        defaultBlockSize = blockSize;
+    VkDeviceMemory memory = VK_NULL_HANDLE; 
     VkDeviceSize   offset = 0;
     VkDeviceSize   size   = 0;
     uint32         block  = UINT32_MAX;
@@ -20,14 +80,14 @@ struct HeapRange {
 };
 
 struct ImageHeapBlock {
-    VkDeviceMemory    memory = VK_NULL_HANDLE; // null = slot pusty, do ponownego użycia
+    VkDeviceMemory    memory = VK_NULL_HANDLE; 
     VkDeviceSize      size = 0;
     VkDeviceSize      freeBytes = 0;
     uint32            typeIndex = 0;
-    TArray<HeapRange> freeRanges;              // posortowane po offset
+    TArray<HeapRange> freeRanges;              
 };
 
-// Wszystko, co trzeba wiedzieć o obrazie (przeniesienie, odtworzenie, debug).
+
 struct ImageRecord {
     VkImage     image  = VK_NULL_HANDLE;
     VkImageView view   = VK_NULL_HANDLE;
@@ -41,7 +101,7 @@ struct RetiredImage {
     VkImage     image  = VK_NULL_HANDLE;
     VkImageView view   = VK_NULL_HANDLE;
     ImageAlloc  alloc;
-    uint32      handle = INVALID_IMAGE;  // slot wraca do puli dopiero po zniszczeniu
+    uint32      handle = INVALID_IMAGE;  
     uint64_t    frame  = 0;
 };
 
@@ -83,7 +143,17 @@ public:
         records.reserve(static_cast<int32>(reserveSlots));
     }
 
-    // Tworzy obraz i zwraca uchwyt (== ID tekstury / indeks w bindless).
+    /**
+     * @brief Binds an existing VkImage to a compatible arena memory block.
+     * @param image Vulkan image to bind.
+     * @param props Required Vulkan memory-property flags.
+     * @return Description of the bound image allocation.
+     * @throws std::runtime_error If no compatible memory type exists or Vulkan binding/allocation fails.
+     * @remarks The returned memory block remains owned by the arena.
+     */
+    ImageAlloc bindImage(VkImage image,
+                         VkMemoryPropertyFlags props = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+        std::lock_guard<std::mutex> lock(mtx);
     uint32 create(uint32 w, uint32 h, VkFormat fmt) {
         ImageRecord rec;
         if (!make(w, h, fmt, rec)) return INVALID_IMAGE;
@@ -104,14 +174,22 @@ public:
         return true;
     }
 
-    // Zwalnia uchwyt: zasoby zostaną zniszczone po framesInFlight klatkach.
     void retire(uint32 handle, uint64_t frame) {
         if (!isValid(handle)) return;
         pushRetired(records[I(handle)], handle, frame);
         records[I(handle)] = ImageRecord{};
     }
 
-    // Wołać raz na klatkę z licznikiem klatek.
+
+        Block nb{};
+        nb.typeIndex = typeIndex;
+        nb.size = req.size > defaultBlockSize ? req.size : defaultBlockSize;
+
+        VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        ai.allocationSize = nb.size;
+        ai.memoryTypeIndex = typeIndex;
+        if (vkAllocateMemory(device, &ai, nullptr, &nb.memory) != VK_SUCCESS)
+            throw std::runtime_error("ImageArena: vkAllocateMemory failed");
     void collect(uint64_t frame) {
         for (int32 i = retired.num() - 1; i >= 0; --i) {
             RetiredImage& r = retired[i];
@@ -122,7 +200,6 @@ public:
         }
     }
 
-    // Natychmiast. Tylko gdy GPU na pewno nie używa obrazu (np. po vkDeviceWaitIdle).
     void destroy(uint32 handle) {
         if (!isValid(handle)) return;
         ImageRecord& r = records[I(handle)];
@@ -131,7 +208,6 @@ public:
         freeSlots.add(handle);
     }
 
-    // Oddaje sterownikowi bloki w całości puste (keepEmpty zostaje jako zapas).
     void trim(uint32 keepEmpty = 1) {
         uint32 kept = 0;
         for (ImageHeapBlock& b : blocks) {
@@ -160,7 +236,14 @@ public:
         blocks.empty();
     }
 
-    // --- dostęp ---
+
+    /**
+     * @brief Frees all device-memory blocks owned by the arena.
+     * @remarks Call after all images are destroyed and before vkDestroyDevice.
+     */
+    void destroy() {
+        for (auto& b : blocks) vkFreeMemory(device, b.memory, nullptr);
+        blocks.clear();
     bool isValid(uint32 h) const {
         return h < static_cast<uint32>(records.num()) && records[I(h)].image != VK_NULL_HANDLE;
     }
@@ -170,7 +253,44 @@ public:
     const ImageRecord* record(uint32 h) const { return isValid(h) ? &records[I(h)] : nullptr; }
     int32 slotCount() const { return records.num(); }  // do pętli po wszystkich uchwytach
 
-    // --- statystyki ---
+    /**
+     * @brief Returns the number of memory blocks currently owned by the arena.
+     * @return Number of allocated memory blocks.
+     */
+    size_t blockCount() const { return blocks.size(); }
+
+private:
+    /**
+     * @brief Internal state for one device-memory block.
+     */
+    struct Block {
+        VkDeviceMemory memory = VK_NULL_HANDLE; ///< Backing memory allocation.
+        VkDeviceSize size = 0;                  ///< Total block size in bytes.
+        VkDeviceSize used = 0;                  ///< Number of bytes already used.
+        uint32_t typeIndex = 0;                 ///< Vulkan memory-type index.
+    };
+
+    /**
+     * @brief Aligns a value up to the requested alignment.
+     * @param value Value to align.
+     * @param alignment Power-of-two alignment requirement.
+     * @return Aligned value.
+     */
+    static VkDeviceSize alignUp(VkDeviceSize value, VkDeviceSize alignment) {
+        return (value + alignment - 1) & ~(alignment - 1);
+    }
+
+    /**
+     * @brief Finds a Vulkan memory type satisfying the requested properties.
+     * @param bits Memory-type bit mask reported by Vulkan.
+     * @param props Required memory-property flags.
+     * @return Index of a suitable memory type.
+     * @throws std::runtime_error If no compatible memory type exists.
+     */
+    uint32_t findMemoryType(uint32_t bits, VkMemoryPropertyFlags props) const {
+        for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+            if ((bits & (1u << i)) &&
+                (memProps.memoryTypes[i].propertyFlags & props) == props)
     int32 blockCount() const {
         int32 n = 0;
         for (const ImageHeapBlock& b : blocks) if (b.memory != VK_NULL_HANDLE) ++n;
@@ -196,8 +316,8 @@ private:
     uint32 framesDelay = 3;
 
     TArray<ImageHeapBlock> blocks;
-    TArray<ImageRecord>    records;     // indeks == uchwyt
-    TArray<uint32>         freeSlots;   // stos wolnych uchwytów
+    TArray<ImageRecord>    records;
+    TArray<uint32>         freeSlots;
     TArray<RetiredImage>   retired;
 
     static int32 I(uint32 v) { return static_cast<int32>(v); }
@@ -237,7 +357,6 @@ private:
         release(a);
     }
 
-    // Tworzy image + bind w stercie + view. Zmienia tylko extent/format szablonu.
     bool make(uint32 w, uint32 h, VkFormat fmt, ImageRecord& out) {
         imageInfo.extent.width  = w;
         imageInfo.extent.height = h;
@@ -285,7 +404,13 @@ private:
         return UINT32_MAX;
     }
 
-    // Wycina kawałek z wolnych zakresów jednego bloku (first-fit).
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memProps{};
+    VkDeviceSize defaultBlockSize = 0;
+    std::vector<Block> blocks;
+    std::mutex mtx;
+};
     bool tryBlock(uint32 b, const VkMemoryRequirements& req, ImageAlloc& out) {
         ImageHeapBlock& blk = blocks[I(b)];
         for (int32 f = 0; f < blk.freeRanges.num(); ++f) {
@@ -313,8 +438,7 @@ private:
         }
         return false;
     }
-
-    // Jedyne miejsce, gdzie wołamy vkAllocateMemory.
+      
     uint32 addBlock(uint32 type, VkDeviceSize size) {
         VkMemoryAllocateInfo ai{};
         ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -351,7 +475,6 @@ private:
         return nb != UINT32_MAX && tryBlock(nb, req, out);
     }
 
-    // Oddaje zakres do puli (zakresy posortowane, scalanie z sąsiadami).
     void release(ImageAlloc& a) {
         if (a.memory == VK_NULL_HANDLE || a.block >= static_cast<uint32>(blocks.num())) { a = ImageAlloc{}; return; }
         ImageHeapBlock& blk = blocks[I(a.block)];

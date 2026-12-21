@@ -183,7 +183,7 @@ exit /b 0
 :build_engine_dll
 echo.
 echo === [3] Kompilacja Engine.dll ===
-set "engine_files=src/Engine/Hud/hud.cpp src/Engine/Engine.cpp src/Engine/fxaa.cpp src/Engine/Objects/Objects.cpp src/Engine/Renderer/SceneRenderer.cpp src/Engine/Renderer/HudRenderer.cpp"
+set "engine_files=src/Engine/Hud/hud.cpp src/Engine/Engine.cpp src/Engine/fxaa.cpp src/Engine/Objects/Objects.cpp src/Engine/Renderer/SceneRenderer.cpp src/Engine/Renderer/HudRenderer.cpp src/Engine/Renderer/Shajdercompilation.cpp"
 g++ -std=c++17 -O3 -shared -DBPP_ENGINE_EXPORTS %engine_files% -o Engine.dll %INC% %LIBS% -lCore -lPWidget -lPWidgetRenderer -lTextureEngine %SYS_LIBS% -Wl,--out-implib,libEngine.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji Engine.dll

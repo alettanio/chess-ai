@@ -3,8 +3,11 @@
 #include "Core/winApi32.hpp"
 #include "Core/Logger.hpp"
 
-// Records only the world/3D portion of the active render pass. Keeping this
-// separate from HUD recording makes the depth-tested scene pass easy to audit.
+/**
+ * @brief Records the depth-tested 3D scene portion of the active render pass.
+ * @param commandBuffer Command buffer being recorded.
+ * @param currentFrame Index of the frame currently in flight.
+ */
 void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame) {
     if (graphicsPipeline == VK_NULL_HANDLE ||
         objbuffers.vertexBuffers[0] == VK_NULL_HANDLE ||
@@ -40,9 +43,13 @@ void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentF
     }
 }
 
+/**
+ * @brief Creates the world-space graphics pipeline and its pipeline layout.
+ *
+ * The pipeline uses the scene shaders, vertex descriptions, depth testing,
+ * alpha blending, and the offscreen scene render pass.
+ */
 void BppEngine::createGraphicsPipeline() {
-    // Configure the world-rendering pipeline: shader stages, vertex layout,
-    // rasterization, blending, depth testing, and the scene render pass.
     std::vector<uint32_t> vertexsheder = Shejdercompile(nwx::NwxReadFile("src/shaders/shader.vert"), shaderc_vertex_shader, "src/shaders/shader.vert");
     std::vector<uint32_t> fragsheder = Shejdercompile(nwx::NwxReadFile("src/shaders/shader.frag"), shaderc_fragment_shader, "src/shaders/shader.frag");
 
@@ -204,8 +211,12 @@ void BppEngine::createGraphicsPipeline() {
     vkDestroyShaderModule(device, vertShaderModule, nullptr);
 }
 
+/**
+ * @brief Creates the compute pipeline used for object culling and indirect draws.
+ *
+ * The compute shaders prepare the object data consumed by the 3D scene pass.
+ */
 void BppEngine::createComputePipeline() {
-    // Create the compute pipeline used to cull objects and prepare indirect draws.
     std::vector<uint32_t> computeshader = Shejdercompile(nwx::NwxReadFile("src/shaders/compute.comp"), shaderc_compute_shader, "src/shaders/compute.comp");
 
     VkShaderModule computeShaderModule = createShaderModule(computeshader, device);
