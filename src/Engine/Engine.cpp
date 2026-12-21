@@ -170,6 +170,7 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createSurface();
     pickPhysicalDevice();
     createLogicalDevice();
+    imageHeap.init(phyDevice, device, MAX_FRAMES_IN_FLIGHT, maxTextureCount);
     createSwapChain();
     createImageViews();
     createRenderPass();
@@ -305,9 +306,10 @@ uint32_t BppEngine::uploadFontTexture(
     }
 
     // One byte per pixel: an alpha/grayscale mask in R8_UNORM format.
-    const VkDeviceSize imageSize = static_cast<VkDeviceSize>(width) * height * 1;
+    constexpr VkFormat kFontFormat = VK_FORMAT_R8_UNORM;
+    const VkDeviceSize imageSize = static_cast<VkDeviceSize>(width) * height;
 
-    // 1. Create the staging buffer.
+    // 1. Create the staging buffer and fill it.
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
     VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
     if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -317,90 +319,69 @@ uint32_t BppEngine::uploadFontTexture(
         return UINT32_MAX;
     }
 
+    auto destroyStaging = [&]() {
+        vkDestroyBuffer(device, stagingBuffer, nullptr);
+        vkFreeMemory(device, stagingBufferMemory, nullptr);
+        stagingBuffer = VK_NULL_HANDLE;
+        stagingBufferMemory = VK_NULL_HANDLE;
+    };
+
     void* data = nullptr;
-    vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data);
+    if (vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data) != VK_SUCCESS || !data) {
+        LOG_ERR("vkMapMemory nie powiodl sie dla staging buffera fontu");
+        destroyStaging();
+        return UINT32_MAX;
+    }
     memcpy(data, pixelData, static_cast<size_t>(imageSize));
     vkUnmapMemory(device, stagingBufferMemory);
 
-    // 2. Release old GPU resources when replacing an existing texture slot.
-    if (existingTextureID != UINT32_MAX && existingTextureID < textureImages.size()) {
-        if (textureImageViews[existingTextureID] != VK_NULL_HANDLE) {
-            vkDestroyImageView(device, textureImageViews[existingTextureID], nullptr);
-            textureImageViews[existingTextureID] = VK_NULL_HANDLE;
-        }
-        if (textureImages[existingTextureID] != VK_NULL_HANDLE) {
-            vkDestroyImage(device, textureImages[existingTextureID], nullptr);
-            textureImages[existingTextureID] = VK_NULL_HANDLE;
-        }
-        if (textureImagesMemory[existingTextureID] != VK_NULL_HANDLE) {
-            vkFreeMemory(device, textureImagesMemory[existingTextureID], nullptr);
-            textureImagesMemory[existingTextureID] = VK_NULL_HANDLE;
-        }
+    // 2. Get the GPU image from the heap.
+    //    - existing ID: the old image goes to the deferred-destroy queue
+    //      (frames in flight may still be sampling it), the slot stays alive,
+    //    - otherwise: a new slot is taken from the free-slot stack.
+    uint32_t targetID = UINT32_MAX;
+    if (imageHeap.isValid(existingTextureID)) {
+        targetID = imageHeap.recreate(existingTextureID, width, height, kFontFormat, frameCounter);
+    } else {
+        targetID = imageHeap.create(width, height, kFontFormat);
     }
 
-    // 3. Create the GPU image in R8_UNORM format.
-    VkImage textureImage = VK_NULL_HANDLE;
-    VkDeviceMemory textureImageMemory = VK_NULL_HANDLE;
-    createImage(width, height,
-                VK_FORMAT_R8_UNORM, VK_IMAGE_TILING_OPTIMAL,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                textureImage, textureImageMemory);
+    if (targetID == INVALID_IMAGE) {
+        LOG_ERR("ImageHeap nie zdolal utworzyc obrazu fontu");
+        destroyStaging();
+        return UINT32_MAX;
+    }
 
-    // 4. Copy the staging buffer into the GPU image.
-    transitionImageLayout(textureImage, VK_FORMAT_R8_UNORM,
+    const VkImage     textureImage     = imageHeap.image(targetID);
+    const VkImageView textureImageView = imageHeap.view(targetID);
+
+    // 3. Copy the staging buffer into the GPU image.
+    transitionImageLayout(textureImage, kFontFormat,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copyBufferToImage(stagingBuffer, textureImage, width, height);
-    transitionImageLayout(textureImage, VK_FORMAT_R8_UNORM,
+    transitionImageLayout(textureImage, kFontFormat,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    vkDestroyBuffer(device, stagingBuffer, nullptr);
-    vkFreeMemory(device, stagingBufferMemory, nullptr);
+    // The helpers above wait on the queue, so the staging buffer is safe to destroy here.
+    destroyStaging();
 
-    // 5. Create the texture image view.
-    VkImageView textureImageView =
-        createImageView(textureImage, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+    // 4. Assign the texture to the bindless descriptor array.
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    imageInfo.imageView   = textureImageView;
+    imageInfo.sampler     = textureSampler;
 
-    // 6. Assign the texture to the bindless descriptor array.
-    uint32_t targetID = existingTextureID;
-    if (targetID == UINT32_MAX) {
-        for (uint32_t i = 0; i < textureImages.size(); ++i) {
-            if (textureImages[i] == VK_NULL_HANDLE) {
-                targetID = i;
-                textureImages[i]       = textureImage;
-                textureImagesMemory[i] = textureImageMemory;
-                textureImageViews[i]   = textureImageView;
-                break;
-            }
-        }
-        if (targetID == UINT32_MAX) {
-            textureImages.push_back(textureImage);
-            textureImagesMemory.push_back(textureImageMemory);
-            textureImageViews.push_back(textureImageView);
-            targetID = static_cast<uint32_t>(textureImages.size() - 1);
-        }
-    } else {
-        textureImages[targetID]       = textureImage;
-        textureImagesMemory[targetID] = textureImageMemory;
-        textureImageViews[targetID]   = textureImageView;
-    }
+    VkWriteDescriptorSet descriptorWrite{};
+    descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    descriptorWrite.dstBinding      = 2;
+    descriptorWrite.dstArrayElement = targetID;
+    descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    descriptorWrite.descriptorCount = 1;
+    descriptorWrite.pImageInfo      = &imageInfo;
 
-    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        VkDescriptorImageInfo imageInfo{};
-        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.imageView   = textureImageView;
-        imageInfo.sampler     = textureSampler;
-
-        VkWriteDescriptorSet descriptorWrite{};
-        descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrite.dstSet          = descriptorSets[i];
-        descriptorWrite.dstBinding      = 2;
-        descriptorWrite.dstArrayElement = targetID;
-        descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        descriptorWrite.descriptorCount = 1;
-        descriptorWrite.pImageInfo      = &imageInfo;
-
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        descriptorWrite.dstSet = descriptorSets[i];
         vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
     }
 
@@ -1609,6 +1590,9 @@ void BppEngine::cleanup() {
             vkFreeMemory(device, textureImagesMemory[i], nullptr);
         }
     }
+
+    imageHeap.shutdown();
+
     textureImages.clear();
     textureImageViews.clear();
     textureImagesMemory.clear();

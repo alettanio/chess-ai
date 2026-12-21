@@ -8,7 +8,7 @@
 #include <optional> 
 #include <unordered_map>
 #include "Engine/fxaa.hpp"
-#include "Image.hpp"
+#include "Engine/Image.hpp" 
 
 struct UniformBufferObject {
     glm::mat4 view;
@@ -75,6 +75,7 @@ public:
 
     VkSampler textureSampler;
     std::vector<VkImage> textureImages;
+    ImageHeap imageHeap;
     std::vector<VkDeviceMemory> textureImagesMemory;
     std::vector<VkImageView> textureImageViews;
 
