@@ -11,18 +11,25 @@ enum EventType : uint8_t {
     MouseMove = 5,
 
     // window events
-    WindowResize = 16,
-    WindowClose = 17
-
+    WindowClose = 16,
+    WindowSize = 17,
+    WindowEnterResize = 20,
+    WindowExitResize = 21,
+    WindowResize = 22
 };
 
 struct Eventpointer {
     EventType type;
+    uint32_t code;
     uint64_t data;
     uint64_t Timestamp;
 };
 
 bool DispatchEvent(Eventpointer& event, HANDLE window = nullptr);
+
+extern "C" {
+    void TranslateEvent();
+}
 
 /**
 * Bit mask describing the event and the modifier state.

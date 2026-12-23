@@ -1,7 +1,8 @@
 #include "Core/Core.h"
-#include "Core/Logger.hpp"
+#include "Core/Events/Events.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <timeapi.h>
 #include <iostream>
 #include <string>
 
@@ -33,13 +34,17 @@ namespace nwx {
                 // LOG_OUT
             }
         }
+
+        timeBeginPeriod(1);
+    }
+
+    void NwxDestroy(){
+        timeEndPeriod(1);
     }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
-        Nwxinit();
-        BPP::inputs::InitInput();
         init();
 
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -281,13 +286,17 @@ namespace nwx {
 
     void NwxPollEvents() {
         MSG msg{};
-        
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
                 windowshuldclose = true;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        Eventpointer event;
+        while(DispatchEvent(event)){
+
         }
     }
 

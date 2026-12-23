@@ -66,6 +66,7 @@ enum class WinResult : int32_t{
 };
 
 BPP_CORE void Nwxinit(WinResult* result = nullptr);
+BPP_CORE void NwxDestroy();
 
 namespace NwxMouseCursor {
     enum Type { Default, Hand, Crosshair, TextEdit, ResizeAll };
@@ -103,9 +104,6 @@ struct MappedView {
 
 // Use wide-character strings for Win32 window APIs.
 inline HINSTANCE hInstance = GetModuleHandle(NULL);
-extern "C" BPP_CORE uint8_t windowshuldclose;
-extern "C" BPP_CORE uint8_t minimalized;
-extern "C" BPP_CORE uint8_t boundssize;
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
     BPP_CORE HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title);

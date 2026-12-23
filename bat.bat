@@ -11,7 +11,7 @@ chcp 65001 >nul
 set "NAME=app.exe"
 set INC=-I"src" -I"include" -I"C:\glfw-3.4\include" -I"%VULKAN_SDK%\Include" -I"third_party\glm"
 set LIBS=-L. -L"%VULKAN_SDK%\Lib" -L"C:\glfw-3.4\lib-mingw-w64"
-set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32"
+set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32 -lwinmm"
 set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32"
 
 echo [INFO] Katalog projektu: "%CD%"

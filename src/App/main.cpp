@@ -96,7 +96,7 @@ void FpsC(){
 
 void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
     uint32_t frame = 0;
-    while (!nwx::windowshuldclose) {
+    while (!windowshuldclose) {
         NwxPollEvents();
         if (nwx::minimalized) { Sleep(10); continue; }
         if (g_framebufferResized) {
@@ -157,6 +157,7 @@ void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
 }
 
 int main() {
+    Nwxinit();
     LOG_INITLOGGER("bpp-engine.log");
     LOG_OUT("Logger file initialized", true);
 
@@ -197,5 +198,6 @@ int main() {
         LOG_ERR("An error occurred: %s", e.what());
         return 1;
     }
+    NwxDestroy();
     return 0;
 }
