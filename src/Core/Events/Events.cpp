@@ -1,5 +1,4 @@
 #include "Events.hpp"
-#include "Core/Core.hpp"
 
 
 extern "C" RingArray<Eventpointer> Events(1024);

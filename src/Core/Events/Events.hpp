@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_map>
+#include "Core/Core.h"
 
 enum EventType : uint8_t {
     Null = 0,
@@ -25,10 +27,98 @@ struct Eventpointer {
     uint64_t Timestamp;
 };
 
+struct InputEventHash {
+    size_t operator()(const InputEvent& e) const {
+        return (static_cast<size_t>(e.flags) << 8) | static_cast<size_t>(e.value);
+    }
+};
+
+class KeyMapfinder
+{
+private:
+    /** One binding. The layout is read by NASM, do not reorder. */
+    struct Entry
+    {
+        uint16_t Key;   // (flags << 8) | virtual-key code
+        FUNC* Func;     // heap allocated, so its address survives array growth
+    };
+    static_assert(sizeof(Entry) == 16 && offsetof(Entry, Func) == 8);
+
+    TArray<Entry> Entries; // must stay the first member: Data at +0, ArrayNum at +8
+
+    static uint16_t makekey(InputEvent Event)
+    {
+        return static_cast<uint16_t>(
+            (static_cast<uint8_t>(Event.flags) << 8) |
+             static_cast<uint8_t>(Event.value));
+    }
+
+    /** @return Index of the binding, or -1 if not found. */
+    int32 findindex(uint16_t Key) const
+    {
+        for (int32 i = 0; i < Entries.num(); ++i)
+        {
+            if (Entries[i].Key == Key) return i;
+        }
+        return -1;
+    }
+
+public:
+    KeyMapfinder() = default;
+    KeyMapfinder(const KeyMapfinder&) = delete;
+    KeyMapfinder& operator=(const KeyMapfinder&) = delete;
+
+    /** @brief Destroys all delegates. TArray frees its own buffer. */
+    ~KeyMapfinder() { empty(); }
+
+    /**
+     * @brief Returns the delegate for an event, creating it if needed.
+     * @return Delegate pointer, or nullptr on allocation failure.
+     */
+    FUNC* add(InputEvent Event)
+    {
+        if (FUNC* Existing = find(Event)) return Existing;
+
+        FUNC* Func = new FUNC();
+        if (!Entries.add(Entry{ makekey(Event), Func }))
+        {
+            delete Func;
+            return nullptr;
+        }
+        return Func;
+    }
+
+    /** @return Delegate bound to the event, or nullptr. */
+    FUNC* find(InputEvent Event) const
+    {
+        const int32 Index = findindex(makekey(Event));
+        return Index == -1 ? nullptr : Entries[Index].Func;
+    }
+
+    /** @brief Removes one binding (order is not preserved). */
+    void remove(InputEvent Event)
+    {
+        const int32 Index = findindex(makekey(Event));
+        if (Index == -1) return;
+        delete Entries[Index].Func;
+        Entries.removeatswap(Index);
+    }
+
+    /** @brief Removes all bindings. */
+    void empty()
+    {
+        for (Entry& Item : Entries) delete Item.Func;
+        Entries.empty();
+    }
+};
+
 bool DispatchEvent(Eventpointer& event, HANDLE window = nullptr);
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FUNC);
+
 extern "C" {
-    void TranslateEvent();
+    void TranslateEvent(Eventpointer& event);
+    uint32_t DefultEvent(const Eventpointer* ev, KeyMapfinder* map);
 }
 
 /**
@@ -38,7 +128,7 @@ extern "C" {
  * CONTROL, ALT, and CAPSLOCK can be combined with either event bit.
  * The composite values below are modifier-only masks for convenience.
  */
-enum class InputType : uint8_t
+enum class InputFlags : uint8_t
 {
     NONE = 0,
     KEY = 1 << 0,
@@ -120,4 +210,13 @@ enum class InputValue : uint8_t
     OEM_5 = 220,
     OEM_6 = 221,
     OEM_7 = 222
+};
+
+struct InputEvent {
+    InputFlags flags;
+    InputValue value;
+
+    bool operator==(const InputEvent& o) const {
+        return flags == o.flags && value == o.value;
+    }
 };
