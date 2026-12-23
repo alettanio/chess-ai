@@ -290,6 +290,9 @@ namespace nwx {
             TranslateMessage(&msg);
             DispatchMessageW(&msg); // Route the message to WindowProc.
         }
+
+        // WindowProc only enqueues events; callbacks run after message routing.
+        ::DispatchPendingEvents();
     }
 }
 

@@ -1,5 +1,7 @@
 #include "inputs.hpp"
 
+#include <array>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 
@@ -98,3 +100,148 @@ static_assert(sizeof(BPP::inputs::InputMsg) == 2,
               "InputMsg must remain a compact two-byte event");
 static_assert(std::is_trivially_copyable_v<BPP::inputs::InputMsg>,
               "InputMsg must be trivially copyable for TArray reallocation");
+
+// C linkage gives event.asm the stable symbol EventBindings.
+extern "C" {
+    KeyMapfinder EventBindings;
+}
+
+namespace {
+    constexpr size_t kEventCapacity = 1024;
+    struct QueuedEvent {
+        Eventpointer event{};
+        // Keeps a WM_SIZING RECT copy alive through DefultEvent.
+        std::shared_ptr<RECT> rect;
+    };
+    std::array<QueuedEvent, kEventCapacity> eventBuffer{};
+    size_t eventHead = 0;
+    size_t eventCount = 0;
+
+    bool EnqueueEvent(const Eventpointer& event, std::shared_ptr<RECT> rect = {})
+    {
+        if (eventCount == kEventCapacity) return false;
+        const size_t index = (eventHead + eventCount) % kEventCapacity;
+        eventBuffer[index].event = event;
+        eventBuffer[index].rect = std::move(rect);
+        ++eventCount;
+        return true;
+    }
+
+    bool DequeueEvent(QueuedEvent& event)
+    {
+        if (eventCount == 0) return false;
+        event = eventBuffer[eventHead];
+        eventBuffer[eventHead].rect.reset();
+        eventHead = (eventHead + 1) % kEventCapacity;
+        --eventCount;
+        return true;
+    }
+
+    uint32_t ModifierFlags()
+    {
+        uint8_t state[256]{};
+        if (!GetKeyboardState(state)) return 0;
+
+        const auto isDown = [&state](int key) {
+            return (state[key] & 0x80u) != 0;
+        };
+
+        uint32_t flags = 0;
+        if (isDown(VK_SHIFT) || isDown(VK_LSHIFT) || isDown(VK_RSHIFT))
+            flags |= static_cast<uint32_t>(InputFlags::SHIFT);
+        if (isDown(VK_CONTROL) || isDown(VK_LCONTROL) || isDown(VK_RCONTROL))
+            flags |= static_cast<uint32_t>(InputFlags::CONTROL);
+        if (isDown(VK_MENU) || isDown(VK_LMENU) || isDown(VK_RMENU))
+            flags |= static_cast<uint32_t>(InputFlags::ALT);
+        if ((state[VK_CAPITAL] & 1u) != 0)
+            flags |= static_cast<uint32_t>(InputFlags::CAPSLOCK);
+        return flags;
+    }
+}
+
+extern "C" void PushInputEvent(uint64_t type, uint64_t eventFlags, uint64_t data)
+{
+    const EventType eventType = static_cast<EventType>(type);
+    Eventpointer event;
+    event.type = eventType;
+    event.code = (ModifierFlags() & 0x1Eu) |
+                 (static_cast<uint32_t>(eventFlags) & 0xFFu);
+    event.data = data;
+    event.Timestamp = static_cast<uint64_t>(GetMessageTime());
+    EnqueueEvent(event);
+
+    // Preserve the original keyboard API. Mouse movement has no legacy key.
+    if (eventType == MouseMove) return;
+    const uint16_t legacyValue = (eventType == MouseDOWN || eventType == MouseUP)
+        ? static_cast<uint16_t>(data & 0xFFFFu)
+        : static_cast<uint16_t>(data & 0xFFu);
+    BPP::inputs::PushInput(static_cast<uint8_t>(legacyValue),
+                           static_cast<uint8_t>(event.code));
+}
+
+extern "C" void PushWindowEvent(uint64_t type, uint64_t data)
+{
+    Eventpointer event;
+    event.type = static_cast<EventType>(type);
+    event.code = 0;
+    event.data = data;
+    event.Timestamp = static_cast<uint64_t>(GetMessageTime());
+
+    std::shared_ptr<RECT> rect;
+    if (event.type == WindowResize && data != 0) {
+        // WM_SIZING supplies a temporary RECT pointer in lParam. Own a copy
+        // until the queued callback has finished using it.
+        rect = std::make_shared<RECT>(*reinterpret_cast<const RECT*>(data));
+        event.data = reinterpret_cast<uint64_t>(rect.get());
+    }
+    EnqueueEvent(event, std::move(rect));
+}
+
+extern "C" void BroadcastFunc(FUNC* func)
+{
+    if (func == nullptr) return;
+    FUNC copy = *func;
+    copy.Broadcast();
+}
+
+extern "C" void BroadcastMouseFunc(FMouseFUNC* func, int32_t x, int32_t y)
+{
+    if (func == nullptr) return;
+    FMouseFUNC copy = *func;
+    copy.Broadcast(x, y);
+}
+
+extern "C" void BroadcastWindowFunc(FWindowFUNC* func, uint64_t data)
+{
+    if (func == nullptr) return;
+    FWindowFUNC copy = *func;
+    copy.Broadcast(data);
+}
+
+extern "C" void TranslateEvent(Eventpointer& event)
+{
+#ifndef BPP_HUD_EDITOR_STANDALONE
+    DefultEvent(&event, &EventBindings);
+#else
+    (void)event; // The standalone HUD editor does not link event.obj.
+#endif
+}
+
+bool DispatchEvent(Eventpointer& event, HANDLE window)
+{
+    (void)window;
+    QueuedEvent queued;
+    if (!DequeueEvent(queued)) return false;
+    event = queued.event;
+#ifndef BPP_HUD_EDITOR_STANDALONE
+    // queued.rect keeps event.data alive for the duration of the broadcast.
+    DefultEvent(&event, &EventBindings);
+#endif
+    return true;
+}
+
+void DispatchPendingEvents()
+{
+    Eventpointer event{};
+    while (DispatchEvent(event)) {}
+}
