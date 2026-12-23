@@ -4,14 +4,13 @@ default rel
 extern GetProcessHeap, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, GetMessageTime
 extern GetStdHandle, WriteFile, GetKeyboardState
 extern PushInput
-extern windowshuldclose, minimalized, boundssize
+extern windowshuldclose, boundssize
 extern NwxAlocateHeap, NwxFreeHeap, NwxReAllocHeap
 extern Events
 
 section .data
 idtable dq 0
 rect dq 0
-sizechange dq 0 ; addres
 adrbox dq 0
 flags dq 0
 
@@ -194,6 +193,8 @@ init:
     lea rdx, [s_XBUTTONUP]
     mov [rax + 524*8], rdx
     ;end
+    lea rdx, [s_SIZING]
+    mov [rax + 532*8], rdx
     lea rdx, [s_ENTERSIZEMOVE]
     mov [rax + 561*8], rdx
     lea rdx, [s_EXITSIZEMOVE]
@@ -413,35 +414,31 @@ s_DESTROY: ; id 0x0002 = 2
     pop r10
     ret
 s_SIZE: ; id 0x0005 = 5
-    cmp r8d, 1
-    je .minimalizedsreen
-    cmp r8d, 0
-    je .restored
-    cmp r8d, 2
-    je .maxed
-    jmp s_Windows
+    movzx r8d, r8w
+    push r8
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r8
+    mov edx, eax
+    mov rcx, 17 ; type WindowSize
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
 
-.minimalizedsreen:
-    mov byte [minimalized], 1
-    xor rax, rax
-    pop r10
-    ret
-.restored:
-    mov byte [minimalized], 0
-    xor rax, rax
-    pop r10
-    ret
-.maxed:
-    mov byte [minimalized], 0
-    xor rax, rax
-    pop r10
-    ret
 s_Close: ; id 0x0010 = 16
-    ; windowshuldclose is the variable itself, not a pointer stored in it.
-    mov byte [rel windowshuldclose], 1
-    xor eax, eax
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    xor r8, r8
+    mov edx, eax
+    mov rcx, 16 ; type WindowClose
+    call PushRing
+    xor rax, rax
     pop r10
     ret
+
 s_NCCALCSIZE: ; id 0x0083 = 131
     xor eax, eax
     pop r10
@@ -452,42 +449,33 @@ s_NCHITTEST: ; id 0x0084 = 132
     push rdi
 
     mov r10, r9
-    movzx rsi, r10w ; rsi = x
+    movsx rsi, r10w ; rsi = x
     shr r10, 16
-    movzx rdi, r10w ; rdi = y
+    movsx rdi, r10w ; rdi = y
 
     sub rsp, 40
     mov rdx, [rect]
     call GetWindowRect
-    ; od lewej sciany do dołu i z zgodnie z kierunkiem zegara
     add rsp, 40
     mov rdx, [rect]
 
-    sub rsp, 16
-    movzx ecx, byte [rel boundssize]
-    movsxd rax, dword [rdx] ; left
-    add rax, rcx
+    sub rsp, 16                 
+    mov eax, dword [rdx]        ; left
     mov dword [rsp], eax
-    movsxd rax, dword [rdx+8] ; right
-    sub rax, rcx
-    mov dword [rsp+8], eax
-    inc rcx
-    shr rcx, 1
-    movsxd rax, dword [rdx+4] ; top
-    add rax, rcx
+    mov eax, dword [rdx+4]      ; top
     mov dword [rsp+4], eax
-    movsxd rax, dword [rdx+12] ; bottom
-    sub rax, rcx
+    mov eax, dword [rdx+8]      ; right
+    mov dword [rsp+8], eax
+    movsxd rax, dword [rdx+12]  ; bottom
 
-    cmp rdi, rax ; bottom
+    cmp rdi, rax                ; bottom
     jge .chek_bottom
-    cmp edi, dword [rsp+4] ; top
+    cmp edi, dword [rsp+4]      ; top
     jle .chek_top
-    cmp esi, dword [rsp+8] ; right
+    cmp esi, dword [rsp+8]      ; right
     jge .exit_11
-    cmp esi, dword [rsp] ; left
+    cmp esi, dword [rsp]        ; left
     jle .exit_10
-
 ; somting
     ; 20 HTCLOSE, 9 HTMAXBUTTON, 8 HTMINBUTTON, 2 HTCAPTION
     ; Close window, full screen, minimalized window, move window
@@ -595,38 +583,82 @@ s_NCHITTEST: ; id 0x0084 = 132
 
     ret
 
-s_ENTERSIZEMOVE: ; id 0x0231 = 561
-    mov rax, [sizechange]
-    mov byte [rax], 1
+s_SIZING: ; id 0x0214 = 532
+    movzx r8d, r8w
+    mov rcx, r8
+    shl rcx, 32
+    mov cl, 22 ; type
+    push rcx
+    movzx r8d, word [r9]        ; bits 0-15:  left
+
+    movzx eax, word [r9 + 4]    ; bits 16-31: top
+    shl   eax, 16
+    or    r8d, eax
+
+    movzx eax, word [r9 + 8]    ; bits 32-47: right
+    shl   rax, 32
+    or    r8, rax
+
+    movzx eax, word [r9 + 12]   ; bits 48-63: bottom
+    shl   rax, 48
+    or    r8, rax
+
+    push r8
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    pop r8
+    pop rcx
+    mov edx, eax
+    call PushRing
     xor rax, rax
     pop r10
     ret
 
+s_ENTERSIZEMOVE: ; id 0x0231 = 561
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    mov edx, eax
+    mov rcx, 20
+    xor r8, r8
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
 s_EXITSIZEMOVE: ; id 0x0232 = 562
-    mov rax, [sizechange]
-    mov byte [rax], 0
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    mov edx, eax
+    mov rcx, 21
+    xor r8, r8
+    call PushRing
     xor rax, rax
     pop r10
     ret
 
 s_MOUSEMOVE: ; id 0x0200 = 512
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
+    mov rcx, 5 ; MouseMove
     call PushRing
     xor rax, rax
+    pop r10
     ret
 
 s_SYSKEYDOWN: ; id 0x0104 = 260
 s_KEYDOWN: ; id 0x0100 = 256
+    movzx r8d, r8w
     push r8
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r8 ; data
     mov edx, eax ; time step
     mov rcx, 1 ; KeyboardDOWN
@@ -637,10 +669,11 @@ s_KEYDOWN: ; id 0x0100 = 256
 
 s_SYSKEYUP: ; id 0x0105 = 261
 s_KEYUP: ; id 0x0101 = 257
+    movzx r8d, r8w
     push r8
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r8 ; data
     mov edx, eax ; time step
     mov rcx, 2 ; KeyboardUP
@@ -651,9 +684,9 @@ s_KEYUP: ; id 0x0101 = 257
 
 s_LBUTTONDOWN:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -667,9 +700,9 @@ s_LBUTTONDOWN:
 
 s_LBUTTONUP:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -683,9 +716,9 @@ s_LBUTTONUP:
 
 s_RBUTTONDOWN:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -699,9 +732,9 @@ s_RBUTTONDOWN:
 
 s_RBUTTONUP:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -715,9 +748,9 @@ s_RBUTTONUP:
 
 s_MBUTTONDOWN:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -731,9 +764,9 @@ s_MBUTTONDOWN:
 
 s_MBUTTONUP:
     push r9
-    sub rsp, 32
+    sub rsp, 40
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r9
     mov edx, eax ; time step
     mov r8d, r9d
@@ -760,9 +793,9 @@ s_XBUTTONDOWN:
     shl r8, 16              ; R8 = [ 0 | Y | X | 0 ]
     mov r8w, ax             ; R8 = [ 0 | Y | X | 5 or 6 ]
     push r8                 
-    sub rsp, 32             
+    sub rsp, 40             
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r8                  
     mov edx, eax            ; RDX = timestamp (wyzerowane górne 32 bity)
     mov rcx, 3              ; RCX = MouseDOWN
@@ -787,9 +820,9 @@ s_XBUTTONUP:
     shl r8, 16              ; R8 = [ 0 | Y | X | 0 ]
     mov r8w, ax             ; R8 = [ 0 | Y | X | 5 or 6 ]
     push r8                 
-    sub rsp, 32             
+    sub rsp, 40             
     call GetMessageTime
-    add rsp, 32
+    add rsp, 40
     pop r8                 
     mov edx, eax            ; RDX = timestamp
     mov rcx, 4              ; RCX = MouseUP
