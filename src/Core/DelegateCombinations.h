@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core.h"
 #include <vector>
 #include <functional>
 #include <utility>
@@ -12,7 +13,7 @@
  * @tparam BroadcastArgs Types of arguments passed dynamically when Broadcast() is called.
  */
 template<typename... BroadcastArgs>
-class TMulticastDelegate
+class BPP_CORE TMulticastDelegate
 {
 private:
     struct FDelegateEntry

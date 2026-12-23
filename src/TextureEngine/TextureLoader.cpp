@@ -1,18 +1,17 @@
 #include "TextureEngine/TextureLoader.hpp"
-#include "Core/winApi32.hpp"
+#include "Core/Core.h"
 #include "TextureEngine/BC7/BC7.hpp"
-#include "Core/Logger.hpp"
 
 // =========================================================================
-#define STBI_MALLOC(sz)           nwx::NwxAlocateHeap(sz)
-#define STBI_REALLOC(p,newsz)     nwx::NwxReAllocHeap(p, newsz)
-#define STBI_FREE(p)              nwx::NwxFreeHeap(p)
+#define STBI_MALLOC(sz)           NwxAlocateHeap(sz)
+#define STBI_REALLOC(p,newsz)     NwxReAllocHeap(p, newsz)
+#define STBI_FREE(p)              NwxFreeHeap(p)
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
 
 BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, const std::string& outputFolder) {
-    std::string fileData = nwx::NwxReadFile(inputPath);
+    std::string fileData = NwxReadFile(inputPath);
     if (fileData.empty()) {
         LOG_ERR("Nie udalo sie odczytac pliku (jest pusty lub nie istnieje): " + inputPath);
         return false;
@@ -41,7 +40,7 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     // Pad non-multiple dimensions by extending the image's edge pixels.
     if (width != paddedWidth || height != paddedHeight) {
         WinResult res;
-        finalPixels = static_cast<stbi_uc*>(nwx::NwxAlocateHeap(paddedWidth * paddedHeight * 4, &res));
+        finalPixels = static_cast<stbi_uc*>(NwxAlocateHeap(paddedWidth * paddedHeight * 4, &res));
         if (!finalPixels) {
             LOG_ERR("Blad alokacji pamieci dla paddingu BC7!");
             stbi_image_free(pixels);
@@ -69,10 +68,10 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     size_t totalFileSize = sizeof(int) * 2 + compressedSize; 
     
     WinResult res;
-    uint8_t* outBuffer = static_cast<uint8_t*>(nwx::NwxAlocateHeap(totalFileSize, &res));
+    uint8_t* outBuffer = static_cast<uint8_t*>(NwxAlocateHeap(totalFileSize, &res));
     if (!outBuffer) {
         LOG_ERR("Blad alokacji WinAPI dla pliku BC7!");
-        if (needsFreePadded) nwx::NwxFreeHeap(finalPixels);
+        if (needsFreePadded) NwxFreeHeap(finalPixels);
         stbi_image_free(pixels);
         return false;
     }
@@ -83,7 +82,7 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
 
     Bc7Wrapper::CompressToBC7(finalPixels, paddedWidth, paddedHeight, outBuffer + sizeof(int) * 2);
 
-    if (needsFreePadded) nwx::NwxFreeHeap(finalPixels);
+    if (needsFreePadded) NwxFreeHeap(finalPixels);
     stbi_image_free(pixels);
 
     std::string filename = inputPath.substr(inputPath.find_last_of("/\\") + 1);
@@ -92,13 +91,13 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     
     std::string outPath = outputFolder + "\\" + filename + ".bc7";
     
-    bool success = nwx::NwxWriteFile(outPath, outBuffer, totalFileSize);
+    bool success = NwxWriteFile(outPath, outBuffer, totalFileSize);
     if (success) {
         LOG_OUT(std::string("Skonwertowano i zapisano teksture BC7 do: " + outPath).c_str(), true);
     } else {
         LOG_ERR("Blad zapisu pliku BC7 na dysk: " + outPath);
     }
 
-    nwx::NwxFreeHeap(outBuffer);
+    NwxFreeHeap(outBuffer);
     return success;
 }

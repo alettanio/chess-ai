@@ -18,9 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include "Core/winApi32.hpp"
-#include "Core/DelegateCombinations.h"
-#include "Core/Containers/array.hpp"
+#include "Core/Core.h"
 
 // Standard UI Button Event Delegates
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonClickedEvent);
@@ -734,7 +732,7 @@ public:
     bool bIsEnabled = true;
 
     /** Mouse cursor shape shown when hovering over this widget. */
-    nwx::MouseCursor::Type Cursor = nwx::MouseCursor::Default;
+    NwxMouseCursor::Type Cursor = NwxMouseCursor::Default;
 
     virtual ~Widget() = default;
 

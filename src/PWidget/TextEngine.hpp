@@ -8,7 +8,7 @@
 #include <glm/glm.hpp>
 #include "PWidget/Pannels.hpp"
 #include "PWidgetRenderer/Types.hpp"
-#include "Core/Functions.hpp"
+#include "Core/Core.h"
 
 #ifdef _WIN32
     #ifdef BUILD_PANNELS_DLL

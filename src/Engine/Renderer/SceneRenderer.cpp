@@ -1,7 +1,6 @@
 #include "Engine/Engine.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
-#include "Core/winApi32.hpp"
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 
 /**
  * @brief Records the depth-tested 3D scene portion of the active render pass.
@@ -50,8 +49,8 @@ void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentF
  * alpha blending, and the offscreen scene render pass.
  */
 void BppEngine::createGraphicsPipeline() {
-    std::vector<uint32_t> vertexsheder = Shejdercompile(nwx::NwxReadFile("src/shaders/shader.vert"), shaderc_vertex_shader, "src/shaders/shader.vert");
-    std::vector<uint32_t> fragsheder = Shejdercompile(nwx::NwxReadFile("src/shaders/shader.frag"), shaderc_fragment_shader, "src/shaders/shader.frag");
+    std::vector<uint32_t> vertexsheder = Shejdercompile(NwxReadFile("src/shaders/shader.vert"), shaderc_vertex_shader, "src/shaders/shader.vert");
+    std::vector<uint32_t> fragsheder = Shejdercompile(NwxReadFile("src/shaders/shader.frag"), shaderc_fragment_shader, "src/shaders/shader.frag");
 
     VkShaderModule vertShaderModule = createShaderModule(vertexsheder, device);
     VkShaderModule fragShaderModule = createShaderModule(fragsheder, device);
@@ -217,7 +216,7 @@ void BppEngine::createGraphicsPipeline() {
  * The compute shaders prepare the object data consumed by the 3D scene pass.
  */
 void BppEngine::createComputePipeline() {
-    std::vector<uint32_t> computeshader = Shejdercompile(nwx::NwxReadFile("src/shaders/compute.comp"), shaderc_compute_shader, "src/shaders/compute.comp");
+    std::vector<uint32_t> computeshader = Shejdercompile(NwxReadFile("src/shaders/compute.comp"), shaderc_compute_shader, "src/shaders/compute.comp");
 
     VkShaderModule computeShaderModule = createShaderModule(computeshader, device);
 

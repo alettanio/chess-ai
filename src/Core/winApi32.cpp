@@ -1,6 +1,5 @@
-#include "Core/winApi32.hpp"
+#include "Core/Core.h"
 #include "Core/Logger.hpp"
-#include "inputs.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <iostream>
@@ -280,7 +279,7 @@ namespace nwx {
         }
     }
 
-    void PollEvents() {
+    void NwxPollEvents() {
         MSG msg{};
         
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -288,22 +287,67 @@ namespace nwx {
                 windowshuldclose = true;
             }
             TranslateMessage(&msg);
-            DispatchMessageW(&msg); // Route the message to WindowProc.
+            DispatchMessageW(&msg);
         }
+    }
+
+    // Threads aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:
+
+    HANDLE NwxCreateThread(DWORD& id, void* func, LPVOID data, WinResult* result){
+
+        HANDLE Thread = CreateThread(
+            NULL,                   // security attributes (default)
+            0,                      // stack size (1mb defult)
+            reinterpret_cast<LPTHREAD_START_ROUTINE>(func),       
+            data,                   // arg
+            0,                      
+            &id
+        );
+
+        if (Thread == NULL) {
+            if(result != nullptr){
+                *result = WinResult::THREAD_FAILURE_CREATE;
+            }else{
+                // LOG_OUT
+            }
+        }
+
+        return Thread;
+    }
+
+    void NwxWaitforThread(HANDLE Thread, int time){
+        WaitForSingleObject(Thread, time);
+    }
+
+    bool NwxCloseThread(HANDLE Thread){
+        return CloseHandle(Thread);
+    }
+
+    void NwxThreadEnterCS(LPCRITICAL_SECTION data){
+        EnterCriticalSection(data);
+    }
+
+    void NwxThreadLeaveCS(LPCRITICAL_SECTION data){
+        LeaveCriticalSection(data);
+    }
+
+    int NwxSetIdealCoreToThread(HANDLE Thread, int coreIndex){
+        return SetThreadIdealProcessor(Thread, coreIndex);
+    }
+
+    HANDLE NwxGetCurrentThread(){
+        return GetCurrentThread();
     }
 }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
-    void WindowResizedCallbackImpl(bool* resized);
     void iboxImpl(Rect* rect, int8_t type);
-
-    void WindowResizedCallback(bool* resized) {
-        WindowResizedCallbackImpl(resized);
-    }
 
     void ibox(Rect* rect, int8_t type) {
         iboxImpl(rect, type);
     }
+
 }
+
 #endif // BPP_HUD_EDITOR_STANDALONE
