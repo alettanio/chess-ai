@@ -12,14 +12,84 @@ section .data
 idtable dq 0
 rect dq 0
 adrbox dq 0
-flags dq 0
+types dq 0
 
 section .text
 global WindowProc
 global init
 global destroy
-global WindowResizedCallbackImpl
+global TranslateEvent
+global DefultEvent
 global iboxImpl
+
+TranslateEvent:
+    ; inputs
+    ; rcx = adr Eventpointer&
+    movzx rax, byte [rcx]
+
+DefultEvent:
+    ; rcx = Eventpointer*, rdx = KeyMap*
+    movzx eax, byte [rcx]       ; event type
+    cmp eax, 22                 ; last type: WindowResize
+    ja k_Null
+    mov r10, [types]
+    mov r10, [r10 + rax*8]
+    test r10, r10               ; unused type
+    jz k_Null
+    jmp r10
+
+k_Null:
+    xor eax, eax                ; not handled
+    ret
+
+k_KeyboardUP:
+    mov r8d, 0x80               ; InputFlags::KEY_UP
+    jmp k_Key
+k_KeyboardDown:
+    xor r8d, r8d
+k_Key:
+    test rdx, rdx               ; rdx = KeyMapfinder*
+    jz k_Null
+    movzx eax, byte [rcx+4]     ; modifier flags
+    or eax, r8d
+    shl eax, 8
+    mov al, [rcx+8]             ; ax = (flags << 8) | virtual-key code
+.search:
+    mov r9, [rdx]               ; Entry* Data
+    mov r10d, [rdx+8]           ; ArrayNum
+    test r10d, r10d
+    jz .miss
+    shl r10, 4                  ; * sizeof(Entry)
+    add r10, r9                 ; end pointer
+.loop:
+    cmp [r9], ax
+    je .found
+    add r9, 16
+    cmp r9, r10
+    jb .loop
+.miss:
+    btr eax, 12                 ; drop CAPSLOCK and search once more
+    jc .search
+    jmp k_Null
+.found:
+    mov rcx, [r9+8]             ; FUNC*
+    sub rsp, 40                 ; shadow space + alignment
+    call BroadcastFunc
+    add rsp, 40
+    mov eax, 1
+    ret
+
+k_MouseDOWN:                    ; data: bity 0-15 przycisk, 16-31 X, 32-47 Y
+k_MouseUP:
+k_MouseMove:                    ; data: bity 0-15 X, 16-31 Y
+k_WindowSize:                   ; data = wParam
+k_WindowEnterResize:
+k_WindowExitResize:
+k_WindowResiz
+
+k_Null:
+    xor rax, rax
+    ret
 
 iboxImpl:
     ; inputs
@@ -95,10 +165,10 @@ init:
     call NwxAlocateHeap
     mov [adrbox], rax
 
-    mov rcx, 257 ; Every key on the keyboard
+    mov rcx, 256 ; Every Type
     xor rdx, rdx
     call NwxAlocateHeap
-    mov [flags], rax
+    mov [types], rax
 
 %if 0
     call GetProcessHeap
@@ -130,14 +200,7 @@ init:
     pop rax
 
     add rsp, 40
-    push rax
-    mov rax, [flags]
-    mov [rax+16], 2
-    mov [rax+17], 4
-    mov [rax+18], 8
-    mov [rax+20], 16
 
-    pop rax
     ; last 1024
     lea rdx, [s_NULL]
     mov [rax], rdx
@@ -199,6 +262,29 @@ init:
     mov [rax + 561*8], rdx
     lea rdx, [s_EXITSIZEMOVE]
     mov [rax + 562*8], rdx
+
+    ; types
+    mov rax, [types]
+    lea rdx, [k_KeyboardDown]
+    mov [rax + 1*8], rdx
+    lea rdx, [k_KeyboardUP]
+    mov [rax + 2*8], rdx
+    lea rdx [k_MouseDOWN]
+    mov [rax + 3*8], rdx
+    lea rdx [k_MouseUP]
+    mov [rax + 4*8], rdx
+    lea rdx [k_MouseMove]
+    mov [rax + 5*8], rdx
+    lea rdx, [k_WindowClose]
+    mov [rax + 16*8], rdx
+    lea rdx, [k_WindowSize]
+    mov [rax + 17*8], rdx
+    lea rdx, [k_WindowEnterResize]
+    mov [rax + 20*8], rdx
+    lea rdx, [k_WindowExitResize]
+    mov [rax + 21*8], rdx
+    lea rdx, [k_WindowResize]
+    mov [rax + 22*8], rdx
 
     pop r10
     ret
@@ -358,7 +444,7 @@ PushRing:
     lea rax, [rdx+r9*24]
     pop rdx
     pop rcx
-    mov byte [rax], cl ; type
+    mov [rax], rcx ; type
     mov [rax+8], r8 ; data
     mov [rax+16], rdx ; timestep
 
