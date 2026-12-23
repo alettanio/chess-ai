@@ -1,5 +1,5 @@
 #include "PWidget/Pannels.hpp"
-#include "Core/Containers/array.hpp"
+#include "Core/Core.h"
 
 namespace BPP {
 

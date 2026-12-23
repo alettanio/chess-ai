@@ -1,5 +1,5 @@
 #include "Engine/Objects/Objects.hpp"
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 #include "PWidget/TextEngine.hpp"
 #include "Engine/Engine.hpp"
 #include "PWidgetRenderer/PWidgetRenderer.hpp"

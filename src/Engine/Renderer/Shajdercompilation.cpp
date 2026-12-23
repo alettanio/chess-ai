@@ -1,6 +1,6 @@
 #include "Shajdercompilation.hpp"
 
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 
 #include <iostream>
 

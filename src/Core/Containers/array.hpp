@@ -1,5 +1,4 @@
 #pragma once
-#include "Core/winApi32.hpp"
 #include <new>
 #include <utility>
 #include <type_traits>
@@ -42,7 +41,7 @@ private:
 
         if constexpr (std::is_trivially_copyable_v<ElementType>)
         {
-            void* NewData = nwx::NwxReAllocHeap(Data, NewSize);
+            void* NewData = NwxReAllocHeap(Data, NewSize);
             if (NewData == nullptr) return false;
 
             Data = static_cast<ElementType*>(NewData);
@@ -53,7 +52,7 @@ private:
         else
         {
             ElementType* NewData = static_cast<ElementType*>(
-                nwx::NwxAlocateHeap(NewSize));
+                NwxAlocateHeap(NewSize));
             if (NewData == nullptr) return false;
 
             for (int32 i = 0; i < ElementsToMove; ++i)
@@ -67,7 +66,7 @@ private:
             }
             if (Data != nullptr)
             {
-                nwx::NwxFreeHeap(Data);
+                NwxFreeHeap(Data);
             }
 
             Data = NewData;
@@ -104,7 +103,7 @@ public:
         {
             ArrayNum = Other.ArrayNum;
             ArrayMax = Other.ArrayNum;
-            Data = static_cast<ElementType*>(nwx::NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
+            Data = static_cast<ElementType*>(NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
             for (int32 i = 0; i < ArrayNum; ++i)
             {
                 new (&Data[i]) ElementType(Other.Data[i]);
@@ -138,7 +137,7 @@ public:
             {
                 ArrayNum = Other.ArrayNum;
                 ArrayMax = Other.ArrayNum;
-                Data = static_cast<ElementType*>(nwx::NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
+                Data = static_cast<ElementType*>(NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
                 for (int32 i = 0; i < ArrayNum; ++i)
                 {
                     new (&Data[i]) ElementType(Other.Data[i]);
@@ -262,7 +261,7 @@ public:
             {
                 Data[i].~ElementType();
             }
-            nwx::NwxFreeHeap(Data);
+            NwxFreeHeap(Data);
             Data = nullptr;
         }
         ArrayNum = 0;
@@ -397,4 +396,52 @@ public:
     const ElementType* begin() const { return Data; }
     /** @return Const pointer past the last active element (for range-based for loops). */
     const ElementType* end() const { return Data + ArrayNum; }
+};
+
+template<typename ElementType>
+class RingArray
+{
+private:
+    ElementType* data = nullptr;
+    uint32_t capacity = 0;
+    uint32_t head = 0;
+    uint32_t tail = 0;
+
+public:
+    /** @brief Default constructor creating an empty array with heap allocation. */
+    explicit RingArray(uint32_t maxElements) : capacity(maxElements) {
+        if(capacity > 0){
+            NwxAlocateHeap(capacity * sizeof(ElementType))
+        }
+    }
+
+    ~HeapRingBuffer(){
+        if(data != nullptr){
+            nwx::FreeHeap(data);
+            data = nullptr;
+        }
+    }
+
+    bool Push(const ElementType& item) {
+        if (!data) return false;
+        
+        uint32_t nextHead = (head + 1) % capacity;
+        if (nextHead == tail) {
+            data[head] = item;
+            return false;
+        }
+        data[head] = item;
+        head = nextHead;
+        return true;
+    }
+
+    bool Pop(ElementType& outItem) {
+        if (!data || head == tail) {
+            return false;
+        }
+        outItem = data[tail];
+        tail = (tail + 1) % capacity;
+        return true;
+    }
+
 };

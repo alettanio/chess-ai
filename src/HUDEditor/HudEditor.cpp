@@ -4,9 +4,7 @@
 // PWidgetRenderer supplies CPU HUD rendering, and Core supplies input events.
 // ============================================================================
 
-#include "Core/winApi32.hpp"
-#include "Core/inputs.hpp"
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 #include "PWidget/Pannels.hpp"
 #include "PWidget/TextEngine.hpp"
 #include "PWidgetRenderer/PWidgetRenderer.hpp"

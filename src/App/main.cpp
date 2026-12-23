@@ -2,8 +2,7 @@
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #include "Engine/Engine.hpp"
-#include "Core/Logger.hpp"
-#include "Core/winApi32.hpp"
+#include "Core/Core.h"
 #include "Engine/Hud/hud.hpp"
 #include "PWidget/Pannels.hpp"
 #include "Engine/Objects/Objects.hpp"
@@ -98,10 +97,10 @@ void FpsC(){
 void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
     uint32_t frame = 0;
     while (!nwx::windowshuldclose) {
-        nwx::PollEvents();
+        NwxPollEvents();
         if (nwx::minimalized) { Sleep(10); continue; }
         if (g_framebufferResized) {
-            uint32_t width{}, height{}; nwx::GetWindowSize(engine.window, &width, &height);
+            uint32_t width{}, height{}; GetWindowSize(engine.window, &width, &height);
             if (!width || !height) continue;
             vkDeviceWaitIdle(engine.device); engine.recswapchain(); g_framebufferResized = false;
             continue;
@@ -151,6 +150,7 @@ void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
         else if (result != VK_SUCCESS) LOG_ERR("could not present frame file main.cpp");
         
         frame = (frame + 1) % kFramesInFlight;
+
     }
     vkDeviceWaitIdle(engine.device);
 }
@@ -163,7 +163,7 @@ int main() {
     const char* kBc7Path = "Engine/assets/texture/huj.bc7";
 
     BppEngine engine{};
-    engine.window = nwx::NwxCreateWindow(kWidth, kHeight, L"BPP Engine");
+    engine.window = NwxCreateWindow(kWidth, kHeight, L"BPP Engine");
     if (!engine.window) return 1;
     WindowResizedCallback(&g_framebufferResized);
 

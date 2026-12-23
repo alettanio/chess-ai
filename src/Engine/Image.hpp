@@ -7,8 +7,7 @@
 #include <vulkan/vulkan.h>
 #include <cstdint>
 
-#include "Core/Containers/array.hpp"   // TArray, int32, uint32 (popraw sciezke jesli trzeba)
-#include "Core/Logger.hpp"             // LOG_ERR
+#include "Core/Core.h"   // TArray, int32, uint32
 
 constexpr uint32 INVALID_IMAGE = UINT32_MAX;
 
