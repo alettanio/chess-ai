@@ -2,9 +2,9 @@
 #include <cstdint>
 
 #if defined(_WIN32)
-#  include "winApi32.hpp"
+#  include "Core/Core.h"
 inline HWND EngineCreateWindow(uint32_t width, uint32_t height, const wchar_t* title) {
-    return nwx::NwxCreateWindow(width, height, title);
+    return NwxCreateWindow(width, height, title);
 }
 #elif defined(__linux__)
 #  include "linuxApi.hpp"

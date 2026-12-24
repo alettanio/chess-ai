@@ -6,13 +6,17 @@
 #include <iostream>
 #include <string>
 
-namespace nwx {
+extern "C" uint8_t windowshuldclose = 0;
+extern "C" uint8_t minimalized = 0;
+extern "C" uint8_t boundssize = 8;
 
-    uint8_t windowshuldclose = 0;
-    uint8_t minimalized = 0;
-    uint8_t boundssize = 8;
+    static HANDLE heapHandle = 0;
+    static bool timerStarted = false;
 
-    HANDLE heapHandle = 0;
+    static HANDLE GetHeapHandle() {
+        if (heapHandle == NULL) heapHandle = GetProcessHeap();
+        return heapHandle;
+    }
 
     extern "C" {
         void init();
@@ -26,7 +30,7 @@ namespace nwx {
     }
 
     void Nwxinit(WinResult* result) {
-        heapHandle = GetProcessHeap();
+        GetHeapHandle();
         if (heapHandle == NULL) {
             if (result != nullptr){
                 *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
@@ -35,16 +39,24 @@ namespace nwx {
             }
         }
 
-        timeBeginPeriod(1);
+        if (!timerStarted) {
+            timeBeginPeriod(1);
+            timerStarted = true;
+        }
     }
 
     void NwxDestroy(){
-        timeEndPeriod(1);
+        if (timerStarted) {
+            timeEndPeriod(1);
+            timerStarted = false;
+        }
     }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
+        Nwxinit();
+        BPP::inputs::InitInput();
         init();
 
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -74,8 +86,8 @@ namespace nwx {
     }
 #endif // BPP_HUD_EDITOR_STANDALONE
 
-    void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
-        void* alloc = HeapAlloc(heapHandle, HEAP_ZERO_MEMORY, BUFFER_SIZE);
+    extern "C" void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
+        void* alloc = HeapAlloc(GetHeapHandle(), HEAP_ZERO_MEMORY, BUFFER_SIZE);
         if (alloc == NULL) {
             if (result != nullptr){ 
                 *result = WinResult::HEAP_FAILURE_ALLOCATION_FAILED; 
@@ -90,13 +102,13 @@ namespace nwx {
         return alloc;
     }
 
-    void NwxFreeHeap(void* ptr) {
+    extern "C" void NwxFreeHeap(void* ptr) {
         if (ptr != nullptr) {
-            HeapFree(heapHandle, 0, ptr);
+            HeapFree(GetHeapHandle(), 0, ptr);
         }
     }
 
-    void* NwxReAllocHeap(void* ptr, size_t new_size) {        
+    extern "C" void* NwxReAllocHeap(void* ptr, size_t new_size) {
         if (ptr == nullptr) {
             WinResult res;
             return NwxAlocateHeap(new_size, &res);
@@ -107,7 +119,7 @@ namespace nwx {
             return nullptr;
         }
 
-        return HeapReAlloc(heapHandle, HEAP_ZERO_MEMORY, ptr, new_size);
+        return HeapReAlloc(GetHeapHandle(), HEAP_ZERO_MEMORY, ptr, new_size);
     }
 
     HANDLE NwxCreateFilePointer(const char* filename, WinResult* result){
@@ -294,10 +306,8 @@ namespace nwx {
             DispatchMessageW(&msg);
         }
 
-        Eventpointer event;
-        while(DispatchEvent(event)){
-
-        }
+        // WindowProc only enqueues events; callbacks run after message routing.
+        ::DispatchPendingEvents();
     }
 
     // Threads aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:
@@ -307,9 +317,9 @@ namespace nwx {
         HANDLE Thread = CreateThread(
             NULL,                   // security attributes (default)
             0,                      // stack size (1mb defult)
-            reinterpret_cast<LPTHREAD_START_ROUTINE>(func),       
+            reinterpret_cast<LPTHREAD_START_ROUTINE>(func),
             data,                   // arg
-            0,                      
+            0,
             &id
         );
 
@@ -347,16 +357,19 @@ namespace nwx {
     HANDLE NwxGetCurrentThread(){
         return GetCurrentThread();
     }
-}
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     void iboxImpl(Rect* rect, int8_t type);
+    void WindowResizedCallbackImpl(bool* resized);
 
     void ibox(Rect* rect, int8_t type) {
         iboxImpl(rect, type);
     }
 
+    void WindowResizedCallback(bool* resized) {
+        WindowResizedCallbackImpl(resized);
+    }
 }
 
 #endif // BPP_HUD_EDITOR_STANDALONE

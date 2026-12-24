@@ -46,7 +46,7 @@ top of `bat.bat`.
 The editor can also be built directly as a standalone executable:
 
 ```bat
-set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
+set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger/Logger.cpp src/Core/Functions.cpp src/Core/Events/Events.cpp"
 g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_HUD_EDITOR_STANDALONE -DBPP_CORE_EXPORTS -DBUILD_PANNELS_DLL -DBPP_PWIDGET_RENDERER_EXPORTS -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows %hudeditor_files% -o hudeditor.exe -I"src" -I"include" -I"third_party\glm" -luser32 -lgdi32 -lcomdlg32 -lkernel32
 ```
 
@@ -81,7 +81,7 @@ Vulkan or Engine.dll. The executable statically links the MinGW runtime and
 needs only Windows system DLLs. Other build targets still use the Core,
 PWidget and PWidgetRenderer DLLs.
 
-Startup initializes `Core/Logger.cpp` and writes a fresh `hudeditor.log` beside
+Startup initializes `Core/Logger/Logger.cpp` and writes a fresh `hudeditor.log` beside
 the executable (or in the working directory if that location is not writable).
 Messages are also mirrored to the Windows debugger. Only key `CreateUi` stages
 and errors are logged, including font/HUD failures and fatal exceptions. A

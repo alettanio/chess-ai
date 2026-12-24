@@ -3,7 +3,14 @@
 #include <string_view>
 #include <initializer_list>
 #include <cstdint>
-#include "Core.h"
+
+#ifndef BPP_CORE
+    #ifdef BPP_CORE_EXPORTS
+        #define BPP_CORE __declspec(dllexport)
+    #else
+        #define BPP_CORE __declspec(dllimport)
+    #endif
+#endif
 
 #ifndef NDEBUG
     namespace BPP::logger {

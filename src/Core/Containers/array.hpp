@@ -1,8 +1,10 @@
 #pragma once
+#include "Core/Core.h"
 #include <new>
 #include <utility>
 #include <type_traits>
 #include <limits>
+#include <cstdint>
 
 using int32 = int32_t;
 using uint32 = uint32_t;
@@ -406,42 +408,56 @@ private:
     uint32_t capacity = 0;
     uint32_t head = 0;
     uint32_t tail = 0;
+    uint32_t count = 0;
 
-public:
-    /** @brief Default constructor creating an empty array with heap allocation. */
-    explicit RingArray(uint32_t maxElements) : capacity(maxElements) {
-        if(capacity > 0){
-            NwxAlocateHeap(capacity * sizeof(ElementType))
-        }
+    bool EnsureStorage() {
+        if (data != nullptr) return true;
+        if (capacity == 0) return false;
+        data = static_cast<ElementType*>(
+            NwxAlocateHeap(static_cast<size_t>(capacity) * sizeof(ElementType)));
+        if (data == nullptr) return false;
+        for (uint32_t i = 0; i < capacity; ++i) new (&data[i]) ElementType();
+        return true;
     }
 
-    ~HeapRingBuffer(){
-        if(data != nullptr){
-            nwx::FreeHeap(data);
-            data = nullptr;
-        }
+public:
+    // Allocation is lazy so a global ring can be constructed before Nwxinit.
+    explicit RingArray(uint32_t maxElements) : capacity(maxElements) {}
+    RingArray(const RingArray&) = delete;
+    RingArray& operator=(const RingArray&) = delete;
+
+    ~RingArray() {
+        if (data == nullptr) return;
+        for (uint32_t i = 0; i < capacity; ++i) data[i].~ElementType();
+        NwxFreeHeap(data);
+        data = nullptr;
     }
 
     bool Push(const ElementType& item) {
-        if (!data) return false;
-        
-        uint32_t nextHead = (head + 1) % capacity;
-        if (nextHead == tail) {
-            data[head] = item;
-            return false;
-        }
+        if (count == capacity || !EnsureStorage()) return false;
         data[head] = item;
-        head = nextHead;
+        head = (head + 1) % capacity;
+        ++count;
+        return true;
+    }
+
+    bool Push(ElementType&& item) {
+        if (count == capacity || !EnsureStorage()) return false;
+        data[head] = std::move(item);
+        head = (head + 1) % capacity;
+        ++count;
         return true;
     }
 
     bool Pop(ElementType& outItem) {
-        if (!data || head == tail) {
-            return false;
-        }
-        outItem = data[tail];
+        if (count == 0 || !EnsureStorage()) return false;
+        outItem = std::move(data[tail]);
+        data[tail] = ElementType{};
         tail = (tail + 1) % capacity;
+        --count;
         return true;
     }
 
+    uint32_t Size() const { return count; }
+    uint32_t Capacity() const { return capacity; }
 };
