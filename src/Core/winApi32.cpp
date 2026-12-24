@@ -1,18 +1,22 @@
-#include "Core/winApi32.hpp"
-#include "Core/Logger.hpp"
-#include "inputs.hpp"
+#include "Core/Core.h"
+#include "Core/Events/Events.hpp"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <timeapi.h>
 #include <iostream>
 #include <string>
 
-namespace nwx {
+extern "C" uint8_t windowshuldclose = 0;
+extern "C" uint8_t minimalized = 0;
+extern "C" uint8_t boundssize = 8;
 
-    uint8_t windowshuldclose = 0;
-    uint8_t minimalized = 0;
-    uint8_t boundssize = 8;
+    static HANDLE heapHandle = 0;
+    static bool timerStarted = false;
 
-    HANDLE heapHandle = 0;
+    static HANDLE GetHeapHandle() {
+        if (heapHandle == NULL) heapHandle = GetProcessHeap();
+        return heapHandle;
+    }
 
     extern "C" {
         void init();
@@ -26,13 +30,25 @@ namespace nwx {
     }
 
     void Nwxinit(WinResult* result) {
-        heapHandle = GetProcessHeap();
+        GetHeapHandle();
         if (heapHandle == NULL) {
             if (result != nullptr){
                 *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
             }else{
                 // LOG_OUT
             }
+        }
+
+        if (!timerStarted) {
+            timeBeginPeriod(1);
+            timerStarted = true;
+        }
+    }
+
+    void NwxDestroy(){
+        if (timerStarted) {
+            timeEndPeriod(1);
+            timerStarted = false;
         }
     }
 
@@ -70,8 +86,8 @@ namespace nwx {
     }
 #endif // BPP_HUD_EDITOR_STANDALONE
 
-    void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
-        void* alloc = HeapAlloc(heapHandle, HEAP_ZERO_MEMORY, BUFFER_SIZE);
+    extern "C" void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result){
+        void* alloc = HeapAlloc(GetHeapHandle(), HEAP_ZERO_MEMORY, BUFFER_SIZE);
         if (alloc == NULL) {
             if (result != nullptr){ 
                 *result = WinResult::HEAP_FAILURE_ALLOCATION_FAILED; 
@@ -86,13 +102,13 @@ namespace nwx {
         return alloc;
     }
 
-    void NwxFreeHeap(void* ptr) {
+    extern "C" void NwxFreeHeap(void* ptr) {
         if (ptr != nullptr) {
-            HeapFree(heapHandle, 0, ptr);
+            HeapFree(GetHeapHandle(), 0, ptr);
         }
     }
 
-    void* NwxReAllocHeap(void* ptr, size_t new_size) {        
+    extern "C" void* NwxReAllocHeap(void* ptr, size_t new_size) {
         if (ptr == nullptr) {
             WinResult res;
             return NwxAlocateHeap(new_size, &res);
@@ -103,7 +119,7 @@ namespace nwx {
             return nullptr;
         }
 
-        return HeapReAlloc(heapHandle, HEAP_ZERO_MEMORY, ptr, new_size);
+        return HeapReAlloc(GetHeapHandle(), HEAP_ZERO_MEMORY, ptr, new_size);
     }
 
     HANDLE NwxCreateFilePointer(const char* filename, WinResult* result){
@@ -280,33 +296,80 @@ namespace nwx {
         }
     }
 
-    void PollEvents() {
+    void NwxPollEvents() {
         MSG msg{};
-        
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
                 windowshuldclose = true;
             }
             TranslateMessage(&msg);
-            DispatchMessageW(&msg); // Route the message to WindowProc.
+            DispatchMessageW(&msg);
         }
 
         // WindowProc only enqueues events; callbacks run after message routing.
         ::DispatchPendingEvents();
     }
-}
+
+    // Threads aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:
+
+    HANDLE NwxCreateThread(DWORD& id, void* func, LPVOID data, WinResult* result){
+
+        HANDLE Thread = CreateThread(
+            NULL,                   // security attributes (default)
+            0,                      // stack size (1mb defult)
+            reinterpret_cast<LPTHREAD_START_ROUTINE>(func),
+            data,                   // arg
+            0,
+            &id
+        );
+
+        if (Thread == NULL) {
+            if(result != nullptr){
+                *result = WinResult::THREAD_FAILURE_CREATE;
+            }else{
+                // LOG_OUT
+            }
+        }
+
+        return Thread;
+    }
+
+    void NwxWaitforThread(HANDLE Thread, int time){
+        WaitForSingleObject(Thread, time);
+    }
+
+    bool NwxCloseThread(HANDLE Thread){
+        return CloseHandle(Thread);
+    }
+
+    void NwxThreadEnterCS(LPCRITICAL_SECTION data){
+        EnterCriticalSection(data);
+    }
+
+    void NwxThreadLeaveCS(LPCRITICAL_SECTION data){
+        LeaveCriticalSection(data);
+    }
+
+    int NwxSetIdealCoreToThread(HANDLE Thread, int coreIndex){
+        return SetThreadIdealProcessor(Thread, coreIndex);
+    }
+
+    HANDLE NwxGetCurrentThread(){
+        return GetCurrentThread();
+    }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
-    void WindowResizedCallbackImpl(bool* resized);
     void iboxImpl(Rect* rect, int8_t type);
-
-    void WindowResizedCallback(bool* resized) {
-        WindowResizedCallbackImpl(resized);
-    }
+    void WindowResizedCallbackImpl(bool* resized);
 
     void ibox(Rect* rect, int8_t type) {
         iboxImpl(rect, type);
     }
+
+    void WindowResizedCallback(bool* resized) {
+        WindowResizedCallbackImpl(resized);
+    }
 }
+
 #endif // BPP_HUD_EDITOR_STANDALONE

@@ -1,9 +1,10 @@
 #pragma once
-#include "Core/winApi32.hpp"
+#include "Core/Core.h"
 #include <new>
 #include <utility>
 #include <type_traits>
 #include <limits>
+#include <cstdint>
 
 using int32 = int32_t;
 using uint32 = uint32_t;
@@ -42,7 +43,7 @@ private:
 
         if constexpr (std::is_trivially_copyable_v<ElementType>)
         {
-            void* NewData = nwx::NwxReAllocHeap(Data, NewSize);
+            void* NewData = NwxReAllocHeap(Data, NewSize);
             if (NewData == nullptr) return false;
 
             Data = static_cast<ElementType*>(NewData);
@@ -53,7 +54,7 @@ private:
         else
         {
             ElementType* NewData = static_cast<ElementType*>(
-                nwx::NwxAlocateHeap(NewSize));
+                NwxAlocateHeap(NewSize));
             if (NewData == nullptr) return false;
 
             for (int32 i = 0; i < ElementsToMove; ++i)
@@ -67,7 +68,7 @@ private:
             }
             if (Data != nullptr)
             {
-                nwx::NwxFreeHeap(Data);
+                NwxFreeHeap(Data);
             }
 
             Data = NewData;
@@ -104,7 +105,7 @@ public:
         {
             ArrayNum = Other.ArrayNum;
             ArrayMax = Other.ArrayNum;
-            Data = static_cast<ElementType*>(nwx::NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
+            Data = static_cast<ElementType*>(NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
             for (int32 i = 0; i < ArrayNum; ++i)
             {
                 new (&Data[i]) ElementType(Other.Data[i]);
@@ -138,7 +139,7 @@ public:
             {
                 ArrayNum = Other.ArrayNum;
                 ArrayMax = Other.ArrayNum;
-                Data = static_cast<ElementType*>(nwx::NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
+                Data = static_cast<ElementType*>(NwxAlocateHeap(ArrayMax * sizeof(ElementType)));
                 for (int32 i = 0; i < ArrayNum; ++i)
                 {
                     new (&Data[i]) ElementType(Other.Data[i]);
@@ -262,7 +263,7 @@ public:
             {
                 Data[i].~ElementType();
             }
-            nwx::NwxFreeHeap(Data);
+            NwxFreeHeap(Data);
             Data = nullptr;
         }
         ArrayNum = 0;
@@ -397,4 +398,66 @@ public:
     const ElementType* begin() const { return Data; }
     /** @return Const pointer past the last active element (for range-based for loops). */
     const ElementType* end() const { return Data + ArrayNum; }
+};
+
+template<typename ElementType>
+class RingArray
+{
+private:
+    ElementType* data = nullptr;
+    uint32_t capacity = 0;
+    uint32_t head = 0;
+    uint32_t tail = 0;
+    uint32_t count = 0;
+
+    bool EnsureStorage() {
+        if (data != nullptr) return true;
+        if (capacity == 0) return false;
+        data = static_cast<ElementType*>(
+            NwxAlocateHeap(static_cast<size_t>(capacity) * sizeof(ElementType)));
+        if (data == nullptr) return false;
+        for (uint32_t i = 0; i < capacity; ++i) new (&data[i]) ElementType();
+        return true;
+    }
+
+public:
+    // Allocation is lazy so a global ring can be constructed before Nwxinit.
+    explicit RingArray(uint32_t maxElements) : capacity(maxElements) {}
+    RingArray(const RingArray&) = delete;
+    RingArray& operator=(const RingArray&) = delete;
+
+    ~RingArray() {
+        if (data == nullptr) return;
+        for (uint32_t i = 0; i < capacity; ++i) data[i].~ElementType();
+        NwxFreeHeap(data);
+        data = nullptr;
+    }
+
+    bool Push(const ElementType& item) {
+        if (count == capacity || !EnsureStorage()) return false;
+        data[head] = item;
+        head = (head + 1) % capacity;
+        ++count;
+        return true;
+    }
+
+    bool Push(ElementType&& item) {
+        if (count == capacity || !EnsureStorage()) return false;
+        data[head] = std::move(item);
+        head = (head + 1) % capacity;
+        ++count;
+        return true;
+    }
+
+    bool Pop(ElementType& outItem) {
+        if (count == 0 || !EnsureStorage()) return false;
+        outItem = std::move(data[tail]);
+        data[tail] = ElementType{};
+        tail = (tail + 1) % capacity;
+        --count;
+        return true;
+    }
+
+    uint32_t Size() const { return count; }
+    uint32_t Capacity() const { return capacity; }
 };

@@ -1,6 +1,5 @@
 #include "Engine/fxaa.hpp"
-#include "Core/winApi32.hpp"
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 
 #include <array>
 #include <string>
@@ -265,9 +264,9 @@ static void createDescriptor(FxaaPass& fxaa, VkDevice device) {
 // ============================================================
 
 static void createFxaaPipeline(FxaaPass& fxaa, VkDevice device) {
-    auto vertCode = Shejdercompile(nwx::NwxReadFile("src/shaders/fxaa.vert"),
+    auto vertCode = Shejdercompile(NwxReadFile("src/shaders/fxaa.vert"),
                                    shaderc_vertex_shader, "fxaa.vert");
-    auto fragCode = Shejdercompile(nwx::NwxReadFile("src/shaders/fxaa.frag"),
+    auto fragCode = Shejdercompile(NwxReadFile("src/shaders/fxaa.frag"),
                                    shaderc_fragment_shader, "fxaa.frag");
 
     VkShaderModule vertModule = createShaderModule(vertCode, device);

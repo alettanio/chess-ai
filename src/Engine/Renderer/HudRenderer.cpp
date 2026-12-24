@@ -1,7 +1,6 @@
 #include "Engine/Engine.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
-#include "Core/winApi32.hpp"
-#include "Core/Logger.hpp"
+#include "Core/Core.h"
 
 /**
  * @brief Records the HUD as a second pipeline in the active render pass.
@@ -53,9 +52,9 @@ void BppEngine::recordHudPass(VkCommandBuffer commandBuffer) {
  * @remarks The fragment shader receives the interpolated vertex color.
  */
 void BppEngine::createHudPipeline() {
-    const auto vertexCode = Shejdercompile(nwx::NwxReadFile("src/shaders/shader_hud.vert"),
+    const auto vertexCode = Shejdercompile(NwxReadFile("src/shaders/shader_hud.vert"),
                                            shaderc_vertex_shader, "src/shaders/shader_hud.vert");
-    const auto fragmentCode = Shejdercompile(nwx::NwxReadFile("src/shaders/shader_hud.frag"),
+    const auto fragmentCode = Shejdercompile(NwxReadFile("src/shaders/shader_hud.frag"),
                                              shaderc_fragment_shader, "src/shaders/shader_hud.frag");
     const VkShaderModule vertexModule = createShaderModule(vertexCode, device);
     const VkShaderModule fragmentModule = createShaderModule(fragmentCode, device);

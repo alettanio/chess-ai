@@ -27,7 +27,7 @@ global iboxImpl
 global DefultEvent
 global FindBinding
 global k_MouseDOWN, k_MouseUP, k_MouseMove
-global k_WindowSize, k_WindowEnterResize, k_WindowExitResize, k_WindowResize
+global k_WindowSize, k_WindowEnterResize, k_WindowExitResize, k_WindowResize, k_WindowClose
 
 ; FindBinding: rcx = TBindingTable*, edx = 32-bit key.
 ; Returns the matching Entry* in rax, or zero. Entry layout is Key +0,

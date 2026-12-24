@@ -1,7 +1,5 @@
 #include "PWidget/TextEngine.hpp"
-#include "Core/winApi32.hpp"
-#include "Core/Logger.hpp"
-#include "Core/Functions.hpp"
+#include "Core/Core.h"
 #include <glm/gtc/packing.hpp>
 #include <algorithm>
 #include <cstring>
@@ -172,7 +170,7 @@ FontAtlas LoadFontAtlasWithFamily(
     atlas.height = 1024;
     atlas.pixels.resize(atlas.width * atlas.height, 0x00);
 
-    atlas.fontRawData = nwx::NwxReadFile(fontPath);
+    atlas.fontRawData = NwxReadFile(fontPath);
     if (atlas.fontRawData.empty()) {
         LOG_WARN("Nie udalo sie wczytac pliku fontu: " + fontPath, true);
         return atlas;

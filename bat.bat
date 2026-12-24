@@ -11,7 +11,7 @@ chcp 65001 >nul
 set "NAME=app.exe"
 set INC=-I"src" -I"include" -I"C:\glfw-3.4\include" -I"%VULKAN_SDK%\Include" -I"third_party\glm"
 set LIBS=-L. -L"%VULKAN_SDK%\Lib" -L"C:\glfw-3.4\lib-mingw-w64"
-set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32"
+set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32 -lwinmm"
 set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32"
 
 echo [INFO] Katalog projektu: "%CD%"
@@ -135,7 +135,7 @@ if not exist event.obj (
         exit /b 1
     )
 )
-set "core_files=src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
+set "core_files=src/Core/winApi32.cpp src/Core/Logger/Logger.cpp src/Core/Functions.cpp src/Core/Events/Events.cpp"
 g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBPP_CORE_EXPORTS %core_files% event.obj -o Core.dll %INC% %LIBS% %HUD_SYS_LIBS% -Wl,--out-implib,libCore.a
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji Core.dll
@@ -207,7 +207,7 @@ exit /b 0
 :build_hudeditor
 echo.
 echo === [8] Kompilacja hudeditor.exe ===
-set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger.cpp src/Core/Functions.cpp src/Core/inputs.cpp"
+set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger/Logger.cpp src/Core/Functions.cpp src/Core/Events/Events.cpp"
 g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_HUD_EDITOR_STANDALONE -DBPP_CORE_EXPORTS -DBUILD_PANNELS_DLL -DBPP_PWIDGET_RENDERER_EXPORTS -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows %hudeditor_files% -o hudeditor.exe %INC% -luser32 -lgdi32 -lcomdlg32 -lkernel32
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji hudeditor.exe

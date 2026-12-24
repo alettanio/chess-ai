@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 #include <glm/glm.hpp>
-#include "Core/Math.hpp"
+#include "Core/Core.h"
 
 /** Vertex layout consumed by the HUD Vulkan pipeline. */
 struct Vertex_hud {

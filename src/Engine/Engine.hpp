@@ -32,6 +32,7 @@ public:
     uint32_t objectscount;
     HWND window;
 
+    uint64_t frameCounter = 0;
     VkInstance instance;
     VkSurfaceKHR surface;
     VkPhysicalDevice phyDevice;

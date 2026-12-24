@@ -6,12 +6,11 @@
 #include <glm/gtc/matrix_access.hpp>
 
 #include "Engine/Objects/Objects.hpp"
-#include "Core/winApi32.hpp"
+#include "Core/Core.h"
 #include "Engine/Engine.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include "Engine/fxaa.hpp"
 #include "TextureEngine/TextureLoader.hpp"
-#include "Core/Logger.hpp"
 
 #include <chrono>
 #include <optional>
@@ -674,7 +673,7 @@ VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities, HWND w
             return capabilities.currentExtent;
         } else {
         uint32_t width, height;
-        nwx::GetWindowSize(window, &width, &height);
+        GetWindowSize(window, &width, &height);
 
         VkExtent2D actualExtent = {
             static_cast<uint32_t>(width),
@@ -1245,7 +1244,7 @@ void BppEngine::copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width
 uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     // Read the cached BC7 file, stage its compressed blocks, upload them to a
     // sampled GPU image, then publish that image in every frame's descriptor set.
-    std::string fileData = nwx::NwxReadFile(filepath);
+    std::string fileData = NwxReadFile(filepath);
     if (fileData.size() < sizeof(int) * 2) {
         LOG_ERR("Texture file is empty or does not exist: " + filepath);
         return UINT32_MAX;   // Zero is a valid texture ID; use UINT32_MAX to signal failure.
@@ -1262,6 +1261,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
 
     // Each BC7 block covers 4x4 pixels and occupies 16 bytes; use the payload
     // size from the file rather than an uncompressed width * height * 4 estimate.
+    constexpr VkFormat kFormat = VK_FORMAT_BC7_SRGB_BLOCK;
     const size_t headerBytes = sizeof(int) * 2;
     const VkDeviceSize imageSize = static_cast<VkDeviceSize>(fileData.size() - headerBytes);
     const void* pixelData = fileData.data() + headerBytes;
@@ -1274,6 +1274,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
         return UINT32_MAX;
     }
 
+    // 1. Staging buffer.
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
     VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
     if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -1283,66 +1284,62 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
         return UINT32_MAX;
     }
 
+    auto destroyStaging = [&]() {
+        vkDestroyBuffer(device, stagingBuffer, nullptr);
+        vkFreeMemory(device, stagingBufferMemory, nullptr);
+        stagingBuffer = VK_NULL_HANDLE;
+        stagingBufferMemory = VK_NULL_HANDLE;
+    };
+
     void* data = nullptr;
-    vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data);
+    if (vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data) != VK_SUCCESS || !data) {
+        LOG_ERR("vkMapMemory failed for BC7 staging buffer: " + filepath);
+        destroyStaging();
+        return UINT32_MAX;
+    }
     memcpy(data, pixelData, static_cast<size_t>(imageSize));
     vkUnmapMemory(device, stagingBufferMemory);
 
-    VkImage textureImage = VK_NULL_HANDLE;
-    VkDeviceMemory textureImageMemory = VK_NULL_HANDLE;
-    createImage(static_cast<uint32_t>(width), static_cast<uint32_t>(height),
-                VK_FORMAT_BC7_SRGB_BLOCK, VK_IMAGE_TILING_OPTIMAL,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                textureImage, textureImageMemory);
+    // 2. GPU image from the shared heap. The handle is also the bindless texture ID.
+    const uint32_t textureID = imageHeap.create(static_cast<uint32_t>(width),
+                                                static_cast<uint32_t>(height), kFormat);
+    if (textureID == INVALID_IMAGE) {
+        LOG_ERR("ImageHeap could not create BC7 image: " + filepath);
+        destroyStaging();
+        return UINT32_MAX;
+    }
 
-    transitionImageLayout(textureImage, VK_FORMAT_BC7_SRGB_BLOCK,
+    const VkImage     textureImage     = imageHeap.image(textureID);
+    const VkImageView textureImageView = imageHeap.view(textureID);
+
+    // 3. Staging -> image.
+    transitionImageLayout(textureImage, kFormat,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copyBufferToImage(stagingBuffer, textureImage,
                       static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-    transitionImageLayout(textureImage, VK_FORMAT_BC7_SRGB_BLOCK,
+    transitionImageLayout(textureImage, kFormat,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    vkDestroyBuffer(device, stagingBuffer, nullptr);
-    vkFreeMemory(device, stagingBufferMemory, nullptr);
+    // The helpers above wait on the queue, so the staging buffer is safe to destroy here.
+    destroyStaging();
 
-    VkImageView textureImageView =
-        createImageView(textureImage, VK_FORMAT_BC7_SRGB_BLOCK, VK_IMAGE_ASPECT_COLOR_BIT);
+    // 4. Publish in the bindless array for every frame.
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    imageInfo.imageView   = textureImageView;
+    imageInfo.sampler     = textureSampler;
 
-    // Reuse an unloaded descriptor-array slot before extending the texture table.
-    uint32_t textureID = UINT32_MAX;
-    for (uint32_t i = 0; i < textureImages.size(); ++i) {
-        if (textureImages[i] == VK_NULL_HANDLE) {
-            textureID = i;
-            textureImages[i]       = textureImage;
-            textureImagesMemory[i] = textureImageMemory;
-            textureImageViews[i]   = textureImageView;
-            break;
-        }
-    }
-    if (textureID == UINT32_MAX) {
-        textureImages.push_back(textureImage);
-        textureImagesMemory.push_back(textureImageMemory);
-        textureImageViews.push_back(textureImageView);
-        textureID = static_cast<uint32_t>(textureImages.size() - 1);
-    }
+    VkWriteDescriptorSet descriptorWrite{};
+    descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    descriptorWrite.dstBinding      = 2;
+    descriptorWrite.dstArrayElement = textureID;
+    descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    descriptorWrite.descriptorCount = 1;
+    descriptorWrite.pImageInfo      = &imageInfo;
 
-    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        VkDescriptorImageInfo imageInfo{};
-        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.imageView   = textureImageView;
-        imageInfo.sampler     = textureSampler;
-
-        VkWriteDescriptorSet descriptorWrite{};
-        descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrite.dstSet          = descriptorSets[i];
-        descriptorWrite.dstBinding      = 2;
-        descriptorWrite.dstArrayElement = textureID;
-        descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        descriptorWrite.descriptorCount = 1;
-        descriptorWrite.pImageInfo      = &imageInfo;
-
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        descriptorWrite.dstSet = descriptorSets[i];
         vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
     }
 
@@ -1352,20 +1349,7 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
 
 // Release a texture's GPU image resources while preserving all other texture IDs.
 void BppEngine::unloadTextureFromGPU(uint32_t textureID) {
-    if (textureID >= textureImages.size() || textureImages[textureID] == VK_NULL_HANDLE) {
-        return; // The requested slot is invalid or has already been released.
-    }
-
-    // Destroy the view before the image and its backing memory.
-    vkDestroyImageView(device, textureImageViews[textureID], nullptr);
-    vkDestroyImage(device, textureImages[textureID], nullptr);
-    vkFreeMemory(device, textureImagesMemory[textureID], nullptr);
-
-    // Keep the slot in place: erasing it would shift later texture IDs and
-    // invalidate object data and descriptors that already refer to those IDs.
-    textureImages[textureID] = VK_NULL_HANDLE;
-    textureImageViews[textureID] = VK_NULL_HANDLE;
-    textureImagesMemory[textureID] = VK_NULL_HANDLE;
+    imageHeap.retire(textureID, frameCounter);
 }
 
 void BppEngine::createDescriptorSets() {
@@ -1630,7 +1614,7 @@ void BppEngine::cleanup() {
     vkDestroySurfaceKHR(instance, surface, nullptr);
     vkDestroyInstance(instance, nullptr);
 
-    nwx::NwxDestroyWindow(window);
+    NwxDestroyWindow(window);
 }
 
 //end

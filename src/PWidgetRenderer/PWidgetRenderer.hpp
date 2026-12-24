@@ -19,7 +19,7 @@
 #include <memory>
 #include "PWidget/Pannels.hpp"
 #include "PWidgetRenderer/Types.hpp"
-#include "Core/Functions.hpp"
+#include "Core/Core.h"
 
 namespace BPP {
 namespace PWidgetRenderer {
