@@ -1,8 +1,53 @@
 #pragma once
 
+/*
+ * BPP input/event system (Unreal-style front end over event.asm).
+ *
+ *   WindowProc (event.asm)  --PushRing-->  Events ring (24-byte Eventpointer)
+ *   NwxPollEvents -> DispatchPendingEvents (C++) pops each event, updates the
+ *   input state and calls DefultEvent (event.asm), which looks the event up in
+ *   EventBindings and calls BroadcastFunc / BroadcastMouseFunc /
+ *   BroadcastWindowFunc for the matching delegate.
+ *
+ * High-level usage (similar to UInputComponent / UInputSettings):
+ *
+ *   class APlayer {
+ *   public:
+ *       FInputComponent Input;              // unbinds everything in its destructor
+ *
+ *       void SetupInput() {
+ *           Input.BindKey(EKeys::Escape, IE_Pressed, this, &APlayer::Quit);
+ *           Input.BindKey(FInputChord(EModifierKey::Control, EKeys::S), IE_Pressed,
+ *                         this, &APlayer::Save);
+ *           Input.BindMouseButton(EKeys::LeftMouseButton, IE_Pressed, this, &APlayer::Click);
+ *           Input.BindMouseMove(this, &APlayer::Look);
+ *           Input.BindWindowEvent(EWindowEvent::Close, this, &APlayer::OnClose);
+ *
+ *           FInputSettings::AddActionMapping("Jump", EKeys::SpaceBar);
+ *           Input.BindAction("Jump", IE_Pressed, this, &APlayer::Jump);
+ *
+ *           FInputSettings::AddAxisMapping("MoveForward", EKeys::W,  1.0f);
+ *           FInputSettings::AddAxisMapping("MoveForward", EKeys::S, -1.0f);
+ *           Input.BindAxis("MoveForward", this, &APlayer::MoveForward);   // every frame
+ *
+ *           Input.BindKey(EKeys::F1, IE_Pressed, [] { LOG_OUT("F1", false); });
+ *       }
+ *       void Quit(); void Save(); void Jump();
+ *       void Click(int32_t x, int32_t y); void Look(int32_t x, int32_t y);
+ *       void OnClose(uint64_t data); void MoveForward(float value);
+ *   };
+ *
+ * Key bindings match modifiers exactly (Ctrl+S does not fire a plain S binding).
+ * Caps Lock is ignored by the dispatcher.
+ */
+
 #include <cstdint>
 #include <cstddef>
 #include <new>
+#include <memory>
+#include <string>
+#include <vector>
+#include <functional>
 #include <type_traits>
 #include "Core/Core.h"
 
@@ -17,27 +62,19 @@
 #undef XBUTTON2
 #endif
 
-/** Modifier and key-state bits shared by the legacy and event APIs. */
-enum class InputFlags : uint8_t {
-    NONE = 0,
-    KEY = 1 << 0,
-    SHIFT = 1 << 1,
-    CONTROL = 1 << 2,
-    ALT = 1 << 3,
-    CAPSLOCK = 1 << 4,
-    KEY_UP = 1 << 7,
+// ============================================================================
+//  Low level layer (layouts shared with event.asm, do not change)
+// ============================================================================
 
-    SHIFT_CONTROL = (1 << 1) | (1 << 2),
-    SHIFT_ALT = (1 << 1) | (1 << 3),
-    CONTROL_ALT = (1 << 2) | (1 << 3),
-    SHIFT_CONTROL_ALT = (1 << 1) | (1 << 2) | (1 << 3),
-    CAPSLOCK_SHIFT = (1 << 4) | (1 << 1),
-    CAPSLOCK_CONTROL = (1 << 4) | (1 << 2),
-    CAPSLOCK_ALT = (1 << 4) | (1 << 3),
-    CAPSLOCK_SHIFT_CONTROL = (1 << 4) | (1 << 1) | (1 << 2),
-    CAPSLOCK_SHIFT_ALT = (1 << 4) | (1 << 1) | (1 << 3),
-    CAPSLOCK_CONTROL_ALT = (1 << 4) | (1 << 2) | (1 << 3),
-    CAPSLOCK_SHIFT_CONTROL_ALT = (1 << 4) | (1 << 1) | (1 << 2) | (1 << 3),
+/** Modifier and key-state bits; identical to the asm `modstate` bits. */
+enum class InputFlags : uint8_t {
+    NONE     = 0,
+    KEY      = 1 << 0,
+    SHIFT    = 1 << 1,
+    CONTROL  = 1 << 2,
+    ALT      = 1 << 3,
+    CAPSLOCK = 1 << 4,
+    KEY_UP   = 1 << 7,
 };
 
 constexpr InputFlags operator|(InputFlags lhs, InputFlags rhs) noexcept {
@@ -47,39 +84,24 @@ constexpr InputFlags operator&(InputFlags lhs, InputFlags rhs) noexcept {
     return static_cast<InputFlags>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
 }
 
-using InputType = InputFlags;
-
-/** Virtual-key or mouse-button identifier. */
+/** Win32 virtual-key / mouse-button code (mouse buttons use VK_xBUTTON values). */
 enum class InputValue : uint8_t {
     NONE = 0,
-    LBUTTON = 1,
-    RBUTTON = 2,
-    MBUTTON = 4,
-    XBUTTON1 = 5,
-    XBUTTON2 = 6,
-    BACK = 8,
-    TAB = 9,
-    RETURN = 13,
-    PAUSE = 19,
-    ESC = 27,
-    SPACE = 32,
-    PRIOR = 33,
-    NEXT = 34,
-    END = 35,
-    HOME = 36,
-    LEFT = 37,
-    UP = 38,
-    RIGHT = 39,
-    DOWN = 40,
-    SNAPSHOT = 44,
-    INSERT = 45,
-    DEL = 46,
+    LBUTTON = 1, RBUTTON = 2, MBUTTON = 4, XBUTTON1 = 5, XBUTTON2 = 6,
+    BACK = 8, TAB = 9, RETURN = 13,
+    SHIFT = 16, CONTROL = 17, MENU = 18, PAUSE = 19, CAPITAL = 20,
+    ESC = 27, SPACE = 32,
+    PRIOR = 33, NEXT = 34, END = 35, HOME = 36,
+    LEFT = 37, UP = 38, RIGHT = 39, DOWN = 40,
+    SNAPSHOT = 44, INSERT = 45, DEL = 46,
     K_0 = 48, K_1 = 49, K_2 = 50, K_3 = 51, K_4 = 52,
     K_5 = 53, K_6 = 54, K_7 = 55, K_8 = 56, K_9 = 57,
     A = 65, B = 66, C = 67, D = 68, E = 69, F = 70, G = 71,
     H = 72, I = 73, J = 74, K = 75, L = 76, M = 77, N = 78,
     O = 79, P = 80, Q = 81, R = 82, S = 83, T = 84, U = 85,
     V = 86, W = 87, X = 88, Y = 89, Z = 90,
+    NUMPAD0 = 96, NUMPAD1 = 97, NUMPAD2 = 98, NUMPAD3 = 99, NUMPAD4 = 100,
+    NUMPAD5 = 101, NUMPAD6 = 102, NUMPAD7 = 103, NUMPAD8 = 104, NUMPAD9 = 105,
     F1 = 112, F2 = 113, F3 = 114, F4 = 115, F5 = 116, F6 = 117,
     F7 = 118, F8 = 119, F9 = 120, F10 = 121, F11 = 122, F12 = 123,
     OEM_1 = 186, OEM_PLUS = 187, OEM_COMMA = 188, OEM_MINUS = 189,
@@ -87,17 +109,7 @@ enum class InputValue : uint8_t {
     OEM_5 = 220, OEM_6 = 221, OEM_7 = 222,
 };
 
-/** Compact legacy input message: two bytes, with the original field names. */
-struct InputMsg {
-    InputFlags type = InputFlags::NONE;
-    InputValue value = InputValue::NONE;
-
-    bool operator==(const InputMsg& other) const {
-        return type == other.type && value == other.value;
-    }
-};
-
-/** Keyboard binding: modifier/event bits in flags and key/button in value. */
+/** Keyboard binding key: flags (KEY/KEY_UP + modifiers) and virtual key. */
 struct InputEvent {
     InputFlags flags = InputFlags::NONE;
     InputValue value = InputValue::NONE;
@@ -107,16 +119,12 @@ struct InputEvent {
     }
 };
 
-struct MouseState {
-    int32_t x = 0;
-    int32_t y = 0;
-    uint8_t buttons = 0;
-};
-
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FUNC);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_PARAMS(FMouseFUNC, int32_t, int32_t);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_PARAMS(FWindowFUNC, uint64_t);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_PARAMS(FAxisFUNC, float);
 
+/** Event type byte written by event.asm (index into its `types` jump table). */
 enum EventType : uint8_t {
     Null = 0,
     KeyBoardDOWN = 1,
@@ -131,7 +139,15 @@ enum EventType : uint8_t {
     WindowResize = 22,
 };
 
-/** Layout shared with event.asm: type +0, code +4, data +8, Timestamp +16. */
+/**
+ * Ring element written by PushRing: type +0, code +4, data +8, Timestamp +16.
+ *  KeyBoardDOWN/UP : data = virtual key (wParam & 0xFFFF)
+ *  MouseDOWN/UP    : data = button | x << 16 | y << 32
+ *  MouseMove       : data = x | y << 16
+ *  WindowSize      : data = WM_SIZE wParam (SIZE_RESTORED, SIZE_MINIMIZED, ...)
+ *  WindowResize    : data = left | top << 16 | right << 32 | bottom << 48,
+ *                    code = WM_SIZING edge
+ */
 struct Eventpointer {
     EventType type = Null;
     uint32_t code = 0;
@@ -144,14 +160,19 @@ static_assert(offsetof(Eventpointer, data) == 8, "Invalid Eventpointer::data off
 static_assert(offsetof(Eventpointer, Timestamp) == 16, "Invalid Eventpointer::Timestamp offset");
 static_assert(sizeof(Eventpointer) == 24, "Eventpointer must remain 24 bytes");
 
-struct InputEventHash {
-    size_t operator()(const InputEvent& event) const {
-        return (static_cast<size_t>(static_cast<uint8_t>(event.flags)) << 8) |
-               static_cast<size_t>(static_cast<uint8_t>(event.value));
-    }
+/** Ring read by PushRing: Data +0, Capacity +8, Head +12, Tail +16. */
+struct FEventRing {
+    Eventpointer* Data;
+    uint32_t Capacity;
+    uint32_t Head;      // written by event.asm
+    uint32_t Tail;      // written by DispatchPendingEvents
 };
 
-/** A binding table whose first member is TArray; NASM reads Data/ArrayNum. */
+static_assert(offsetof(FEventRing, Capacity) == 8, "FEventRing::Capacity must be at +8");
+static_assert(offsetof(FEventRing, Head) == 12, "FEventRing::Head must be at +12");
+static_assert(offsetof(FEventRing, Tail) == 16, "FEventRing::Tail must be at +16");
+
+/** A binding table whose only member is TArray; event.asm reads Data/ArrayNum. */
 template<typename DelegateType>
 class TBindingTable {
 private:
@@ -190,6 +211,7 @@ public:
     TBindingTable& operator=(const TBindingTable&) = delete;
     ~TBindingTable() { Empty(); }
 
+    /** Returns the delegate for key, creating it when missing. */
     DelegateType* Add(uint32_t key) {
         if (DelegateType* existing = FindBinding(key)) return existing;
         DelegateType* func = new (std::nothrow) DelegateType();
@@ -200,7 +222,6 @@ public:
         }
         return func;
     }
-
     DelegateType* Add(const InputEvent& event) { return Add(MakeKey(event)); }
 
     DelegateType* FindBinding(uint32_t key) const {
@@ -223,14 +244,16 @@ public:
         for (int32_t i = 0; i < Entries.num(); ++i) delete Entries[i].Func;
         Entries.empty();
     }
+
+    int32_t Num() const { return Entries.num(); }
 };
 
-/** Keyboard, mouse and window bindings occupy +0, +16 and +32 respectively. */
+/** Keyboard, mouse and window tables at +0, +16 and +32 (read by event.asm). */
 class KeyMapfinder {
 public:
-    TBindingTable<FUNC> Keyboard;
-    TBindingTable<FMouseFUNC> Mouse;
-    TBindingTable<FWindowFUNC> Window;
+    TBindingTable<FUNC> Keyboard;      // key = flags << 8 | vk
+    TBindingTable<FMouseFUNC> Mouse;   // key = EventType << 16 | button
+    TBindingTable<FWindowFUNC> Window; // key = EventType
 
     KeyMapfinder() = default;
     KeyMapfinder(const KeyMapfinder&) = delete;
@@ -241,34 +264,7 @@ public:
         return (static_cast<uint32_t>(type) << 16) | button;
     }
 
-    FUNC* Add(const InputEvent& event) { return Keyboard.Add(event); }
-    FMouseFUNC* AddMouse(EventType type, uint16_t button = 0) {
-        return Mouse.Add(MouseKey(type, button));
-    }
-    FWindowFUNC* AddWindow(EventType type) {
-        return Window.Add(static_cast<uint32_t>(type));
-    }
-
-    FUNC* FindBinding(const InputEvent& event) const { return Keyboard.FindBinding(event); }
-    FMouseFUNC* FindBinding(EventType type, uint16_t button) const {
-        return Mouse.FindBinding(MouseKey(type, button));
-    }
-    FWindowFUNC* FindBinding(EventType type) const {
-        return Window.FindBinding(static_cast<uint32_t>(type));
-    }
-
-    void Remove(const InputEvent& event) { Keyboard.Remove(event); }
-    void RemoveMouse(EventType type, uint16_t button = 0) {
-        Mouse.Remove(MouseKey(type, button));
-    }
-    void RemoveWindow(EventType type) { Window.Remove(static_cast<uint32_t>(type)); }
     void Empty() { Keyboard.Empty(); Mouse.Empty(); Window.Empty(); }
-
-    // Lower-case aliases keep the first Events.hpp draft source-compatible.
-    FUNC* add(const InputEvent& event) { return Add(event); }
-    FUNC* find(const InputEvent& event) const { return FindBinding(event); }
-    void remove(const InputEvent& event) { Remove(event); }
-    void empty() { Empty(); }
 };
 
 static_assert(sizeof(TBindingTable<FUNC>) == 16, "Unexpected binding table size");
@@ -278,58 +274,509 @@ static_assert(offsetof(KeyMapfinder, Window) == 32, "Window table must be at +32
 
 extern "C" {
     extern INPUTS_API KeyMapfinder EventBindings;
-}
+    extern INPUTS_API uint8_t windowshuldclose;
+    extern INPUTS_API uint8_t minimalized;
+    extern INPUTS_API uint8_t boundssize;
 
-inline FUNC* AddKeyBinding(const InputEvent& event) { return EventBindings.Add(event); }
-inline FMouseFUNC* AddMouseBinding(EventType type, uint16_t button = 0) {
-    return EventBindings.AddMouse(type, button);
-}
-inline FWindowFUNC* AddWindowBinding(EventType type) {
-    return EventBindings.AddWindow(type);
-}
-inline FUNC* FindBinding(const InputEvent& event) { return EventBindings.FindBinding(event); }
-inline FMouseFUNC* FindBinding(EventType type, uint16_t button) {
-    return EventBindings.FindBinding(type, button);
-}
-inline FWindowFUNC* FindBinding(EventType type) { return EventBindings.FindBinding(type); }
-
-extern "C" {
+    // event.asm
     INPUTS_API uint32_t DefultEvent(const Eventpointer* event, KeyMapfinder* map);
-    INPUTS_API void PushInputEvent(uint64_t type, uint64_t eventFlags, uint64_t data);
-    INPUTS_API void PushWindowEvent(uint64_t type, uint64_t data);
+    INPUTS_API void TranslateEvent(Eventpointer& event);
+
+    // Called by event.asm for a matched binding.
     INPUTS_API void BroadcastFunc(FUNC* func);
     INPUTS_API void BroadcastMouseFunc(FMouseFUNC* func, int32_t x, int32_t y);
     INPUTS_API void BroadcastWindowFunc(FWindowFUNC* func, uint64_t data);
-    INPUTS_API void TranslateEvent(Eventpointer& event);
 }
 
-bool DispatchEvent(Eventpointer& event, HANDLE window = nullptr);
-void DispatchPendingEvents();
+/** Pops every queued event and dispatches it; called by NwxPollEvents. */
+INPUTS_API void DispatchPendingEvents();
 
-/** Original BPP::inputs API, backed by the same EventBindings registry. */
 namespace BPP {
     namespace inputs {
-        using InputType = ::InputFlags;
-        using InputFlags = ::InputFlags;
-        using InputValue = ::InputValue;
-        using InputMsg = ::InputMsg;
-        using InputEvent = ::InputEvent;
-        using MouseState = ::MouseState;
-        using EventType = ::EventType;
-        using Eventpointer = ::Eventpointer;
-        using KeyMapfinder = ::KeyMapfinder;
-        using FUNC = ::FUNC;
-        using FMouseFUNC = ::FMouseFUNC;
-        using FWindowFUNC = ::FWindowFUNC;
-
-        extern "C" {
-            extern INPUTS_API TArray<InputMsg> keys;
-        }
-        extern "C" INPUTS_API void PushInput(uint8_t value, uint8_t type);
-        INPUTS_API void GetInput(bool get, InputMsg* a = nullptr);
-        INPUTS_API void SetInputKF(FUNC func, InputMsg key);
+        /** Resets the input state; called by NwxCreateWindow. */
         INPUTS_API void InitInput();
-        INPUTS_API void SetMousePosition(int32_t x, int32_t y, uint8_t buttons = 0);
-        INPUTS_API MouseState GetMouseState();
     }
 }
+
+// ============================================================================
+//  Unreal-style layer
+// ============================================================================
+
+/** A keyboard key or mouse button (like Unreal's FKey). */
+struct FKey {
+    InputValue Value = InputValue::NONE;
+
+    constexpr FKey() = default;
+    constexpr FKey(InputValue InValue) : Value(InValue) {}
+
+    constexpr uint8_t GetCode() const { return static_cast<uint8_t>(Value); }
+    constexpr bool IsValid() const { return Value != InputValue::NONE; }
+    constexpr bool IsMouseButton() const {
+        return Value == InputValue::LBUTTON || Value == InputValue::RBUTTON ||
+               Value == InputValue::MBUTTON || Value == InputValue::XBUTTON1 ||
+               Value == InputValue::XBUTTON2;
+    }
+    constexpr bool IsModifierKey() const {
+        return Value == InputValue::SHIFT || Value == InputValue::CONTROL ||
+               Value == InputValue::MENU;
+    }
+    constexpr bool operator==(FKey Other) const { return Value == Other.Value; }
+    constexpr bool operator!=(FKey Other) const { return Value != Other.Value; }
+};
+
+namespace EKeys {
+    inline constexpr FKey Invalid{InputValue::NONE};
+
+    inline constexpr FKey LeftMouseButton{InputValue::LBUTTON};
+    inline constexpr FKey RightMouseButton{InputValue::RBUTTON};
+    inline constexpr FKey MiddleMouseButton{InputValue::MBUTTON};
+    inline constexpr FKey ThumbMouseButton{InputValue::XBUTTON1};
+    inline constexpr FKey ThumbMouseButton2{InputValue::XBUTTON2};
+
+    inline constexpr FKey BackSpace{InputValue::BACK};
+    inline constexpr FKey Tab{InputValue::TAB};
+    inline constexpr FKey Enter{InputValue::RETURN};
+    inline constexpr FKey Shift{InputValue::SHIFT};
+    inline constexpr FKey Control{InputValue::CONTROL};
+    inline constexpr FKey Alt{InputValue::MENU};
+    inline constexpr FKey Pause{InputValue::PAUSE};
+    inline constexpr FKey CapsLock{InputValue::CAPITAL};
+    inline constexpr FKey Escape{InputValue::ESC};
+    inline constexpr FKey SpaceBar{InputValue::SPACE};
+    inline constexpr FKey PageUp{InputValue::PRIOR};
+    inline constexpr FKey PageDown{InputValue::NEXT};
+    inline constexpr FKey End{InputValue::END};
+    inline constexpr FKey Home{InputValue::HOME};
+    inline constexpr FKey Left{InputValue::LEFT};
+    inline constexpr FKey Up{InputValue::UP};
+    inline constexpr FKey Right{InputValue::RIGHT};
+    inline constexpr FKey Down{InputValue::DOWN};
+    inline constexpr FKey PrintScreen{InputValue::SNAPSHOT};
+    inline constexpr FKey Insert{InputValue::INSERT};
+    inline constexpr FKey Delete{InputValue::DEL};
+
+    inline constexpr FKey Zero{InputValue::K_0};
+    inline constexpr FKey One{InputValue::K_1};
+    inline constexpr FKey Two{InputValue::K_2};
+    inline constexpr FKey Three{InputValue::K_3};
+    inline constexpr FKey Four{InputValue::K_4};
+    inline constexpr FKey Five{InputValue::K_5};
+    inline constexpr FKey Six{InputValue::K_6};
+    inline constexpr FKey Seven{InputValue::K_7};
+    inline constexpr FKey Eight{InputValue::K_8};
+    inline constexpr FKey Nine{InputValue::K_9};
+
+    inline constexpr FKey A{InputValue::A}; inline constexpr FKey B{InputValue::B};
+    inline constexpr FKey C{InputValue::C}; inline constexpr FKey D{InputValue::D};
+    inline constexpr FKey E{InputValue::E}; inline constexpr FKey F{InputValue::F};
+    inline constexpr FKey G{InputValue::G}; inline constexpr FKey H{InputValue::H};
+    inline constexpr FKey I{InputValue::I}; inline constexpr FKey J{InputValue::J};
+    inline constexpr FKey K{InputValue::K}; inline constexpr FKey L{InputValue::L};
+    inline constexpr FKey M{InputValue::M}; inline constexpr FKey N{InputValue::N};
+    inline constexpr FKey O{InputValue::O}; inline constexpr FKey P{InputValue::P};
+    inline constexpr FKey Q{InputValue::Q}; inline constexpr FKey R{InputValue::R};
+    inline constexpr FKey S{InputValue::S}; inline constexpr FKey T{InputValue::T};
+    inline constexpr FKey U{InputValue::U}; inline constexpr FKey V{InputValue::V};
+    inline constexpr FKey W{InputValue::W}; inline constexpr FKey X{InputValue::X};
+    inline constexpr FKey Y{InputValue::Y}; inline constexpr FKey Z{InputValue::Z};
+
+    inline constexpr FKey NumPadZero{InputValue::NUMPAD0};
+    inline constexpr FKey NumPadOne{InputValue::NUMPAD1};
+    inline constexpr FKey NumPadTwo{InputValue::NUMPAD2};
+    inline constexpr FKey NumPadThree{InputValue::NUMPAD3};
+    inline constexpr FKey NumPadFour{InputValue::NUMPAD4};
+    inline constexpr FKey NumPadFive{InputValue::NUMPAD5};
+    inline constexpr FKey NumPadSix{InputValue::NUMPAD6};
+    inline constexpr FKey NumPadSeven{InputValue::NUMPAD7};
+    inline constexpr FKey NumPadEight{InputValue::NUMPAD8};
+    inline constexpr FKey NumPadNine{InputValue::NUMPAD9};
+
+    inline constexpr FKey F1{InputValue::F1};   inline constexpr FKey F2{InputValue::F2};
+    inline constexpr FKey F3{InputValue::F3};   inline constexpr FKey F4{InputValue::F4};
+    inline constexpr FKey F5{InputValue::F5};   inline constexpr FKey F6{InputValue::F6};
+    inline constexpr FKey F7{InputValue::F7};   inline constexpr FKey F8{InputValue::F8};
+    inline constexpr FKey F9{InputValue::F9};   inline constexpr FKey F10{InputValue::F10};
+    inline constexpr FKey F11{InputValue::F11}; inline constexpr FKey F12{InputValue::F12};
+
+    inline constexpr FKey Semicolon{InputValue::OEM_1};
+    inline constexpr FKey Equals{InputValue::OEM_PLUS};
+    inline constexpr FKey Comma{InputValue::OEM_COMMA};
+    inline constexpr FKey Hyphen{InputValue::OEM_MINUS};
+    inline constexpr FKey Period{InputValue::OEM_PERIOD};
+    inline constexpr FKey Slash{InputValue::OEM_2};
+    inline constexpr FKey Tilde{InputValue::OEM_3};
+    inline constexpr FKey LeftBracket{InputValue::OEM_4};
+    inline constexpr FKey Backslash{InputValue::OEM_5};
+    inline constexpr FKey RightBracket{InputValue::OEM_6};
+    inline constexpr FKey Apostrophe{InputValue::OEM_7};
+}
+
+/** Pressed / released, like Unreal's EInputEvent. */
+enum EInputEvent : uint8_t {
+    IE_Pressed = 0,
+    IE_Released = 1,
+};
+
+namespace EModifierKey {
+    enum Type : uint32_t {
+        None    = 0,
+        Shift   = 1 << 0,
+        Control = 1 << 1,
+        Alt     = 1 << 2,
+    };
+}
+
+/** Key plus required modifiers (like Unreal's FInputChord). */
+struct FInputChord {
+    FKey Key;
+    bool bShift = false;
+    bool bCtrl = false;
+    bool bAlt = false;
+
+    constexpr FInputChord() = default;
+    constexpr FInputChord(FKey InKey, bool InShift = false, bool InCtrl = false, bool InAlt = false)
+        : Key(InKey), bShift(InShift), bCtrl(InCtrl), bAlt(InAlt) {}
+    constexpr FInputChord(uint32_t Modifiers, FKey InKey)
+        : Key(InKey),
+          bShift((Modifiers & EModifierKey::Shift) != 0),
+          bCtrl((Modifiers & EModifierKey::Control) != 0),
+          bAlt((Modifiers & EModifierKey::Alt) != 0) {}
+
+    constexpr bool operator==(const FInputChord& O) const {
+        return Key == O.Key && bShift == O.bShift && bCtrl == O.bCtrl && bAlt == O.bAlt;
+    }
+};
+
+/** Window events that can be bound; values equal EventType. */
+enum class EWindowEvent : uint8_t {
+    Close       = WindowClose,        // WM_CLOSE    (data = 0)
+    Size        = WindowSize,         // WM_SIZE     (data = SIZE_* flag)
+    EnterResize = WindowEnterResize,  // WM_ENTERSIZEMOVE
+    ExitResize  = WindowExitResize,   // WM_EXITSIZEMOVE
+    Resizing    = WindowResize,       // WM_SIZING   (data = packed rect, see DecodeResizeRect)
+};
+
+struct FWindowRect {
+    int16_t Left = 0, Top = 0, Right = 0, Bottom = 0;
+};
+
+/** Unpacks the rectangle stored by event.asm for EWindowEvent::Resizing. */
+inline FWindowRect DecodeResizeRect(uint64_t Data) {
+    FWindowRect R;
+    R.Left   = static_cast<int16_t>(Data & 0xFFFFu);
+    R.Top    = static_cast<int16_t>((Data >> 16) & 0xFFFFu);
+    R.Right  = static_cast<int16_t>((Data >> 32) & 0xFFFFu);
+    R.Bottom = static_cast<int16_t>((Data >> 48) & 0xFFFFu);
+    return R;
+}
+
+/** Identifies one binding created by an FInputComponent; 0 = invalid. */
+struct FInputBindingHandle {
+    uint32_t Id = 0;
+    bool IsValid() const { return Id != 0; }
+};
+
+class FInputBinding; // implementation detail (Events.cpp)
+
+/**
+ * Owns a set of bindings, like Unreal's UInputComponent. All bindings are
+ * removed when the component is destroyed, so binding `this` is safe as long
+ * as the component is a member of the bound object.
+ */
+class INPUTS_API FInputComponent {
+public:
+    FInputComponent();
+    ~FInputComponent();
+    FInputComponent(const FInputComponent&) = delete;
+    FInputComponent& operator=(const FInputComponent&) = delete;
+
+    // ---- keys (keyboard or mouse button), callback: void() -------------------
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindKey(const FInputChord& Chord, EInputEvent Event,
+                                UserClass* Object, MethodPtr Method) {
+        return BindKeyImpl(Chord, Event, Object, [Object, Method] { (Object->*Method)(); });
+    }
+    FInputBindingHandle BindKey(const FInputChord& Chord, EInputEvent Event,
+                                std::function<void()> Func) {
+        return BindKeyImpl(Chord, Event, nullptr, std::move(Func));
+    }
+
+    // ---- mouse buttons with cursor position, callback: void(int32 x, int32 y) -
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindMouseButton(FKey Button, EInputEvent Event,
+                                        UserClass* Object, MethodPtr Method) {
+        return BindMouseButtonImpl(Button, Event, Object,
+            [Object, Method](int32_t X, int32_t Y) { (Object->*Method)(X, Y); });
+    }
+    FInputBindingHandle BindMouseButton(FKey Button, EInputEvent Event,
+                                        std::function<void(int32_t, int32_t)> Func) {
+        return BindMouseButtonImpl(Button, Event, nullptr, std::move(Func));
+    }
+
+    // ---- mouse movement, callback: void(int32 x, int32 y) ---------------------
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindMouseMove(UserClass* Object, MethodPtr Method) {
+        return BindMouseMoveImpl(Object,
+            [Object, Method](int32_t X, int32_t Y) { (Object->*Method)(X, Y); });
+    }
+    FInputBindingHandle BindMouseMove(std::function<void(int32_t, int32_t)> Func) {
+        return BindMouseMoveImpl(nullptr, std::move(Func));
+    }
+
+    // ---- window events, callback: void(uint64 data) ---------------------------
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindWindowEvent(EWindowEvent Event, UserClass* Object, MethodPtr Method) {
+        return BindWindowEventImpl(Event, Object,
+            [Object, Method](uint64_t Data) { (Object->*Method)(Data); });
+    }
+    FInputBindingHandle BindWindowEvent(EWindowEvent Event, std::function<void(uint64_t)> Func) {
+        return BindWindowEventImpl(Event, nullptr, std::move(Func));
+    }
+
+    // ---- named actions (see FInputSettings::AddActionMapping), void() ---------
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event,
+                                   UserClass* Object, MethodPtr Method) {
+        return BindActionImpl(ActionName, Event, Object, [Object, Method] { (Object->*Method)(); });
+    }
+    FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event,
+                                   std::function<void()> Func) {
+        return BindActionImpl(ActionName, Event, nullptr, std::move(Func));
+    }
+
+    // ---- named axes (see FInputSettings::AddAxisMapping), void(float) every frame
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindAxis(const std::string& AxisName, UserClass* Object, MethodPtr Method) {
+        return BindAxisImpl(AxisName, Object, [Object, Method](float Value) { (Object->*Method)(Value); });
+    }
+    FInputBindingHandle BindAxis(const std::string& AxisName, std::function<void(float)> Func) {
+        return BindAxisImpl(AxisName, nullptr, std::move(Func));
+    }
+
+    /** Removes one binding. Safe to call from inside a callback. */
+    bool RemoveBinding(FInputBindingHandle Handle);
+    /** Removes every binding whose callback targets Object (like RemoveAll(this)). */
+    void RemoveAll(const void* Object);
+    /** Removes every binding owned by this component. */
+    void ClearBindings();
+    int32_t GetNumBindings() const;
+
+private:
+    FInputBindingHandle BindKeyImpl(const FInputChord& Chord, EInputEvent Event,
+                                    const void* Object, std::function<void()> Func);
+    FInputBindingHandle BindMouseButtonImpl(FKey Button, EInputEvent Event, const void* Object,
+                                            std::function<void(int32_t, int32_t)> Func);
+    FInputBindingHandle BindMouseMoveImpl(const void* Object,
+                                          std::function<void(int32_t, int32_t)> Func);
+    FInputBindingHandle BindWindowEventImpl(EWindowEvent Event, const void* Object,
+                                            std::function<void(uint64_t)> Func);
+    FInputBindingHandle BindActionImpl(const std::string& ActionName, EInputEvent Event,
+                                       const void* Object, std::function<void()> Func);
+    FInputBindingHandle BindAxisImpl(const std::string& AxisName, const void* Object,
+                                     std::function<void(float)> Func);
+    FInputBindingHandle Register(std::unique_ptr<FInputBinding> Binding);
+
+    std::vector<std::unique_ptr<FInputBinding>> Bindings;
+};
+
+/** Project-wide action / axis mappings (like Unreal's UInputSettings). */
+class INPUTS_API FInputSettings {
+public:
+    /** Maps a key/chord to an action; IE_Pressed and IE_Released both fire. */
+    static void AddActionMapping(const std::string& ActionName, const FInputChord& Chord);
+    static void RemoveActionMapping(const std::string& ActionName, const FInputChord& Chord);
+    /** Maps a key to an axis; the axis value is the sum of Scale for held keys. */
+    static void AddAxisMapping(const std::string& AxisName, FKey Key, float Scale = 1.0f);
+    static void RemoveAxisMapping(const std::string& AxisName, FKey Key);
+    static void ClearMappings();
+};
+
+// ---- input state queries (valid after NwxPollEvents) ---------------------------
+INPUTS_API bool IsInputKeyDown(FKey Key);
+/** True when the key went down during the last NwxPollEvents. */
+INPUTS_API bool WasInputKeyJustPressed(FKey Key);
+/** True when the key went up during the last NwxPollEvents. */
+INPUTS_API bool WasInputKeyJustReleased(FKey Key);
+INPUTS_API void GetMousePosition(int32_t& X, int32_t& Y);
+INPUTS_API float GetInputAxisValue(const std::string& AxisName);
+/** Sets windowshuldclose; the default action for an unbound EWindowEvent::Close. */
+INPUTS_API void RequestExit();
+
+// ============================================================================
+//  16-bit event flags (bind events to free bits, test with `flags == Event::X`)
+// ============================================================================
+
+enum class EEventTagKind : uint8_t {
+    None = 0,
+    Key,
+    MouseButton,
+    MouseMove,
+    Window,
+    Action,
+};
+
+/** Identifies an event that can be bound to a bit in FEventFlags. */
+struct FEventTag {
+    EEventTagKind Kind = EEventTagKind::None;
+    FInputChord Chord{};
+    EInputEvent InputEvent = IE_Pressed;
+    EWindowEvent WindowEvent = EWindowEvent::Close;
+    std::string ActionName;
+
+    FEventTag() = default;
+    FEventTag(EWindowEvent Ev)
+        : Kind(EEventTagKind::Window), WindowEvent(Ev) {}
+    FEventTag(FKey Key, EInputEvent Ev = IE_Pressed)
+        : Kind(Key.IsMouseButton() ? EEventTagKind::MouseButton : EEventTagKind::Key),
+          Chord(Key), InputEvent(Ev) {}
+    FEventTag(const FInputChord& InChord, EInputEvent Ev = IE_Pressed)
+        : Kind(InChord.Key.IsMouseButton() ? EEventTagKind::MouseButton : EEventTagKind::Key),
+          Chord(InChord), InputEvent(Ev) {}
+
+    static FEventTag MakeWindow(EWindowEvent Ev) {
+        return FEventTag(Ev);
+    }
+    static FEventTag MakeKey(const FInputChord& InChord, EInputEvent Ev = IE_Pressed) {
+        FEventTag T;
+        T.Kind = EEventTagKind::Key;
+        T.Chord = InChord;
+        T.InputEvent = Ev;
+        return T;
+    }
+    static FEventTag MakeMouseButton(FKey Button, EInputEvent Ev = IE_Pressed) {
+        FEventTag T;
+        T.Kind = EEventTagKind::MouseButton;
+        T.Chord = FInputChord(Button);
+        T.InputEvent = Ev;
+        return T;
+    }
+    static FEventTag MakeMouseMove() {
+        FEventTag T;
+        T.Kind = EEventTagKind::MouseMove;
+        return T;
+    }
+    static FEventTag MakeAction(const std::string& Name, EInputEvent Ev = IE_Pressed) {
+        FEventTag T;
+        T.Kind = EEventTagKind::Action;
+        T.InputEvent = Ev;
+        T.ActionName = Name;
+        return T;
+    }
+
+    bool operator==(const FEventTag& O) const {
+        if (Kind != O.Kind) return false;
+        switch (Kind) {
+            case EEventTagKind::Key:
+                return Chord == O.Chord && InputEvent == O.InputEvent;
+            case EEventTagKind::MouseButton:
+                return Chord.Key == O.Chord.Key && InputEvent == O.InputEvent;
+            case EEventTagKind::MouseMove:
+                return true;
+            case EEventTagKind::Window:
+                return WindowEvent == O.WindowEvent;
+            case EEventTagKind::Action:
+                return InputEvent == O.InputEvent && ActionName == O.ActionName;
+            default:
+                return true;
+        }
+    }
+    bool operator!=(const FEventTag& O) const { return !(*this == O); }
+};
+
+/** Predefined event tags for use with FEventFlags (`obj.flags == Event::WindowClose`). */
+namespace Event {
+    inline const FEventTag WindowClose       = FEventTag::MakeWindow(EWindowEvent::Close);
+    inline const FEventTag WindowSize        = FEventTag::MakeWindow(EWindowEvent::Size);
+    inline const FEventTag WindowEnterResize = FEventTag::MakeWindow(EWindowEvent::EnterResize);
+    inline const FEventTag WindowExitResize  = FEventTag::MakeWindow(EWindowEvent::ExitResize);
+    inline const FEventTag WindowResize      = FEventTag::MakeWindow(EWindowEvent::Resizing);
+
+    inline const FEventTag MouseMove       = FEventTag::MakeMouseMove();
+    inline const FEventTag MouseLeftDown   = FEventTag::MakeMouseButton(EKeys::LeftMouseButton, IE_Pressed);
+    inline const FEventTag MouseLeftUp     = FEventTag::MakeMouseButton(EKeys::LeftMouseButton, IE_Released);
+    inline const FEventTag MouseRightDown  = FEventTag::MakeMouseButton(EKeys::RightMouseButton, IE_Pressed);
+    inline const FEventTag MouseRightUp    = FEventTag::MakeMouseButton(EKeys::RightMouseButton, IE_Released);
+    inline const FEventTag MouseMiddleDown = FEventTag::MakeMouseButton(EKeys::MiddleMouseButton, IE_Pressed);
+    inline const FEventTag MouseMiddleUp   = FEventTag::MakeMouseButton(EKeys::MiddleMouseButton, IE_Released);
+
+    inline FEventTag KeyDown(const FInputChord& Chord) { return FEventTag::MakeKey(Chord, IE_Pressed); }
+    inline FEventTag KeyUp(const FInputChord& Chord)   { return FEventTag::MakeKey(Chord, IE_Released); }
+    inline FEventTag MouseDown(FKey Button)            { return FEventTag::MakeMouseButton(Button, IE_Pressed); }
+    inline FEventTag MouseUp(FKey Button)              { return FEventTag::MakeMouseButton(Button, IE_Released); }
+    inline FEventTag Action(const std::string& Name, EInputEvent Ev = IE_Pressed) {
+        return FEventTag::MakeAction(Name, Ev);
+    }
+}
+
+/**
+ * 16-bit event flag container usable standalone or as a class member.
+ *
+ *   FEventFlags Flags;
+ *   Flags.Bind(Event::WindowClose);
+ *   Flags.Bind(Event::KeyDown(EKeys::Escape));
+ *   while (Flags != Event::WindowClose && Flags != Event::KeyDown(EKeys::Escape)) {
+ *       NwxPollEvents();
+ *   }
+ *
+ * Each Bind() allocates a free bit (0..15) from UsedMask and registers a binding
+ * in EventBindings so DefultEvent sets that bit to 1 when the event arrives.
+ */
+class INPUTS_API FEventFlags {
+public:
+    static constexpr uint8_t MaxBits = 16;
+    static constexpr int8_t InvalidBit = -1;
+
+    FEventFlags() = default;
+    ~FEventFlags();
+    FEventFlags(const FEventFlags&) = delete;
+    FEventFlags& operator=(const FEventFlags&) = delete;
+
+    /** Binds an event to the first free bit (0..15). Returns bit index or -1 if full/invalid. */
+    int8_t Bind(const FEventTag& Tag);
+    /** Binds an event to a specific bit (0..15) if that bit is free. */
+    bool BindBit(uint8_t Bit, const FEventTag& Tag);
+
+    /** Unbinds an event and frees its bit in UsedMask. */
+    bool Unbind(const FEventTag& Tag);
+    /** Unbinds all events and resets both Bits and UsedMask to 0. */
+    void UnbindAll();
+
+    /** Returns true if the event is bound and its bit is currently 1. */
+    bool IsSet(const FEventTag& Tag) const;
+    /** Returns true if the event is bound and its bit is 1, then clears that bit to 0. */
+    bool Consume(const FEventTag& Tag);
+    /** Manually sets (or clears) the bit of a bound event. Returns false if not bound. */
+    bool Set(const FEventTag& Tag, bool Value = true);
+    /** Resets the bit of the bound event to 0 (keeps the binding active). */
+    void Clear(const FEventTag& Tag);
+    /** Resets all 16 flag bits to 0 (keeps all bindings active). */
+    void ClearAll() { Bits = 0; }
+
+    bool operator==(const FEventTag& Tag) const { return IsSet(Tag); }
+    bool operator!=(const FEventTag& Tag) const { return !IsSet(Tag); }
+    FEventFlags& operator|=(const FEventTag& Tag) { Set(Tag, true); return *this; }
+
+    /** Returns the bit index (0..15) assigned to Tag, or -1 if not bound. */
+    int8_t GetBitIndex(const FEventTag& Tag) const;
+    bool GetBit(uint8_t Bit) const { return Bit < MaxBits && (Bits & static_cast<uint16_t>(1u << Bit)) != 0; }
+    void SetBit(uint8_t Bit, bool Value = true) {
+        if (Bit >= MaxBits) return;
+        const uint16_t Mask = static_cast<uint16_t>(1u << Bit);
+        if (Value) Bits |= Mask;
+        else Bits &= static_cast<uint16_t>(~Mask);
+    }
+    void ClearBit(uint8_t Bit) { if (Bit < MaxBits) Bits &= static_cast<uint16_t>(~(1u << Bit)); }
+
+    uint16_t GetBits() const { return Bits; }
+    uint16_t GetUsedMask() const { return UsedMask; }
+
+private:
+    int8_t FindFreeBit() const;
+    bool AttachToBit(uint8_t Bit, const FEventTag& Tag);
+
+    uint16_t Bits = 0;        // 16 event flag bits
+    uint16_t UsedMask = 0;    // 16 allocation bits tracking which flag bits are in use
+    FEventTag Slots[MaxBits]{};
+    FInputBindingHandle Handles[MaxBits]{};
+    FInputComponent Input;
+};

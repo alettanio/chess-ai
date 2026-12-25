@@ -1399,16 +1399,20 @@ void BppEngine::createDescriptorSets() {
         writes[0].descriptorCount = 1;
         writes[0].pBufferInfo = &bufferInfo;
 
-        // Binding 1 exposes per-object records to the vertex shader.
-        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[1].dstSet = descriptorSets[i];
-        writes[1].dstBinding = 1;
-        writes[1].dstArrayElement = 0;
-        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[1].descriptorCount = 1;
-        writes[1].pBufferInfo = &objectDataInfo;
+        uint32_t writeCount = 1;
+        if (objectscount > 0 && objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
+            // Binding 1 exposes per-object records to the vertex shader.
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = descriptorSets[i];
+            writes[1].dstBinding = 1;
+            writes[1].dstArrayElement = 0;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[1].descriptorCount = 1;
+            writes[1].pBufferInfo = &objectDataInfo;
+            writeCount = 2;
+        }
 
-        vkUpdateDescriptorSets(device, writes.size(), writes.data(), 0, nullptr);
+        vkUpdateDescriptorSets(device, writeCount, writes.data(), 0, nullptr);
     }
 
     // The compute set reads object records and writes indexed-indirect commands.
@@ -1422,35 +1426,37 @@ void BppEngine::createDescriptorSets() {
         LOG_ERR("failed to allocate compute descriptor set!");
     }
 
-    VkDescriptorBufferInfo objectDataBufferInfo{};
-    objectDataBufferInfo.buffer = objbuffers.ObjectDataBuffer;
-    objectDataBufferInfo.offset = objbuffers.objectDataOffset;
-    objectDataBufferInfo.range  = sizeof(ObjectData) * objectscount;
+    if (objectscount > 0 && objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
+        VkDescriptorBufferInfo objectDataBufferInfo{};
+        objectDataBufferInfo.buffer = objbuffers.ObjectDataBuffer;
+        objectDataBufferInfo.offset = objbuffers.objectDataOffset;
+        objectDataBufferInfo.range  = sizeof(ObjectData) * objectscount;
 
-    VkDescriptorBufferInfo indirectBufferInfo{};
-    indirectBufferInfo.buffer = objbuffers.ObjectDataBuffer;
-    indirectBufferInfo.offset = 0;
-    indirectBufferInfo.range  = sizeof(DrawIndexedIndirectCommand) * objectscount;
+        VkDescriptorBufferInfo indirectBufferInfo{};
+        indirectBufferInfo.buffer = objbuffers.ObjectDataBuffer;
+        indirectBufferInfo.offset = 0;
+        indirectBufferInfo.range  = sizeof(DrawIndexedIndirectCommand) * objectscount;
 
-    VkWriteDescriptorSet computeWrites[2]{};
+        VkWriteDescriptorSet computeWrites[2]{};
 
-    computeWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    computeWrites[0].dstSet = computeDescriptorSet;
-    computeWrites[0].dstBinding = 0;
-    computeWrites[0].dstArrayElement = 0;
-    computeWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    computeWrites[0].descriptorCount = 1;
-    computeWrites[0].pBufferInfo = &objectDataBufferInfo;
+        computeWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        computeWrites[0].dstSet = computeDescriptorSet;
+        computeWrites[0].dstBinding = 0;
+        computeWrites[0].dstArrayElement = 0;
+        computeWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        computeWrites[0].descriptorCount = 1;
+        computeWrites[0].pBufferInfo = &objectDataBufferInfo;
 
-    computeWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    computeWrites[1].dstSet = computeDescriptorSet;
-    computeWrites[1].dstBinding = 1;
-    computeWrites[1].dstArrayElement = 0;
-    computeWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    computeWrites[1].descriptorCount = 1;
-    computeWrites[1].pBufferInfo = &indirectBufferInfo;
+        computeWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        computeWrites[1].dstSet = computeDescriptorSet;
+        computeWrites[1].dstBinding = 1;
+        computeWrites[1].dstArrayElement = 0;
+        computeWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        computeWrites[1].descriptorCount = 1;
+        computeWrites[1].pBufferInfo = &indirectBufferInfo;
 
-    vkUpdateDescriptorSets(device, 2, computeWrites, 0, nullptr);
+        vkUpdateDescriptorSets(device, 2, computeWrites, 0, nullptr);
+    }
 }
 
 void BppEngine::createFramebuffers() {

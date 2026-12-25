@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include "Engine/fxaa.hpp"
 #include "Engine/Image.hpp" 
+#include "Core/Core.h"
 
 struct UniformBufferObject {
     glm::mat4 view;
@@ -28,6 +29,7 @@ namespace BPP{
 /** Owns the Vulkan device, swapchain, pipelines, and HUD resources. */
 class BPP_ENGINE BppEngine : public ITextEngine {
 public:
+    FEventFlags flags;
     ObjectBuffers objbuffers;
     uint32_t objectscount;
     HWND window;
