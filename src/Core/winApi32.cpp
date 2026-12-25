@@ -6,50 +6,39 @@
 #include <iostream>
 #include <string>
 
-extern "C" uint8_t windowshuldclose = 0;
-extern "C" uint8_t minimalized = 0;
-extern "C" uint8_t boundssize = 8;
+static HANDLE heapHandle = 0;
 
-    static HANDLE heapHandle = 0;
-    static bool timerStarted = false;
+static HANDLE GetHeapHandle() {
+    if (heapHandle == NULL) heapHandle = GetProcessHeap();
+    return heapHandle;
+}
 
-    static HANDLE GetHeapHandle() {
-        if (heapHandle == NULL) heapHandle = GetProcessHeap();
-        return heapHandle;
-    }
+extern "C" {
+    void init();
+    void destroy();
+    LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+}
 
-    extern "C" {
-        void init();
-        void destroy();
-        LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
-    }
+extern "C" {
+    void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result);
+    extern "C" void NwxFreeHeap(void* ptr);
+}
 
-    extern "C" {
-        void* NwxAlocateHeap(size_t BUFFER_SIZE, WinResult* result);
-        extern "C" void NwxFreeHeap(void* ptr);
-    }
-
-    void Nwxinit(WinResult* result) {
-        GetHeapHandle();
-        if (heapHandle == NULL) {
-            if (result != nullptr){
-                *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
-            }else{
-                // LOG_OUT
-            }
-        }
-
-        if (!timerStarted) {
-            timeBeginPeriod(1);
-            timerStarted = true;
+void Nwxinit(WinResult* result) {
+    GetHeapHandle();
+    if (heapHandle == NULL) {
+        if (result != nullptr){
+            *result = WinResult::HEAP_FAILURE_HEAP_HANDLE; 
+        }else{
+            // LOG_OUT
         }
     }
+
+    timeBeginPeriod(1);
+}
 
     void NwxDestroy(){
-        if (timerStarted) {
-            timeEndPeriod(1);
-            timerStarted = false;
-        }
+        timeEndPeriod(1);
     }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
@@ -361,14 +350,9 @@ extern "C" uint8_t boundssize = 8;
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     void iboxImpl(Rect* rect, int8_t type);
-    void WindowResizedCallbackImpl(bool* resized);
 
     void ibox(Rect* rect, int8_t type) {
         iboxImpl(rect, type);
-    }
-
-    void WindowResizedCallback(bool* resized) {
-        WindowResizedCallbackImpl(resized);
     }
 }
 

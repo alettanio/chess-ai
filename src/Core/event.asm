@@ -1,218 +1,159 @@
 bits 64
 default rel
 
-extern GetProcessHeap, HeapAlloc, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, HeapReAlloc
+extern GetProcessHeap, HeapFree, GetWindowRect, PostQuitMessage, DefWindowProcW, GetMessageTime
 extern GetStdHandle, WriteFile, GetKeyboardState
-extern PushInput, PushInputEvent, PushWindowEvent
-extern BroadcastFunc, BroadcastMouseFunc, BroadcastWindowFunc
-extern windowshuldclose, minimalized, boundssize
-extern NwxAlocateHeap, NwxFreeHeap
-extern keys
+extern PushInput
+extern windowshuldclose, boundssize
+extern NwxAlocateHeap, NwxFreeHeap, NwxReAllocHeap
+extern Events
+extern EventBindings
+extern BroadcastFunc, BroadcastMouseFunc, BroadcastWindowFunc, GetKeyState
 
 section .drectve
-    db "-export:DefultEvent", 0
+    db "-export:DefultEvent -export:TranslateEvent", 0
 
 section .data
 idtable dq 0
 rect dq 0
-sizechange dq 0 ; addres
 adrbox dq 0
+types dq 0
+modstate dd 0                       ; InputFlags: SHIFT=2 CONTROL=4 ALT=8 CAPSLOCK=16
 
 section .text
 global WindowProc
 global init
 global destroy
-global WindowResizedCallbackImpl
-global iboxImpl
+global TranslateEvent
 global DefultEvent
-global FindBinding
-global k_MouseDOWN, k_MouseUP, k_MouseMove
-global k_WindowSize, k_WindowEnterResize, k_WindowExitResize, k_WindowResize, k_WindowClose
+global iboxImpl
 
-; FindBinding: rcx = TBindingTable*, edx = 32-bit key.
-; Returns the matching Entry* in rax, or zero. Entry layout is Key +0,
-; padding +4, Func +8, and sizeof(Entry) = 16 on the Win64 target.
+; FindBinding (local leaf, no calls)
+; rdx = TBindingTable* (TArray<Entry>: Data +0, ArrayNum +8; Entry = {Key +0, Func +8}, 16 B)
+; r8d = key
+; out: rax = DelegateType* or 0. Preserves rcx, rdx, r8. Clobbers r9, r10, r11.
 FindBinding:
-    mov r8, [rcx]           ; TArray::Data
-    mov r9d, [rcx+8]        ; TArray::ArrayNum
-    test r9d, r9d
+    mov r10, [rdx]
+    movsxd r11, dword [rdx+8]
+    test r10, r10
     jz .notfound
-    test r8, r8
-    jz .notfound
-    shl r9, 4               ; ArrayNum * sizeof(Entry)
-    add r9, r8              ; end pointer
 .loop:
-    cmp dword [r8], edx
-    je .found
-    add r8, 16
-    cmp r8, r9
-    jb .loop
+    dec r11
+    js .notfound
+    mov r9, r11
+    shl r9, 4
+    cmp dword [r10+r9], r8d
+    jne .loop
+    mov rax, [r10+r9+8]
+    ret
 .notfound:
     xor eax, eax
     ret
-.found:
-    mov rax, r8
-    ret
 
-; DefultEvent: rcx = Eventpointer*, rdx = KeyMapfinder*.
-; Eventpointer: type +0, code +4, data +8, Timestamp +16.
-; KeyMapfinder: Keyboard +0, Mouse +16, Window +32.
-DefultEvent:
+TranslateEvent:
+    ; inputs
+    ; rcx = adr Eventpointer&
+    movzx rax, byte [rcx]
+
+DefultEvent:                        ; rcx = Eventpointer*
     test rcx, rcx
-    jz defult_return_zero
-    test rdx, rdx
-    jz defult_return_zero
-
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    sub rsp, 32             ; Win64 shadow space and 16-byte call alignment
-    mov rbx, rcx            ; Eventpointer*
-    mov r12, rdx            ; KeyMapfinder*
-
-    movzx eax, byte [rbx]
-    cmp eax, 1
-    je k_KeyboardDown
-    cmp eax, 2
-    je k_KeyboardUP
-    cmp eax, 3
-    je k_MouseDOWN
-    cmp eax, 4
-    je k_MouseUP
-    cmp eax, 5
-    je k_MouseMove
-    cmp eax, 16
-    je k_WindowClose
-    cmp eax, 17
-    je k_WindowSize
-    cmp eax, 20
-    je k_WindowEnterResize
-    cmp eax, 21
-    je k_WindowExitResize
+    jz k_None
+    movzx eax, byte [rcx]
     cmp eax, 22
-    je k_WindowResize
-    jmp defult_not_found
+    ja k_None
+    lea rdx, [EventBindings]
+    mov r10, [types]
+    test r10, r10
+    jz k_None
+    jmp [r10 + rax*8]
 
 k_KeyboardDown:
-    jmp k_Keyboard
+    mov r8d, 0x01                   ; KEY
+    movzx eax, byte [rcx+8]
+    lea r9d, [rax-0x10]
+    cmp r9d, 2                      ; Shift, Ctrl or Alt?
+    ja k_Key
+    lea r9d, [rax-0x0F]
+    bts dword [modstate], r9d
+    jmp k_Key
 k_KeyboardUP:
-k_Keyboard:
-    ; code contains KEY/KEY_UP and modifiers; data contains the virtual key.
-    movzx eax, byte [rbx+4]
-    shl eax, 8
-    movzx edx, byte [rbx+8]
-    or eax, edx
-    mov r14d, eax
-    mov rcx, r12            ; Keyboard table is at map +0
-    mov edx, r14d
+    mov r8d, 0x80                   ; KEY_UP
+    movzx eax, byte [rcx+8]
+    cmp eax, 0x14                   ; Caps Lock: toggle once per press
+    jne .mods
+    xor dword [modstate], 0x10
+    jmp k_Key
+.mods:
+    lea r9d, [rax-0x10]
+    cmp r9d, 2
+    ja k_Key
+    lea r9d, [rax-0x0F]
+    btr dword [modstate], r9d
+k_Key:
+    or r8d, [modstate]
+    shl r8d, 8
+    mov r8b, al                     ; key = flags:vk
     call FindBinding
     test rax, rax
-    jnz .broadcast
-
-    ; CAPSLOCK is optional for keyboard bindings: retry without bit 4.
-    test byte [rbx+4], 0x10
-    jz defult_not_found
-    btr r14d, 12            ; flags bit 4 becomes key bit 12
-    mov rcx, r12
-    mov edx, r14d
+    jnz .hit
+    btr r8d, 12                     ; retry without CAPSLOCK
+    jnc k_None
     call FindBinding
     test rax, rax
-    jz defult_not_found
-.broadcast:
-    mov rcx, [rax+8]        ; FUNC*
+    jz k_None
+.hit:
+    mov rcx, rax
+    sub rsp, 40
     call BroadcastFunc
-    mov eax, 1
-    jmp defult_done
+    jmp k_Done
 
 k_MouseDOWN:
-    mov r14d, 3
-    jmp k_MouseButton
+    mov r8d, 3 << 16
+    jmp k_Button
 k_MouseUP:
-    mov r14d, 4
-k_MouseButton:
-    ; Mouse key = (event type << 16) | button. Data layout is
-    ; button bits 0-15, X bits 16-31, Y bits 32-47.
-    shl r14d, 16
-    movzx eax, word [rbx+8]
-    or r14d, eax
-    lea r13, [r12+16]       ; Mouse table
-    mov r15, [rbx+8]
-    mov rcx, r13
-    mov edx, r14d
+    mov r8d, 4 << 16
+k_Button:
+    mov r8w, [rcx+8]                ; button
+    add rdx, 16                     ; Mouse table
     call FindBinding
     test rax, rax
-    jz defult_not_found
-    movsx r8d, word [rbx+10] ; signed X from data bits 16-31
-    movsx r9d, word [rbx+12] ; signed Y from data bits 32-47
-    mov rcx, [rax+8]        ; FMouseFUNC*
-    mov edx, r8d
-    mov r8d, r9d
-    call BroadcastMouseFunc
-    mov eax, 1
-    jmp defult_done
-
+    jz k_None
+    movsx edx, word [rcx+10]        ; X
+    movsx r8d, word [rcx+12]        ; Y
+    jmp k_CallMouse
 k_MouseMove:
-    ; MouseMove has no button in its binding key; data is X bits 0-15,
-    ; Y bits 16-31.
-    mov r14d, 0x00050000
-    lea r13, [r12+16]
-    mov r15, [rbx+8]
-    mov rcx, r13
-    mov edx, r14d
+    mov r8d, 5 << 16
+    add rdx, 16
     call FindBinding
     test rax, rax
-    jz defult_not_found
-    movsx r8d, word [rbx+8]  ; signed X from data bits 0-15
-    movsx r9d, word [rbx+10] ; signed Y from data bits 16-31
-    mov rcx, [rax+8]
-    mov edx, r8d
-    mov r8d, r9d
+    jz k_None
+    movsx edx, word [rcx+8]
+    movsx r8d, word [rcx+10]
+k_CallMouse:
+    mov rcx, rax
+    sub rsp, 40
     call BroadcastMouseFunc
-    mov eax, 1
-    jmp defult_done
+    jmp k_Done
 
-k_WindowClose:
-    mov r14d, 16
-    jmp k_Window
+k_WindowClose:                      ; all window events share one body
 k_WindowSize:
-    mov r14d, 17            ; data = wParam
-    jmp k_Window
 k_WindowEnterResize:
-    mov r14d, 20
-    jmp k_Window
 k_WindowExitResize:
-    mov r14d, 21
-    jmp k_Window
 k_WindowResize:
-    mov r14d, 22            ; WM_SIZING: data = copied RECT* from lParam
-k_Window:
-    lea r13, [r12+32]       ; Window table
-    mov r15, [rbx+8]
-    mov rcx, r13
-    mov edx, r14d
+    mov r8d, eax                    ; key = event type
+    add rdx, 32                     ; Window table
     call FindBinding
     test rax, rax
-    jz defult_not_found
-    mov rcx, [rax+8]        ; FWindowFUNC*
-    mov rdx, r15
+    jz k_None
+    mov rdx, [rcx+8]                ; data
+    mov rcx, rax
+    sub rsp, 40
     call BroadcastWindowFunc
+k_Done:
+    add rsp, 40
     mov eax, 1
-    jmp defult_done
-
-defult_not_found:
-    xor eax, eax
-defult_done:
-    add rsp, 32
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
     ret
-
-defult_return_zero:
+k_None:
     xor eax, eax
     ret
 
@@ -224,7 +165,18 @@ iboxImpl:
     push rcx
     push rdx
 
-    sub rsp, 48
+    sub rsp, 56                     ; 56 keeps rsp 16-byte aligned for the call
+
+    mov rcx, [adrbox]
+    movzx rdx, word [rcx]
+    add rdx, 17
+    mov [rcx], dx
+    mov [rsp+40], rdx
+    call NwxReAllocHeap
+    mov [adrbox], rax
+    mov r8, [rsp+40]
+
+%if 0
     call GetProcessHeap
 
     mov rcx, rax
@@ -237,8 +189,9 @@ iboxImpl:
     call HeapReAlloc
     mov [adrbox], rax
     mov r8, [rsp+40]
+%endif
 
-    add rsp, 48
+    add rsp, 56
 
     pop rdx
     pop rcx
@@ -254,11 +207,6 @@ iboxImpl:
 
     ret
 
-WindowResizedCallbackImpl:
-    ; rcx input adr
-    mov [sizechange], rcx
-    ret
-
 init:
     ; functions
     ; rcx
@@ -267,17 +215,20 @@ init:
     ; r9
     ; stack
     push r10
-    sub rsp, 40
+    sub rsp, 32                     ; push + 32 keeps rsp 16-byte aligned
 
     mov rcx, 8200 ; size 1025*8 max 1024
     xor rdx, rdx
     call NwxAlocateHeap
     mov [idtable], rax
-    push rax
     mov rcx, 16
     xor rdx, rdx
     call NwxAlocateHeap
     mov [rect], rax
+    mov rcx, 256 ; Every Type
+    xor rdx, rdx
+    call NwxAlocateHeap
+    mov [types], rax
     mov rcx, 2
     xor rdx, rdx
     call NwxAlocateHeap
@@ -307,12 +258,17 @@ init:
     call HeapAlloc
     mov [adrbox], rax
 
+    mov rcx, 256 ; Every Type
+    xor rdx, rdx
+    call NwxAlocateHeap
+    mov [types], rax
+
 %endif
 
     mov word [rax], 2
-    pop rax
+    mov rax, [idtable]
 
-    add rsp, 40
+    add rsp, 32
 
     ; last 1024
     lea rdx, [s_NULL]
@@ -325,7 +281,7 @@ init:
     lea rdx, [s_Windows]
 .setdefultwin:
     inc r10
-    cmp r10, 1024
+    cmp r10, 1025                   ; include entry 1024 (WM_USER)
     jge .setdefultwin_end
     mov [rax + r10 * 8], rdx
     jmp .setdefultwin
@@ -333,6 +289,10 @@ init:
 .setdefultwin_end:
     lea rdx, [s_SIZE]
     mov [rax + 5*8], rdx
+    lea rdx, [s_SETFOCUS]
+    mov [rax + 7*8], rdx
+    lea rdx, [s_KILLFOCUS]
+    mov [rax + 8*8], rdx
     lea rdx, [s_Close]
     mov [rax + 16*8], rdx
     lea rdx, [s_NCCALCSIZE]
@@ -349,6 +309,9 @@ init:
     lea rdx, [s_SYSKEYUP]
     mov [rax + 261*8], rdx
     ; inputs mouse
+    ; mouse move:
+    lea rdx, [s_MOUSEMOVE]
+    mov [rax + 512*8], rdx
     lea rdx, [s_LBUTTONDOWN]
     mov [rax + 513*8], rdx
     lea rdx, [s_LBUTTONUP]
@@ -361,19 +324,49 @@ init:
     mov [rax + 519*8], rdx
     lea rdx, [s_MBUTTONUP]
     mov [rax + 520*8], rdx
-    lea rdx, [s_MOUSEMOVE]
-    mov [rax + 512*8], rdx
     lea rdx, [s_XBUTTONDOWN]
     mov [rax + 523*8], rdx
     lea rdx, [s_XBUTTONUP]
     mov [rax + 524*8], rdx
     ;end
+    lea rdx, [s_SIZING]
+    mov [rax + 532*8], rdx
     lea rdx, [s_ENTERSIZEMOVE]
     mov [rax + 561*8], rdx
     lea rdx, [s_EXITSIZEMOVE]
     mov [rax + 562*8], rdx
-    lea rdx, [s_SIZING]
-    mov [rax + 532*8], rdx
+
+    ; types
+    mov rax, [types]
+
+    lea rdx, [k_None]           
+    mov ecx, 22
+.filltypes:
+    mov [rax + rcx*8], rdx
+    dec ecx
+    jns .filltypes
+
+    lea rdx, [k_KeyboardDown]
+    mov [rax + 1*8], rdx
+    lea rdx, [k_KeyboardUP]
+    mov [rax + 2*8], rdx
+    lea rdx, [k_MouseDOWN]
+    mov [rax + 3*8], rdx
+    lea rdx, [k_MouseUP]
+    mov [rax + 4*8], rdx
+    lea rdx, [k_MouseMove]
+    mov [rax + 5*8], rdx
+    lea rdx, [k_WindowClose]
+    mov [rax + 16*8], rdx
+    lea rdx, [k_WindowSize]
+    mov [rax + 17*8], rdx
+    lea rdx, [k_WindowEnterResize]
+    mov [rax + 20*8], rdx
+    lea rdx, [k_WindowExitResize]
+    mov [rax + 21*8], rdx
+    lea rdx, [k_WindowResize]
+    mov [rax + 22*8], rdx
+
 
     pop r10
     ret
@@ -383,16 +376,28 @@ destroy:
 
     call GetProcessHeap
 
-    push rax
+    mov [rsp+32], rax               ; heap handle (no push: keeps alignment)
     mov rcx, rax                  
     mov rdx, 0 ; flaga
     mov r8, [idtable]     
     call HeapFree
-    pop rcx
-    ; mov rcx, rcx
+    mov rcx, [rsp+32]
     mov rdx, 0
     mov r8, [rect]
     call HeapFree
+    mov rcx, [rsp+32]
+    mov rdx, 0
+    mov r8, [adrbox]
+    call HeapFree
+    mov rcx, [rsp+32]
+    mov rdx, 0
+    mov r8, [types]
+    call HeapFree
+    xor eax, eax
+    mov [idtable], rax
+    mov [rect], rax
+    mov [adrbox], rax
+    mov [types], rax
 
     add rsp, 40
     ret
@@ -504,6 +509,50 @@ print_decimal:
     pop rdi
     ret
 
+PushRing:
+    ; rcx type
+    ; rdx timestep
+    ; r8 data
+    push rcx
+    push rdx
+    mov rax, [rel Events]
+    mov rdx, [rax] ; data Ringarray
+    cmp rdx, 0
+    je .exit
+
+    mov ecx, dword [rax+8] ; capacity
+    mov r9d, dword [rax+12] ; head
+
+    push rdx
+    push rax
+    xor rdx, rdx
+    mov rax, r9
+    inc rax
+    div rcx
+    pop rax
+    cmp edx, [rax+16] ; tail
+    je .exit2
+    mov [rax+12], edx
+    pop rdx
+
+    lea rax, [r9+r9*2]
+    lea rax, [rdx+rax*8]
+    pop rdx
+    pop rcx
+    mov [rax], rcx ; type
+    mov [rax+8], r8 ; data
+    mov [rax+16], rdx ; timestep
+
+    ret
+
+.exit:
+    add rsp, 16
+    ret
+
+.exit2:
+    add rsp, 24
+    ret
+
 WindowProc:
     push r10
     
@@ -546,43 +595,46 @@ s_DESTROY: ; id 0x0002 = 2
     pop r10
     ret
 s_SIZE: ; id 0x0005 = 5
-    cmp r8d, 1
-    je .minimalizedsreen
-    cmp r8d, 0
-    je .restored
-    cmp r8d, 2
-    je .maxed
+    movzx r8d, r8w
+    push r8
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r8
+    mov edx, eax
+    mov rcx, 17 ; type WindowSize
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_SETFOCUS:                         ; id 0x0007: read Caps Lock state
+    sub rsp, 32
+    mov ecx, 0x14
+    call GetKeyState
+    add rsp, 32
+    and eax, 1
+    shl eax, 4
+    mov [modstate], eax
+    xor eax, eax
+    pop r10
+    ret
+s_KILLFOCUS:                        ; id 0x0008: drop Shift/Ctrl/Alt
+    and dword [modstate], 0x10
     jmp s_Windows
 
-.minimalizedsreen:
-    mov byte [rel minimalized], 1
-    jmp .queue
-.restored:
-    mov byte [rel minimalized], 0
-    jmp .queue
-.maxed:
-    mov byte [rel minimalized], 0
-.queue:
-    ; PushWindowEvent(type = WindowSize, data = wParam)
-    mov rdx, r8
-    mov ecx, 17
-    sub rsp, 32
-    call PushWindowEvent
-    add rsp, 32
-    xor eax, eax
-    pop r10
-    ret
 s_Close: ; id 0x0010 = 16
-    ; windowshuldclose is the variable itself, not a pointer stored in it.
-    mov byte [rel windowshuldclose], 1
-    mov ecx, 16             ; WindowClose
-    xor edx, edx
     sub rsp, 32
-    call PushWindowEvent
+    call GetMessageTime
     add rsp, 32
-    xor eax, eax
+    xor r8, r8
+    mov edx, eax
+    mov rcx, 16 ; type WindowClose
+    call PushRing
+    xor rax, rax
     pop r10
     ret
+
 s_NCCALCSIZE: ; id 0x0083 = 131
     xor eax, eax
     pop r10
@@ -593,50 +645,41 @@ s_NCHITTEST: ; id 0x0084 = 132
     push rdi
 
     mov r10, r9
-    movzx rsi, r10w ; rsi = x
+    movsx rsi, r10w ; rsi = x
     shr r10, 16
-    movzx rdi, r10w ; rdi = y
+    movsx rdi, r10w ; rdi = y
 
     sub rsp, 40
     mov rdx, [rect]
     call GetWindowRect
-    ; od lewej sciany do dołu i z zgodnie z kierunkiem zegara
     add rsp, 40
     mov rdx, [rect]
 
-    sub rsp, 16
-    movzx ecx, byte [rel boundssize]
-    movsxd rax, dword [rdx] ; left
-    add rax, rcx
+    sub rsp, 16                 
+    mov eax, dword [rdx]        ; left
     mov dword [rsp], eax
-    movsxd rax, dword [rdx+8] ; right
-    sub rax, rcx
-    mov dword [rsp+8], eax
-    inc rcx
-    shr rcx, 1
-    movsxd rax, dword [rdx+4] ; top
-    add rax, rcx
+    mov eax, dword [rdx+4]      ; top
     mov dword [rsp+4], eax
-    movsxd rax, dword [rdx+12] ; bottom
-    sub rax, rcx
+    mov eax, dword [rdx+8]      ; right
+    mov dword [rsp+8], eax
+    movsxd rax, dword [rdx+12]  ; bottom
 
-    cmp rdi, rax ; bottom
+    cmp rdi, rax                ; bottom
     jge .chek_bottom
-    cmp edi, dword [rsp+4] ; top
+    cmp edi, dword [rsp+4]      ; top
     jle .chek_top
-    cmp esi, dword [rsp+8] ; right
+    cmp esi, dword [rsp+8]      ; right
     jge .exit_11
-    cmp esi, dword [rsp] ; left
+    cmp esi, dword [rsp]        ; left
     jle .exit_10
-
 ; somting
     ; 20 HTCLOSE, 9 HTMAXBUTTON, 8 HTMINBUTTON, 2 HTCAPTION
     ; Close window, full screen, minimalized window, move window
     ; registers free: r10, rax, rdx???, r9???
     ; registers full: RCX = hWnd, 
-    movzx rax, dword [rdx]
+    mov eax, dword [rdx]            ; (movzx r64, m32 does not exist)
     sub si, ax
-    movzx rax, dword [rdx+4]
+    mov eax, dword [rdx+4]
     sub di, ax
 
     mov r10, [adrbox]
@@ -663,15 +706,16 @@ s_NCHITTEST: ; id 0x0084 = 132
     jg .loop2
     cmp di, word [r10+6] ; top
     jl .loop2
-    movzx rax, byte [r10 + 16] ; type
+    movzx r9d, byte [r10 + 16] ; type (r9: rax is the loop counter)
     ;push 'a'
     ;mov rcx, rsp
     ;mov rdx, 1
     ;call write
     ;pop rax
-    cmp rax, 2
+    cmp r9, 2
     mov rcx, 2
     je .loop2
+    mov rax, r9
     pop rcx
     jmp .exit
 .loop2end:
@@ -736,188 +780,251 @@ s_NCHITTEST: ; id 0x0084 = 132
 
     ret
 
-s_ENTERSIZEMOVE: ; id 0x0231 = 561
-    mov rax, [rel sizechange]
-    test rax, rax
-    jz .no_callback
-    mov byte [rax], 1
-.no_callback:
-    mov ecx, 20             ; WindowEnterResize
-    xor edx, edx
-    sub rsp, 32
-    call PushWindowEvent
-    add rsp, 32
-    xor eax, eax
-    pop r10
-    ret
-
-s_EXITSIZEMOVE: ; id 0x0232 = 562
-    mov rax, [rel sizechange]
-    test rax, rax
-    jz .no_callback
-    mov byte [rax], 0
-.no_callback:
-    mov ecx, 21             ; WindowExitResize
-    xor edx, edx
-    sub rsp, 32
-    call PushWindowEvent
-    add rsp, 32
-    xor eax, eax
-    pop r10
-    ret
-
 s_SIZING: ; id 0x0214 = 532
-    ; WM_SIZING: C++ copies the temporary lParam (RECT*) before queueing.
-    mov rcx, 22             ; WindowResize
-    mov rdx, r9
+    movzx r8d, r8w
+    mov rcx, r8
+    shl rcx, 32
+    mov cl, 22 ; type
+    push rcx
+    movzx r8d, word [r9]        ; bits 0-15:  left
+
+    movzx eax, word [r9 + 4]    ; bits 16-31: top
+    shl   eax, 16
+    or    r8d, eax
+
+    movzx eax, word [r9 + 8]    ; bits 32-47: right
+    shl   rax, 32
+    or    r8, rax
+
+    movzx eax, word [r9 + 12]   ; bits 48-63: bottom
+    shl   rax, 48
+    or    r8, rax
+
+    push r8
     sub rsp, 32
-    call PushWindowEvent
+    call GetMessageTime
     add rsp, 32
-    mov eax, 1              ; WM_SIZING was processed
+    pop r8
+    pop rcx
+    mov edx, eax
+    call PushRing
+    xor rax, rax
     pop r10
     ret
 
-QueueKeyboardEvent:
-    ; r8 = virtual key, r9 = KEY/KEY_UP, r10 = additional ALT flag.
-    ; PushInputEvent collects the current modifiers in C++.
-    or r9d, r10d
-    mov eax, r9d
-    test eax, 128
-    jz .down
-    mov ecx, 2              ; KeyBoardUP
-    jmp .ready
-.down:
-    mov ecx, 1              ; KeyBoardDOWN
-.ready:
-    mov rdx, r9
-    sub rsp, 40             ; align the outgoing Win64 call
-    call PushInputEvent
-    add rsp, 40
+s_ENTERSIZEMOVE: ; id 0x0231 = 561
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    mov edx, eax
+    mov rcx, 20
+    xor r8, r8
+    call PushRing
+    xor rax, rax
+    pop r10
     ret
-
-s_KEYDOWN: ; id 0x0100 = 256
-    mov r9d, 1
-    xor r10d, r10d
-    call QueueKeyboardEvent
-    jmp InputEventDone
-
-s_KEYUP: ; id 0x0101 = 257
-    mov r9d, 128
-    xor r10d, r10d
-    call QueueKeyboardEvent
-    jmp InputEventDone
-
-s_SYSKEYDOWN: ; id 0x0104 = 260
-    mov r9d, 1
-    mov r10d, 8
-    call QueueKeyboardEvent
-    jmp InputEventDone
-
-s_SYSKEYUP: ; id 0x0105 = 261
-    mov r9d, 128
-    mov r10d, 8
-    call QueueKeyboardEvent
-    jmp InputEventDone
-
-; QueueMouseEvent: r8d = button, r9 = lParam, r10d = event type,
-; r11d = KEY/KEY_UP. It packs data for DefultEvent and queues it.
-QueueMouseEvent:
-    mov eax, r8d            ; preserve button in ax
-    mov r8d, r9d
-    shl r8, 16              ; X -> bits 16-31, Y -> bits 32-47
-    mov r8w, ax             ; button -> bits 0-15
-    mov rcx, r10
-    mov rdx, r11
-    sub rsp, 40
-    call PushInputEvent
-    add rsp, 40
+s_EXITSIZEMOVE: ; id 0x0232 = 562
+    sub rsp, 32
+    call GetMessageTime
+    add rsp, 32
+    mov edx, eax
+    mov rcx, 21
+    xor r8, r8
+    call PushRing
+    xor rax, rax
+    pop r10
     ret
-
-s_LBUTTONDOWN: ; id 0x0201 = 513
-    mov r8d, 1
-    mov r10d, 3
-    mov r11d, 1
-    call QueueMouseEvent
-    jmp InputEventDone
-
-s_LBUTTONUP: ; id 0x0202 = 514
-    mov r8d, 1
-    mov r10d, 4
-    mov r11d, 128
-    call QueueMouseEvent
-    jmp InputEventDone
-
-s_RBUTTONDOWN: ; id 0x0204 = 516
-    mov r8d, 2
-    mov r10d, 3
-    mov r11d, 1
-    call QueueMouseEvent
-    jmp InputEventDone
-
-s_RBUTTONUP: ; id 0x0205 = 517
-    mov r8d, 2
-    mov r10d, 4
-    mov r11d, 128
-    call QueueMouseEvent
-    jmp InputEventDone
-
-s_MBUTTONDOWN: ; id 0x0207 = 519
-    mov r8d, 4
-    mov r10d, 3
-    mov r11d, 1
-    call QueueMouseEvent
-    jmp InputEventDone
-
-s_MBUTTONUP: ; id 0x0208 = 520
-    mov r8d, 4
-    mov r10d, 4
-    mov r11d, 128
-    call QueueMouseEvent
-    jmp InputEventDone
 
 s_MOUSEMOVE: ; id 0x0200 = 512
-    ; MouseMove data: X bits 0-15, Y bits 16-31.
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
     mov r8d, r9d
-    mov ecx, 5
-    xor edx, edx
-    sub rsp, 32
-    call PushInputEvent
-    add rsp, 32
-    jmp InputEventDone
+    mov rcx, 5 ; MouseMove
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
 
-s_XBUTTONDOWN: ; id 0x020B = 523
-    shr r8d, 16
+s_SYSKEYDOWN: ; id 0x0104 = 260
+s_KEYDOWN: ; id 0x0100 = 256
+    movzx r8d, r8w
+    push r8
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r8 ; data
+    mov edx, eax ; time step
+    mov rcx, 1 ; KeyboardDOWN
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_SYSKEYUP: ; id 0x0105 = 261
+s_KEYUP: ; id 0x0101 = 257
+    movzx r8d, r8w
+    push r8
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r8 ; data
+    mov edx, eax ; time step
+    mov rcx, 2 ; KeyboardUP
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_LBUTTONDOWN:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 1 ; data
+    mov rcx, 3 ; MouseDOWN
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_LBUTTONUP:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 1 ; data
+    mov rcx, 4 ; MouseUP
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_RBUTTONDOWN:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 2 ; data
+    mov rcx, 3 ; MouseDOWN
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_RBUTTONUP:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 2 ; data
+    mov rcx, 4 ; MouseUP
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_MBUTTONDOWN:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 4 ; data
+    mov rcx, 3 ; MouseDOWN
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_MBUTTONUP:
+    push r9
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r9
+    mov edx, eax ; time step
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, 4 ; data
+    mov rcx, 4 ; MouseUP
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_XBUTTONDOWN:
+    shr r8d, 16             ; HIWORD(wParam) -> 1 (XBUTTON1) lub 2 (XBUTTON2)
     cmp r8d, 1
-    je .xbutton1_down
+    je .xb1_d
     cmp r8d, 2
-    jne InputEventDone
-    mov r8d, 6
-    jmp .ready_down
-.xbutton1_down:
-    mov r8d, 5
-.ready_down:
-    mov r10d, 3
-    mov r11d, 1
-    call QueueMouseEvent
-    jmp InputEventDone
+    jne .xb_ignore_d
+    mov eax, 6              ; XBUTTON2 = 6
+    jmp .xb_pack_d
+.xb1_d:
+    mov eax, 5              ; XBUTTON1 = 5
+.xb_pack_d:
+    mov r8d, r9d            ; R8 = [ 0 | 0 | Y | X ]
+    shl r8, 16              ; R8 = [ 0 | Y | X | 0 ]
+    mov r8w, ax             ; R8 = [ 0 | Y | X | 5 or 6 ]
+    push r8                 
+    sub rsp, 40             
+    call GetMessageTime
+    add rsp, 40
+    pop r8                  
+    mov edx, eax            ; RDX = timestamp (wyzerowane górne 32 bity)
+    mov rcx, 3              ; RCX = MouseDOWN
+    call PushRing
+.xb_ignore_d:
+    xor rax, rax
+    pop r10
+    ret
 
-s_XBUTTONUP: ; id 0x020C = 524
-    shr r8d, 16
+s_XBUTTONUP:
+    shr r8d, 16             ; HIWORD(wParam) -> 1 (XBUTTON1) or 2 (XBUTTON2)
     cmp r8d, 1
-    je .xbutton1_up
+    je .xb1_u
     cmp r8d, 2
-    jne InputEventDone
-    mov r8d, 6
-    jmp .ready_up
-.xbutton1_up:
-    mov r8d, 5
-.ready_up:
-    mov r10d, 4
-    mov r11d, 128
-    call QueueMouseEvent
-    jmp InputEventDone
-
-InputEventDone:
-    xor eax, eax
+    jne .xb_ignore_u
+    mov eax, 6              ; XBUTTON2 = 6
+    jmp .xb_pack_u
+.xb1_u:
+    mov eax, 5              ; XBUTTON1 = 5
+.xb_pack_u:
+    mov r8d, r9d            ; R8 = [ 0 | 0 | Y | X ]
+    shl r8, 16              ; R8 = [ 0 | Y | X | 0 ]
+    mov r8w, ax             ; R8 = [ 0 | Y | X | 5 or 6 ]
+    push r8                 
+    sub rsp, 40             
+    call GetMessageTime
+    add rsp, 40
+    pop r8                 
+    mov edx, eax            ; RDX = timestamp
+    mov rcx, 4              ; RCX = MouseUP
+    call PushRing
+.xb_ignore_u:
+    xor rax, rax
     pop r10
     ret

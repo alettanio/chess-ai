@@ -57,22 +57,15 @@ extern "C" {
     BPP_CORE void* NwxReAllocHeap(void* ptr, size_t new_size);
 }
 
-// These variables have C linkage because event.asm accesses them directly.
-extern "C" {
-    extern BPP_CORE uint8_t windowshuldclose;
-    extern BPP_CORE uint8_t minimalized;
-    extern BPP_CORE uint8_t boundssize;
-}
-
 #include "Containers/array.hpp"
 #include "Logger/Logger.hpp"
 #include "DelegateCombinations.h"
 #include "Math.hpp"
+#include "Events/Events.hpp"
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     BPP_CORE void ibox(Rect* rect, int8_t type);
-    BPP_CORE void WindowResizedCallback(bool* resized);
 }
 #endif
 
@@ -137,9 +130,6 @@ namespace nwx {
     using ::WinResult;
     using ::MappedView;
     using ::hInstance;
-    using ::windowshuldclose;
-    using ::minimalized;
-    using ::boundssize;
     using ::Nwxinit;
     using ::NwxDestroy;
 #ifndef BPP_HUD_EDITOR_STANDALONE

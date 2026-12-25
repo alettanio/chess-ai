@@ -18,7 +18,6 @@ auto lastTime = std::chrono::steady_clock::now();
 
 namespace {
 constexpr uint32_t kWidth = 1920, kHeight = 1080, kFramesInFlight = 3;
-bool g_framebufferResized = false;
 uint32_t v_fps = 0;
 
 void updateUniformBuffer(uint32_t frame, BppEngine& engine, std::array<glm::vec4, 6>& planes) {
@@ -96,13 +95,14 @@ void FpsC(){
 
 void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
     uint32_t frame = 0;
-    while (!windowshuldclose) {
+    engine.flags.Bind(Event::WindowClose);
+    engine.flags.Bind(Event::WindowResize);
+    while (engine.flags != Event::WindowClose) {
         NwxPollEvents();
-        if (nwx::minimalized) { Sleep(10); continue; }
-        if (g_framebufferResized) {
+        if (engine.flags == Event::WindowResize) {
             uint32_t width{}, height{}; GetWindowSize(engine.window, &width, &height);
             if (!width || !height) continue;
-            vkDeviceWaitIdle(engine.device); engine.recswapchain(); g_framebufferResized = false;
+            vkDeviceWaitIdle(engine.device); engine.recswapchain(); flags.Clear(Event::WindowResize);
             continue;
         }
         FpsC();
@@ -110,7 +110,7 @@ void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
         uint32_t imageIndex{};
         const VkResult acquired = vkAcquireNextImageKHR(engine.device, engine.swapChain, UINT64_MAX,
             engine.imageAvailableSemaphores[frame], VK_NULL_HANDLE, &imageIndex);
-        if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { g_framebufferResized = true; continue; }
+        if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {engine.flags.Set(Event::WindowResize); continue; }
         if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) LOG_ERR("could not acquire swapchain image file main.cpp line 94");
         vkResetFences(engine.device, 1, &engine.inFlightFences[frame]);
         
@@ -166,7 +166,6 @@ int main() {
     BppEngine engine{};
     engine.window = NwxCreateWindow(kWidth, kHeight, L"BPP Engine");
     if (!engine.window) return 1;
-    WindowResizedCallback(&g_framebufferResized);
 
     std::vector<Object> objects(2); engine.objectscount = 2;
     Rect boxRect{{0, 0}, {0, 0}, {static_cast<int16_t>(kWidth), 0}, {0, 40}};

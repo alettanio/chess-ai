@@ -12,7 +12,7 @@ set "NAME=app.exe"
 set INC=-I"src" -I"include" -I"C:\glfw-3.4\include" -I"%VULKAN_SDK%\Include" -I"third_party\glm"
 set LIBS=-L. -L"%VULKAN_SDK%\Lib" -L"C:\glfw-3.4\lib-mingw-w64"
 set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32 -lwinmm"
-set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32"
+set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32 -lwinmm"
 
 echo [INFO] Katalog projektu: "%CD%"
 
@@ -27,7 +27,7 @@ echo   [4] TextureEngine.dll
 echo   [5] Core.dll
 echo   [6] PWidget.dll
 echo   [7] PWidgetRenderer.dll
-echo   [8] hudeditor.exe (samodzielny, bez projektowych DLL)
+echo   [8] hudeditor.exe (Core, PWidget, PWidgetRenderer, Engine)
 echo ----------------------------------------------------------------------------
 echo Mozesz podac maksymalnie 5 celow po spacji, np.: "2 3 5" lub "3 2 4 5 6"
 echo ============================================================================
@@ -207,14 +207,13 @@ exit /b 0
 :build_hudeditor
 echo.
 echo === [8] Kompilacja hudeditor.exe ===
-set "hudeditor_files=src/HUDEditor/HudEditor.cpp src/Engine/Hud/hud.cpp src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp src/PWidgetRenderer/PWidgetRenderer.cpp src/Core/winApi32.cpp src/Core/Logger/Logger.cpp src/Core/Functions.cpp src/Core/Events/Events.cpp"
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -DBPP_HUD_EDITOR_STANDALONE -DBPP_CORE_EXPORTS -DBUILD_PANNELS_DLL -DBPP_PWIDGET_RENDERER_EXPORTS -DBPP_ENGINE_EXPORTS -mwindows -Wl,--subsystem,windows %hudeditor_files% -o hudeditor.exe %INC% -luser32 -lgdi32 -lcomdlg32 -lkernel32
+set "hudeditor_files=src/HUDEditor/HudEditor.cpp"
+g++ -std=c++17 -O3 -mwindows %hudeditor_files% -o hudeditor.exe %INC% %LIBS% -lEngine -lTextureEngine -lPWidget -lPWidgetRenderer -lCore %SYS_LIBS%
 if errorlevel 1 (
     echo [BLAD] Blad podczas kompilacji hudeditor.exe
     exit /b 1
 )
 echo hudeditor.exe skompilowany pomyslnie.
-echo [INFO] Log startowy: hudeditor.log obok hudeditor.exe (fallback: katalog tymczasowy).
 exit /b 0
 
 :cleanup_fail
