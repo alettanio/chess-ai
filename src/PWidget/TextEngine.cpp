@@ -29,14 +29,15 @@ uint32_t DecodeNextUTF8(const char*& src, const char* end) {
     return cp;
 }
 
-static inline uint32_t MakeSizeKey(float fontSize) {
-    return static_cast<uint32_t>(fontSize * 10.0f);
+/** Bold letters are separate glyphs of the same atlas. */
+static inline uint32_t MakeSizeKey(float fontSize, bool bold = false) {
+    return static_cast<uint32_t>(fontSize * 10.0f) | (bold ? 0x80000000u : 0u);
 }
 
-static HFONT CreateAtlasFont(const FontAtlas& atlas, float fontSize) {
+static HFONT CreateAtlasFont(const FontAtlas& atlas, float fontSize, bool bold = false) {
     LOGFONTW lf{};
     lf.lfHeight = -static_cast<int>(fontSize);
-    lf.lfWeight = FW_NORMAL;
+    lf.lfWeight = bold ? FW_SEMIBOLD : FW_NORMAL;
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfQuality = ANTIALIASED_QUALITY;
     if (!atlas.fontFamily.empty()) {
@@ -71,8 +72,8 @@ static void ExpandAtlas1Byte(FontAtlas& atlas) {
     LOG_OUT("Atlas fontu powiekszony do: " + std::to_string(newWidth) + "x" + std::to_string(newHeight), true);
 }
 
-static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint, float fontSize) {
-    uint32_t sizeKey = MakeSizeKey(fontSize);
+static bool RasterizeGlyphToAtlas(FontAtlas& atlas, HDC hdc, uint32_t codepoint, float fontSize, bool bold = false) {
+    uint32_t sizeKey = MakeSizeKey(fontSize, bold);
     if (atlas.glyphs.find({ codepoint, sizeKey }) != atlas.glyphs.end()) {
         return true;
     }
@@ -252,8 +253,8 @@ FontAtlas LoadFontAtlas(
 }
 
 /** @brief Rasterize characters that are used for the first time and refresh the GPU texture once. */
-static void EnsureGlyphs(ITextEngine& engine, FontAtlas& atlas, const char* ptr, const char* end, float fontSize) {
-    const uint32_t sizeKey = MakeSizeKey(fontSize);
+static void EnsureGlyphs(ITextEngine& engine, FontAtlas& atlas, const char* ptr, const char* end, float fontSize, bool bold) {
+    const uint32_t sizeKey = MakeSizeKey(fontSize, bold);
     std::vector<uint32_t> missing;
     while (ptr < end) {
         const uint32_t cp = DecodeNextUTF8(ptr, end);
@@ -263,12 +264,12 @@ static void EnsureGlyphs(ITextEngine& engine, FontAtlas& atlas, const char* ptr,
     }
     if (missing.empty()) return;
     HDC hdc = CreateCompatibleDC(NULL);
-    HFONT hFont = CreateAtlasFont(atlas, fontSize);
-    HGDIOBJ oldFont = SelectObject(hdc, hFont);
     bool changed = false;
+    HFONT hFont = CreateAtlasFont(atlas, fontSize, bold);
+    HGDIOBJ oldFont = SelectObject(hdc, hFont);
     for (const uint32_t cp : missing) {
         // A full atlas gets an empty glyph so that the same character is not rasterized every frame.
-        if (RasterizeGlyphToAtlas(atlas, hdc, cp, fontSize)) changed = true;
+        if (RasterizeGlyphToAtlas(atlas, hdc, cp, fontSize, bold)) changed = true;
         else atlas.glyphs[{ cp, sizeKey }].xadvance = fontSize * 0.5f;
     }
     SelectObject(hdc, oldFont);
@@ -282,8 +283,8 @@ float MeasureAtlasText(ITextEngine& engine, FontAtlas& atlas, const char* text, 
     const float size = font.Size > 0.0f ? font.Size : 12.0f;
     if (!atlas.fontMemResource) return size * 0.5f * static_cast<float>(length);
     const char *ptr = text, *end = text + length;
-    EnsureGlyphs(engine, atlas, ptr, end, size);
-    const uint32_t sizeKey = MakeSizeKey(size);
+    EnsureGlyphs(engine, atlas, ptr, end, size, font.IsBold());
+    const uint32_t sizeKey = MakeSizeKey(size, font.IsBold());
     float width = 0.0f, widest = 0.0f;
     while (ptr < end) {
         const uint32_t cp = DecodeNextUTF8(ptr, end);
@@ -309,11 +310,11 @@ void ProcessTextAndGenerateHUD(
     if (textUtf8.empty() || !atlas.fontMemResource) return;
 
     float fontSize = fontInfo.Size > 0.0f ? fontInfo.Size : 12.0f;
-    uint32_t sizeKey = MakeSizeKey(fontSize);
+    uint32_t sizeKey = MakeSizeKey(fontSize, fontInfo.IsBold());
 
     const char* ptr = textUtf8.c_str();
     const char* end = ptr + textUtf8.size();
-    EnsureGlyphs(engine, atlas, ptr, end, fontSize);
+    EnsureGlyphs(engine, atlas, ptr, end, fontSize, fontInfo.IsBold());
 
     // Generate Vertex_hud vertices and indices.
     float penX = pos.x;

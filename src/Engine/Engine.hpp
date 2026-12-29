@@ -9,8 +9,12 @@
 #include <unordered_map>
 #include "Engine/AntiAliasing.hpp"
 #include "Engine/Image.hpp"
+#include "Engine/Renderer/FrameUploader.hpp"
 #include "Engine/Renderer/GpuProfiler.hpp"
 #include "Engine/Renderer/MeshOptimizer.hpp"
+#include "Engine/Renderer/Overlay.hpp"
+#include "Engine/Renderer/OcclusionCuller.hpp"
+#include "Engine/Renderer/TextureStreaming.hpp"
 #include "Core/Core.h"
 
 struct UniformBufferObject {
@@ -18,7 +22,14 @@ struct UniformBufferObject {
     glm::mat4 proj;
     glm::vec4 lightPositionRange[8]{};
     glm::vec4 lightColorPower[8]{};
-    glm::ivec4 sceneInfo{0, -1, 0, 0}; // light count, preview camera index, 1 + index of an object to hide
+    glm::ivec4 sceneInfo{0, -1, 0, 0}; // light count, preview camera index, 1 + index of an object to hide, view mode
+    glm::vec4 shading{0.18f, 1.0f, 0.24f, 0.0f}; // ambient light, exposure, strength of the selection color
+};
+/** How the picture waits for the monitor. */
+enum class EPresentMode : uint8_t {
+    Automatic,      ///< Newest picture without tearing when the driver allows it.
+    VSync,          ///< One picture per refresh. Uses the least energy.
+    Immediate       ///< Lowest delay, may tear.
 };
 
 /** Result codes returned by engine initialization. */
@@ -47,6 +58,9 @@ struct SceneStats {
     uint32_t objects = 0, visible = 0;
     uint64_t triangles = 0, fullTriangles = 0;
     std::array<uint32_t, MaxMeshLods> lods{};
+    /** Objects inside the view that were skipped because others cover them. */
+    uint32_t hidden = 0;
+    uint64_t hiddenTriangles = 0;
 };
 
 /** Owns the Vulkan device, swapchain, pipelines, and HUD resources. */
@@ -54,7 +68,11 @@ class BPP_ENGINE BppEngine : public ITextEngine {
 public:
     FEventFlags flags;
     ObjectBuffers objbuffers;
-    void submitGeometry(VkDeviceSize vertices,VkDeviceSize indices);
+    /** Copies vertices and indices from the staging buffer to the given places. */
+    void submitGeometry(VkDeviceSize vertices,VkDeviceSize indices,VkDeviceSize vertexTarget=0,VkDeviceSize indexTarget=0);
+    /** Meshes in the vertex and index buffer. New ones are added at the end, so most changes copy little. */
+    struct FUploadedMesh { BPP::Mesh::Library::FMesh mesh; uint32_t vertex = 0, index = 0; };
+    struct { std::unordered_map<const BPP::Mesh::Cooked*, FUploadedMesh> meshes; uint32_t vertices = 0, indices = 0; } geometry;
     uint32_t objectscount;
     HWND window;
 
@@ -81,21 +99,26 @@ public:
     VkPipelineLayout hudPipelineLayout = VK_NULL_HANDLE;
     VkPipeline hudPipeline = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> computeCmdBuffers;
-    VkDescriptorSetLayout computeDescriptorSetLayout;
+    VkDescriptorSetLayout computeDescriptorSetLayout = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> computeDescriptorSets; // one per frame
     VkPipelineLayout computePipelineLayout;
     VkPipeline computePipeline;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     BPP::Mesh::Library meshLibrary;
     FGpuProfiler gpuProfiler;
-    /** Counting reads the results of the GPU, so it is only done on request. */
-    bool collectSceneStats = false;
+    /** Shapes on top of the scene, used by Edit Mode. */
+    FSceneOverlay overlay;
+    /** Counted by the culling pass itself, so it costs almost nothing. */
+    bool collectSceneStats = true;
     SceneStats sceneStats;
     VkCommandPool commandPool;
     std::vector<VkCommandBuffer> commandBuffers;
     VkDescriptorPool descriptorPool;
     std::vector<VkDescriptorSet> descriptorSets;
     EAntiAliasingMode aaMode = EAntiAliasingMode::FXAA;
+    /** Change it and set Event::WindowResize to build a new swapchain. */
+    EPresentMode presentMode = EPresentMode::Automatic;
+    glm::vec3 clearColor{0.012f, 0.016f, 0.023f};
     FxaaPass fxaa;
     MsaaPass msaa;
 
@@ -114,6 +137,11 @@ public:
     VkSampler textureSampler;
     std::vector<VkImage> textureImages;
     ImageHeap imageHeap;
+    /** Memory for copies that belong to a frame. */
+    FFrameUploader uploader;
+    /** Textures from files, with the levels that are visible. */
+    FTextureStreamer textures;
+    FOcclusionCuller occlusion;
     std::vector<VkDeviceMemory> textureImagesMemory;
     std::vector<VkImageView> textureImageViews;
 
@@ -125,7 +153,7 @@ public:
 
     uint32_t maxTextureCount = 3000;
     BPP::FontAtlas hudFontAtlas;
-    uint32_t windowIcons = UINT32_MAX;
+    uint32_t windowIcons = UINT32_MAX;                  ///< Texture of BPP::Slate::FIconAtlas.
     /** GPU index of every file used by Image widgets. Failed files stay as UINT32_MAX. */
     std::unordered_map<std::string, uint32_t> hudTextures;
 
@@ -133,11 +161,11 @@ public:
     uint32_t initEngine(std::vector<Object>& objects, const BPP::HudDraw& hud);
     /** Records scene, HUD, and FXAA commands for one swapchain image. */
     void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t currentFrame);
-    /** Records the compute pass that fills the indirect draw commands of a frame. Submit it before the scene. */
+    /** Records the compute pass that fills the indirect draw commands of a frame. Call it after recordCommandBuffer and submit it before the scene. */
     VkCommandBuffer recordCulling(uint32_t frame, const CullingView& view);
     /** Recreates swapchain-dependent resources after a resize. */
     void recswapchain();
-    /** Loads a cached BC7 texture and returns its ID, or UINT32_MAX on failure. */
+    /** Loads a BC7 texture and returns its ID, or UINT32_MAX on failure. Larger levels follow when they are visible. A file is loaded once. */
     uint32_t loadCachedTextureFromGPU(const std::string& filepath);
     /** Releases a texture while preserving the IDs of other textures. */
     void unloadTextureFromGPU(uint32_t textureID);
@@ -149,6 +177,20 @@ public:
     void updateObjects(const std::vector<Object>& objects);
     // Replace scene mesh buffers and rebind existing descriptors without losing textures.
     void rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud);
+    /**
+     * Replaces the vertices of one object from the next frame on, without a pause and without a rebuild of the scene.
+     * The object must have been uploaded with Object::editing, and the number of vertices must be the same.
+     * Position, radius and texture are changed with updateObjects.
+     * @return False if rebuildScene is needed.
+     */
+    bool updateMesh(uint32_t index, const std::vector<Vertex>& vertices);
+    /** True once after levels of detail were prepared in the background. The next rebuildScene uses them. */
+    bool meshesReady() { return meshLibrary.Poll(); }
+    /** Marks objects with translucent textures for the culling pass. */
+    void markTranslucent(std::vector<ObjectData>& objects);
+    bool hasTranslucent = false;
+    /** Tells the streamer how large textures appear in the interface. */
+    void requestInterfaceTextures();
     VkRect2D editorViewport{}; // zero extent = entire swapchain
     /** Rebuilds and uploads HUD geometry for the current swapchain extent. */
     void updateHud(const BPP::HudDraw& hud);
@@ -178,7 +220,9 @@ private:
     void createDescriptorSetLayout();
     void createGraphicsPipeline();
     void createHudPipeline();
-    void recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame);
+    /** Groups of draw commands: solid objects, those that appeared after the occlusion test, translucent ones. */
+    enum EDrawGroups : uint32_t { DrawSolid = 1, DrawAppeared = 2, DrawTranslucent = 4 };
+    void recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame, uint32_t groups = DrawSolid | DrawTranslucent);
     void recordHudPass(VkCommandBuffer commandBuffer, uint32_t currentFrame);
     void createComputePipeline();
     void createCommandPool();
@@ -190,7 +234,20 @@ private:
     /** Points every frame at its region of the object buffer. */
     void bindSceneData();
     /** Takes over changes and results of a frame that the GPU has finished. */
-    void beginFrame(uint32_t frame);
+    void beginFrame(VkCommandBuffer commands, uint32_t frame);
+    /** Points the culling sets at the depth pyramid, which is replaced with the size of the window. */
+    void bindDepthPyramid();
+    void updateTextures(VkCommandBuffer commands, uint32_t frame);
+    void writeTextures(uint32_t frame, const std::vector<uint32_t>& ids);
+    void applyMeshChanges(VkCommandBuffer commands);
+    void collectStats(uint32_t frame);
+    void decideOcclusion();
+    void addConsoleCommands();
+    void removeConsoleCommands();
+    CullingView lastView;
+    int samplerAnisotropy = 0;
+    float samplerBias = 0;
+    std::vector<std::pair<uint32_t, std::vector<Vertex>>> meshChanges;
     void createFramebuffers();
     void createSwapChainSemaphores();
     void createSyncObjects();

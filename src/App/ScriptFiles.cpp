@@ -54,6 +54,22 @@ static std::string renameClass(const std::string& code,const std::string& old,co
     }
     return result+code.substr(pos);
 }
+void CreateWidget(const fs::path& dir,const std::string& name){
+    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    validate(name);
+    const auto h=dir/(name+".hpp"),c=dir/(name+".cpp");
+    create(h,"#pragma once\n#include \"PWidget/Widgets.hpp\"\n#include \"Core/ReflectionMarkers.hpp\"\n\n"
+        "/** The tab \""+name+"\" of HudEditor. BPP::CreateWidget<"+name+">() builds it from memory. */\n"
+        "BppClass()\nclass "+name+" : public BPP::UserWidget {\npublic:\n"
+        "    // A member with the name and type of a widget in the tab is connected to it, for example:\n"
+        "    //   BppProperty(BindWidget)\n    //   BPP::TextBlock* Title = nullptr;\n"
+        "    // A function with this marker can be chosen for a button:\n"
+        "    //   BppFunction()\n    //   void Apply();\n\n"
+        "protected:\n    /** The widget appears on the screen. */\n    void NativeConstruct() override;\n"
+        "    /** Every frame while it is visible. */\n    void NativeTick(float seconds) override;\n};\n");
+    try{create(c,"#include \""+name+".hpp\"\n\nvoid "+name+"::NativeConstruct() {\n}\n\nvoid "+name+"::NativeTick(float seconds) {\n}\n");}
+    catch(...){DeleteFileW(h.c_str());throw;}
+}
 void Change(const fs::path& dir,const std::string& old,const std::string& name){
     if(!Writable(dir))throw std::runtime_error("Only Content is writable");
     if(old==name)return;

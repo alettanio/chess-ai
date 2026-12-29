@@ -195,7 +195,7 @@ void Messages() {
     // The first message lies above the second one.
     const float right = 1280 - manager.Offset.X, bottom = 720 - manager.Offset.Y;
     const float second = FNotificationManager::Height(*manager.Sorted()[1].second);
-    const FVector2D undo{right - FNotificationManager::Width + 30, bottom - second - 8 - 20};
+    const FVector2D undo{right - FNotificationManager::Width + 50, bottom - second - 8 - 20};
     CHECK(application.OnMouseDown(undo) && undone);
     application.OnMouseUp(undo);
     manager.Complete(work, true, "Imported");

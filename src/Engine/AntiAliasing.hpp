@@ -39,6 +39,7 @@ struct FxaaPass {
 
     uint32_t width  = 0;
     uint32_t height = 0;
+    bool enabled = true;    // the pass always copies the picture, smoothing is optional
 };
 
 void fxaaInit(FxaaPass& fxaa, VkDevice device, VkPhysicalDevice physDevice,

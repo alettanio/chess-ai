@@ -55,7 +55,7 @@ void BuildSidebars(HudBuilder& b,float w,float h){
         },11,true);
         const bool append=id==1||e.CanAppend(id);
         std::string label=n?e.DisplayName(*n):"CanvasPanel";
-        if(n&&n->name.empty())label+=" #"+std::to_string(id);
+        if(n&&n->name.empty()&&!e.IsPageRoot(id))label+=" #"+std::to_string(id);
         // Eye and lock are shown only where the name still fits.
         const float flags=n&&tw>=180&&id!=doc?32.f:0.f;
         const float width=std::max(12.f,tw-x-(append?46:24)-flags);

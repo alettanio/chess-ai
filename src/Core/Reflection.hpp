@@ -29,6 +29,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 #include "Core/Containers/array.hpp"
@@ -55,6 +56,7 @@ struct BppParam {
 };
 
 class BppClass;
+namespace BPP { class Widget; class UserWidget; }
 
 /** @brief Reflected function (Unreal UFunction). */
 struct BppFunction {
@@ -130,6 +132,14 @@ struct BppEnumInfo {
     }
 };
 
+/** @brief Pointer member filled with the widget of the same name, from BppProperty(BindWidget). */
+struct BppWidgetBinding {
+    std::string Name, TypeName;
+    bool Optional = false;
+    /** Returns false when the widget has another type. The member is null then. */
+    bool (*Assign)(void* Instance, BPP::Widget* Value) = nullptr;
+};
+
 /** @brief Reflected class metadata (Unreal UClass). */
 class BppClass {
 public:
@@ -140,6 +150,11 @@ public:
     BppMeta Meta;
     void* (*Create)() = nullptr;          ///< Null for abstract classes or classes without a default constructor.
     void (*Destroy)(void*) = nullptr;
+    const std::type_info* NativeType = nullptr;     ///< Null for classes that exist only in a .hud file.
+    // Classes deriving from UserWidget. Generated code fills these, so Core does not depend on widgets.
+    BPP::UserWidget* (*CreateUserWidget)() = nullptr;
+    void* (*FromUserWidget)(BPP::UserWidget*) = nullptr;
+    std::vector<BppWidgetBinding> WidgetBindings;
 
     BppClass() = default;
     explicit BppClass(std::string InName) : Name(std::move(InName)) {}
@@ -193,6 +208,15 @@ public:
     BppClass* FindClass(const std::string& ClassName) const {
         BppClass* const* Found = Classes.Find(ClassName);
         return Found ? *Found : nullptr;
+    }
+    BppClass* FindClass(const std::type_info& Type) const {
+        for (const auto& entry : Classes) if (entry.Value->NativeType && *entry.Value->NativeType == Type) return entry.Value;
+        return nullptr;
+    }
+    bool IsChildOf(const BppClass* Cls, const std::string& BaseName) const {
+        for (int depth = 0; Cls && depth < 64; ++depth, Cls = Cls->SuperName.empty() ? nullptr : FindClass(Cls->SuperName))
+            if (Cls->Name == BaseName || Cls->SuperName == BaseName) return true;
+        return false;
     }
     const BppFunction* FindFunction(const std::string& ClassName, const std::string& FunctionName) const {
         for (const BppClass* cls = FindClass(ClassName); cls; cls = cls->SuperName.empty() ? nullptr : FindClass(cls->SuperName))

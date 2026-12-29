@@ -1,9 +1,12 @@
 #include "Core/Core.h"
 #include "Core/Events/Events.hpp"
 #include "Engine/Hud/hud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
 #include "PWidget/WidgetClass.hpp"
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
@@ -18,7 +21,7 @@ namespace BPP {
             return Map;
         }
         bool ReportMissing = true;
-        constexpr uint16_t HudVersion = 1706;
+        constexpr uint16_t HudVersion = 1707;
         bool IsSupportedVersion(uint16_t version) {
             return version == 1500 || version == 1600 || (version >= 1700 && version <= HudVersion);
         }
@@ -52,26 +55,34 @@ namespace BPP {
         return fn && fn->Call(FindInstance(className), args.data(), args.size());
     }
 
-    bool BindHudEvent(Widget& widget, const FHudEventBinding& binding) {
+    bool BindHudEvent(Widget& widget, const FHudEventBinding& binding, UserWidget* owner) {
         if (!binding.IsBound()) return false;
         auto* event = widget.FindEvent(binding.EventSlot);
-        const auto* fn = BppClassRegistry::Get().FindFunction(binding.ClassName, binding.FunctionName);
+        const BppFunction* fn = nullptr;
+        void* self = nullptr;
+        // A function of the page itself runs on the page that contains the widget, not on a shared object.
+        if (owner && owner->Class && (owner->Class->Name == binding.ClassName || BppClassRegistry::Get().IsChildOf(owner->Class, binding.ClassName))) {
+            const BppClass* type = owner->Class;
+            for (int depth = 0; type && !type->NativeType && depth < 64; ++depth) type = BppClassRegistry::Get().FindClass(type->SuperName);
+            if (type && type->FromUserWidget && (fn = type->FindFunction(binding.FunctionName))) self = type->FromUserWidget(owner);
+        }
+        if (!fn) fn = BppClassRegistry::Get().FindFunction(binding.ClassName, binding.FunctionName);
         if (!event || !fn) {
             if (ReportMissing) LOG_WARN("HUD: " + (event ? "function " + binding.ClassName + "::" + binding.FunctionName + " does not exist"
                                                          : std::string("widget has no event ") + EventSlotName(binding.EventSlot)), true);
             return false;
         }
         // Everything is resolved here. A click only follows these pointers.
-        void* const* instance = FHudReflection::InstanceSlot(binding.ClassName);
+        void* const* instance = self ? nullptr : FHudReflection::InstanceSlot(binding.ClassName);
         if (fn->Params.size() > binding.Args.size()) {
             Widget* source = &widget;
             const auto slot = binding.EventSlot;
-            event->Add([fn, instance, source, slot, args = binding.Args]() {
+            event->Add([fn, self, instance, source, slot, args = binding.Args]() {
                 std::vector<BppValue> values{source->EventValue(slot)};
                 values.insert(values.end(), args.begin(), args.end());
-                fn->Call(*instance, values.data(), values.size());
+                fn->Call(self ? self : *instance, values.data(), values.size());
             });
-        } else event->Add([fn, instance, args = binding.Args]() { fn->Call(*instance, args.data(), args.size()); });
+        } else event->Add([fn, self, instance, args = binding.Args]() { fn->Call(self ? self : *instance, args.data(), args.size()); });
         return true;
     }
 
@@ -180,8 +191,8 @@ namespace BPP {
         throw std::runtime_error("Unknown HUD value type");
     }
 
-    // Shared parser that decodes v1500..v1706 into flat FHudSaveRecord entries.
-    static std::vector<FHudSaveRecord> DecodeHudRecords(const nwx::MappedView& mapped, uint16_t version) {
+    // Shared parser that decodes v1500..v1707 into flat FHudSaveRecord entries.
+    static std::vector<FHudSaveRecord> DecodeHudRecords(const nwx::MappedView& mapped, uint16_t version, std::vector<FWidgetBlueprint>& classes) {
         const bool isV1600 = (version >= 1600);
         const bool isV1700 = (version >= 1700);
         const bool isV1701 = (version >= 1701);
@@ -192,6 +203,19 @@ namespace BPP {
 
         std::vector<FHudSaveRecord> records;
         Keymapfinder<uint32_t, uint8_t> typeById;
+        if (version >= 1707) {
+            const uint16_t count = ReadAndAdvance<uint16_t>(rawData, offset, mapped.size);
+            for (uint16_t i = 0; i < count; ++i) {
+                FWidgetBlueprint entry;
+                entry.RootId = ReadAndAdvance<uint32_t>(rawData, offset, mapped.size);
+                entry.Name = ReadStringAndAdvance(rawData, offset, mapped.size);
+                entry.ClassName = ReadStringAndAdvance(rawData, offset, mapped.size);
+                entry.ParentClass = ReadStringAndAdvance(rawData, offset, mapped.size);
+                if (entry.Name.empty()) entry.Name = entry.ClassName;
+                for (const auto& other : classes) if (other.ClassName == entry.ClassName || other.RootId == entry.RootId) throw std::runtime_error("HUD classes must be unique");
+                classes.push_back(std::move(entry));
+            }
+        }
 
         // Older custom windows used a different reserved ID range.
         auto mapLegacyId = [version](uint32_t id){
@@ -323,6 +347,8 @@ namespace BPP {
             }
 
             if(version>=1705)rec.Offsets=ReadMargin(rawData,offset,mapped.size);
+            if (version >= 1707) rec.Name = ReadStringAndAdvance(rawData, offset, mapped.size);
+            rec.bIsVariable = !rec.Name.empty();
             if (version >= 1706) {
                 rec.bAutoSize = ReadAndAdvance<uint8_t>(rawData, offset, mapped.size) != 0;
                 auto& slot = rec.BoxSlot;
@@ -426,7 +452,7 @@ namespace BPP {
         return records;
     }
 
-    static HudDraw InstantiateHudRecords(const std::vector<FHudSaveRecord>& records) {
+    HudDraw InstantiateHudRecords(const std::vector<FHudSaveRecord>& records, UserWidget* owner, std::vector<std::string>* names) {
         HudDraw hud;
         Keymapfinder<uint32_t, Widget*> widgetMap;
 
@@ -568,12 +594,13 @@ namespace BPP {
             for (const auto& ev : rec.Events) {
                 if (ev.LegacyId && !ev.IsBound() && ReportMissing)
                     LOG_WARN("HUD: widget " + std::to_string(rec.WidgetId) + " uses the old numeric action " + std::to_string(ev.LegacyId) + ". Choose a function in HudEditor.", true);
-                BindHudEvent(*newWidget, ev);
+                BindHudEvent(*newWidget, ev, owner);
             }
 
             Widget* rawPtr = newWidget.get();
             widgetMap.Insert(rec.WidgetId, rawPtr);
             hud.widgetIds.push_back(rec.WidgetId);
+            if (names) names->push_back(rec.Name);
             hud.allWidgets.push_back(std::move(newWidget));
 
             if (rec.ParentId == 0) {
@@ -646,100 +673,95 @@ namespace BPP {
 
     std::unique_ptr<UserWidget> CreateWidget(const std::vector<FHudSaveRecord>& records){
         auto source=std::make_unique<UserWidget>();
-        source->Content=InstantiateHudRecords(records);
+        source->Content=InstantiateHudRecords(records,nullptr,&source->WidgetNames);
         source->RebuildTree();
         return source;
     }
-    std::unique_ptr<UserWidget> CreateWidget(const std::string& filename,HResult& result){
-        auto source=std::make_unique<UserWidget>();
-        source->Content=InitHud(filename,result);
-        if(result!=HResult::SUCES)return nullptr;
-        source->RebuildTree();
-        return source;
-    }
-    std::unique_ptr<UserWidget> CreateWidget(const std::string& filename){
-        HResult result;
-        return CreateWidget(filename,result);
-    }
+    HResult LoadHudDocument(const std::string& filename, FHudDocument& document) {
+        document = {};
+        WinResult state = WinResult::FILE_READ_FAILURE;
+        auto mapped = NwxReadfileMapped(filename, &state);
+        if (state == WinResult::FILE_FAILURE_CREATEFILEA) return HResult::WRONG_PATH;
+        if (state == WinResult::FILE_EMPTY) return HResult::FILE_IS_EMPTY;
+        if (state != WinResult::FILE_SUCES) return HResult::FILE_FAILED_TO_LOAD;
+        if (!mapped || mapped.size < 6 || mapped.size > UINT32_MAX) return HResult::WRONG_FILE;
 
+        const uint8_t* rawData = reinterpret_cast<const uint8_t*>(mapped.data);
+        uint32_t offset = 0;
+        if (ReadAndAdvance<uint32_t>(rawData, offset, mapped.size) != ChTuint32_t('H', 'U', 'D', '\0')) return HResult::WRONG_FILE;
+        const uint16_t version = ReadAndAdvance<uint16_t>(rawData, offset, mapped.size);
+        if (!IsSupportedVersion(version)) return HResult::WRONG_FILE;
+        try {
+            document.Records = DecodeHudRecords(mapped, version, document.Classes);
+            return HResult::SUCES;
+        } catch (const std::exception&) {
+            document = {};
+            return HResult::WRONG_FILE;
+        }
+    }
     bool LoadHudRecords(const std::string& filename, std::vector<FHudSaveRecord>& outRecords) {
-        outRecords.clear();
-        WinResult res = WinResult::FILE_READ_FAILURE;
-        auto mapped = NwxReadfileMapped(filename, &res);
-        if (res != WinResult::FILE_SUCES || !mapped || mapped.size < 6 || mapped.size > UINT32_MAX) {
-            return false;
+        FHudDocument document;
+        const bool ok = LoadHudDocument(filename, document) == HResult::SUCES;
+        outRecords = std::move(document.Records);
+        return ok;
+    }
+    bool SaveHud(const std::string& filename, const std::vector<FHudSaveRecord>& records) { return SaveHudDocument(filename, {{}, records}); }
+
+    // Two files belong together: the .hud file for the engine and the .names file for the editor.
+    std::string HudNamesPath(const std::string& filename) {
+        const auto name = filename.find_last_of("/\\"), dot = filename.rfind('.');
+        const bool extension = dot != std::string::npos && (name == std::string::npos || dot > name);
+        return (extension ? filename.substr(0, dot) : filename) + ".names";
+    }
+    static bool SaveHudNames(const std::string& filename, const FHudDocument& document) {
+        std::string text = "# Names for HudEditor. The engine never reads this file.\n# <WidgetId>=<Name of the widget, or text of the tab>\n";
+        const auto add = [&text](uint32_t id, const std::string& name) {
+            if (name.empty()) return;
+            text += std::to_string(id) + "=";
+            for (const char c : name) if (c != '\r' && c != '\n' && c != '\0') text += c;
+            text += '\n';
+        };
+        for (const auto& entry : document.Classes) add(entry.RootId, entry.Name);
+        for (const auto& record : document.Records) add(record.WidgetId, record.Name);
+        return NwxWriteFile(HudNamesPath(filename), text.data(), text.size());
+    }
+    bool LoadHudNames(const std::string& filename, FHudDocument& document) {
+        std::ifstream in(std::filesystem::u8path(HudNamesPath(filename)), std::ios::binary);
+        if (!in) return false;
+        std::unordered_map<uint32_t, std::string> names;
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t split = line.find('=');
+            if (split == std::string::npos || !split || split > 10 || line.find_first_not_of("0123456789") != split) continue;
+            const auto id = std::stoull(line.substr(0, split));
+            if (id <= UINT32_MAX && split + 1 < line.size()) names[uint32_t(id)] = line.substr(split + 1);
         }
-
-        const uint8_t* rawData = reinterpret_cast<const uint8_t*>(mapped.data);
-        uint32_t offset = 0;
-        const uint32_t magic = ReadAndAdvance<uint32_t>(rawData, offset, mapped.size);
-        if (magic != ChTuint32_t('H', 'U', 'D', '\0')) return false;
-
-        const uint16_t version = ReadAndAdvance<uint16_t>(rawData, offset, mapped.size);
-        if (!IsSupportedVersion(version)) return false;
-
-        try {
-            outRecords = DecodeHudRecords(mapped, version);
-            return true;
-        } catch (const std::exception&) {
-            outRecords.clear();
-            return false;
+        for (auto& entry : document.Classes) if (const auto it = names.find(entry.RootId); it != names.end()) {
+            entry.Name = it->second;
+            names.erase(it);
         }
+        // Names used by C++ code come from the .hud file.
+        for (auto& record : document.Records) if (!record.bIsVariable) if (const auto it = names.find(record.WidgetId); it != names.end()) record.Name = it->second;
+        return true;
     }
 
-    HudDraw InitHud(const std::string& filename, HResult& result) {
-        WinResult result2 = WinResult::FILE_READ_FAILURE;
-        auto mapped = NwxReadfileMapped(filename, &result2);
-
-        if (result2 == WinResult::FILE_FAILURE_CREATEFILEA) {
-            result = HResult::WRONG_PATH;
-            return {};
-        } else if (result2 == WinResult::FILE_EMPTY) {
-            result = HResult::FILE_IS_EMPTY;
-            return {};
-        } else if (result2 != WinResult::FILE_SUCES) {
-            result = HResult::FILE_FAILED_TO_LOAD;
-            return {};
-        }
-
-        if (!mapped || mapped.size < 6 || mapped.size > UINT32_MAX) {
-            result = HResult::WRONG_FILE;
-            return {};
-        }
-
-        const uint8_t* rawData = reinterpret_cast<const uint8_t*>(mapped.data);
-        uint32_t offset = 0;
-
-        const uint32_t magic = ReadAndAdvance<uint32_t>(rawData, offset, mapped.size);
-        if (magic != ChTuint32_t('H', 'U', 'D', '\0')) {
-            result = HResult::WRONG_FILE;
-            return {};
-        }
-
-        const uint16_t version = ReadAndAdvance<uint16_t>(rawData, offset, mapped.size);
-        if (!IsSupportedVersion(version)) {
-            result = HResult::WRONG_FILE;
-            return {};
-        }
-
-        try {
-            const auto records = DecodeHudRecords(mapped, version);
-            HudDraw hud = InstantiateHudRecords(records);
-            result = HResult::SUCES;
-            return hud;
-        } catch (const std::exception&) {
-            result = HResult::WRONG_FILE;
-            return {};
-        }
-    }
-
-    bool SaveHud(const std::string& filename, const std::vector<FHudSaveRecord>& records) {
+    bool SaveHudDocument(const std::string& filename, const FHudDocument& document) {
+        const auto& records = document.Records;
         std::vector<uint8_t> out;
         out.reserve(64 + records.size() * 128);
 
         // Header: Magic ('H','U','D','\0') + version (32-bit widget IDs)
         WriteValue<uint32_t>(out, ChTuint32_t('H', 'U', 'D', '\0'));
         WriteValue<uint16_t>(out, HudVersion);
+        const uint16_t classCount = static_cast<uint16_t>(std::min<size_t>(document.Classes.size(), UINT16_MAX));
+        WriteValue<uint16_t>(out, classCount);
+        for (uint16_t i = 0; i < classCount; ++i) {
+            const auto& entry = document.Classes[i];
+            WriteValue<uint32_t>(out, entry.RootId);
+            WriteString(out, ""); // The text of the tab is in the .names file.
+            WriteString(out, entry.ClassName);
+            WriteString(out, entry.ParentClass);
+        }
 
         for (const auto& rec : records) {
             WriteValue<uint32_t>(out, rec.WidgetId);
@@ -832,6 +854,7 @@ namespace BPP {
             WriteValue<int32_t>(out, rec.ZOrder);
 
             WriteMargin(out,rec.Offsets);
+            WriteString(out, rec.bIsVariable ? rec.Name : std::string());
             WriteValue<uint8_t>(out, rec.bAutoSize);
             const auto& slot = rec.BoxSlot;
             WriteMargin(out, slot.Padding);
@@ -861,10 +884,7 @@ namespace BPP {
             }
         }
 
-        return NwxWriteFile(filename, out.data(), out.size());
-    }
-
-    HResult DestroyHud() {
-        return HResult::SUCES;
+        // The program reloads its interface when the .hud file changes, so this file comes last.
+        return SaveHudNames(filename, document) && NwxWriteFile(filename, out.data(), out.size());
     }
 }

@@ -1,5 +1,5 @@
 #include "Engine/Engine.hpp"
-#include "Engine/Hud/hud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
 #include "SceneEditor/SceneEditor.hpp"
 #include <cassert>
 #include <iostream>
@@ -13,13 +13,17 @@ int main(){
     BPP::SceneEditor::Scene scene;
     scene.Initialize(UINT32_MAX);
     engine.objectscount=uint32_t(scene.objects.size());
-    auto source=BPP::CreateWidget("Engine/assets/hud/hud.hud");
-    assert(source);
+    assert(BPP::InitHud("Engine/assets/hud/hud.hud")==BPP::HResult::SUCES);
+    auto source=BPP::CreateWidget("MainHud");
+    assert(source&&source->IsA("UserWidget"));
     source->AddToViewport();
     auto& hud=BPP::Viewport::Get().Draw();
     engine.initEngine(scene.objects,hud);
     auto& b=engine.objbuffers;
     const auto flush=[&]{for(uint32_t i=0;i<ObjectBuffers::FrameSlots;++i)b.Flush(engine.device,engine.phyDevice,i);};
+    flush();
+    // Scroll bars appear after the first layout, so buffers are compared from the second one on.
+    engine.updateHud(hud);
     flush();
     assert(b.stagingMap&&b.objectMap);
     for(uint32_t i=0;i<ObjectBuffers::FrameSlots;++i)assert(b.hudVertices[i]&&b.hudIndices[i]&&b.hudIndexCounts[i]);

@@ -104,7 +104,7 @@ std::vector<Section> ReadConfig(const std::string& file) {
 const Target& Project::Find(const std::string& wanted) const {
     const auto key = tool::Lower(wanted);
     for (const auto& [name_, target] : targets)
-        if (tool::Lower(name_) == key || tool::Lower(target.Output()) == key) return target;
+        if (tool::Lower(name_) == key || tool::Lower(target.FileName()) == key) return target;
     std::string known;
     for (const auto& [name_, target] : targets) known += " " + name_;
     throw std::runtime_error("error: Unknown target " + wanted + ". Known targets:" + known);
@@ -149,7 +149,7 @@ std::vector<std::string> ResolveSources(const Section& section, const std::strin
 }
 Target ReadTarget(const Section& section) {
     section.AllowOnly({"Type", "Sources", "Depends", "Requires", "Defines", "PublicDefines", "Includes", "Libraries", "CompilerFlags",
-        "LinkerFlags", "Reflect", "Scripts", "StaticRuntime", "Windowed", "OptimizeAlways", "FreshDirectory", "NeedsGpu", "RunArguments", "Category"});
+        "LinkerFlags", "Reflect", "Scripts", "StaticRuntime", "Windowed", "OptimizeAlways", "FreshDirectory", "NeedsGpu", "RunArguments", "Category", "OutputFolder"});
     Target target;
     target.name = section.name;
     target.file = section.file;
@@ -172,6 +172,7 @@ Target ReadTarget(const Section& section) {
     target.reflect = section.List("Reflect");
     target.runArguments = section.List("RunArguments");
     target.category = section.Get("Category", target.kind == Kind::Test ? "Tests" : target.kind == Kind::SharedLibrary ? "Modules" : "Programs");
+    target.outputFolder = section.Get("OutputFolder");
     target.scripts = section.Flag("Scripts");
     target.staticRuntime = section.Flag("StaticRuntime");
     target.windowed = section.Flag("Windowed");
@@ -188,7 +189,7 @@ Project LoadProject(const std::string& file) {
     for (const auto& section : ReadConfig(file)) {
         if (section.name == "Project") {
             section.AllowOnly({"Name", "Standard", "Intermediate", "Manifest", "Compiler", "Assembler", "ResourceCompiler", "ModuleFolders",
-                "Includes", "LibraryPaths", "Defines", "CompilerFlags", "LinkerFlags", "DefaultTargets"});
+                "Includes", "LibraryPaths", "Defines", "CompilerFlags", "LinkerFlags", "DefaultTargets", "BinaryFolder", "LibraryFolder", "TestFolder"});
             project.name = section.Get("Name", "Project");
             project.standard = section.Get("Standard", project.standard);
             project.intermediate = section.Get("Intermediate", project.intermediate);
@@ -202,6 +203,9 @@ Project LoadProject(const std::string& file) {
             project.compilerFlags = section.List("CompilerFlags");
             project.linkerFlags = section.List("LinkerFlags");
             project.defaultTargets = section.List("DefaultTargets");
+            project.binaryFolder = section.Get("BinaryFolder");
+            project.libraryFolder = section.Get("LibraryFolder", project.binaryFolder);
+            project.testFolder = section.Get("TestFolder", project.binaryFolder);
             folders = section.List("ModuleFolders");
         } else if (section.name.rfind("Configuration.", 0) == 0) {
             section.AllowOnly({"CompilerFlags", "LinkerFlags", "Defines"});
@@ -219,6 +223,11 @@ Project LoadProject(const std::string& file) {
             for (const auto& section : ReadConfig(tool::Slashes(path))) {
                 auto target = ReadTarget(section);
                 if (project.targets.count(target.name)) Fail(section.file, section.line, "Duplicate target " + target.name);
+                if (target.outputFolder.empty()) {
+                    if (target.kind == Kind::SharedLibrary) target.outputFolder = project.binaryFolder;
+                    if (target.kind == Kind::Test) target.outputFolder = project.testFolder;
+                }
+                target.libraryFolder = project.libraryFolder;
                 project.targets[target.name] = std::move(target);
             }
     for (const auto& [name, target] : project.targets) {

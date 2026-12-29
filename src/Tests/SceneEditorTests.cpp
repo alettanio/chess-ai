@@ -1,7 +1,6 @@
 // Standalone regression test for SceneEditor.dll and the generated HUD data.
 #include "SceneEditor/SceneEditor.hpp"
 #include "Engine/Hud/hud.hpp"
-#include "App/LegacyHudActions.hpp"
 #include "App/SceneFile.hpp"
 #include <cassert>
 #include <iostream>
@@ -139,15 +138,14 @@ int main(){
     assert(!demo.Add(Primitive::Light));
     assert(demo.objects.size()==demo.components.size());
     std::vector<BPP::FHudSaveRecord> records;assert(BPP::LoadHudRecords("Engine/assets/hud/hud.hud",records));
-    LegacyHudActions::Upgrade(records);
     std::unordered_set<uint32_t> ids;
     std::unordered_set<std::string> functions;
     for(const auto& r:records){
         assert(ids.insert(r.WidgetId).second);
         for(auto& event:r.Events){assert(event.IsBound());functions.insert(event.FunctionName);}
     }
-    for(auto name:{"ToggleLightMenu","ToggleCameraMenu","AddCamera","AddPointLight","PhysicsDemo","EditField","ToggleFileMenu","ToggleAddMenu",
-                   "ShowDetails","ShowTextures","OpenLibrary","OpenImport","StartSearch","CloseTool","ShowFirstTab","ShowSecondTab"})
+    for(auto name:{"ToggleLightMenu","ToggleCameraMenu","AddCamera","AddPointLight","PhysicsDemo","ToggleFileMenu","ToggleAddMenu","OpenLibrary","OpenImport",
+                   "OpenSettings","OpenKeyBindings","SetPosition","SelectionChanged","ChoiceChanged","KeyChosen","Close","Exit"})
         assert(functions.count(name));
     std::cout<<"SceneEditor operations and HUD IDs verified ("<<records.size()<<" widgets).\n";
     NwxDestroy();return 0;

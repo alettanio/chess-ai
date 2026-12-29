@@ -1,8 +1,10 @@
-/** @brief Return the wrapper for a user-created tab, excluding legacy flat layouts. */
-uint32_t DocumentId() const{
-    auto id=PopupLayouts::Base(page);
-    auto* n=page>=PopupLayouts::Tabs?FindNode(id):nullptr;
-    return n&&n->type==WidgetType::UserWidget?id:0;
+/** @brief UserWidget that contains the open page. 0 while the document has no pages. */
+uint32_t DocumentId() const{return page<pages.size()?pages[page].RootId:0;}
+/** @brief Panel for widgets without a chosen parent: the empty page itself or its root panel. */
+uint32_t DefaultParent() const{
+    const auto root=DocumentId();
+    if(root&&!CanAppend(root))for(const auto& n:nodes)if(n.parentId==root)return n.id;
+    return root;
 }
 float TreeWidth() const{return std::clamp(windowW*.19f,88.f,230.f);}
 bool IsSelected(uint32_t id) const{
@@ -29,14 +31,7 @@ void Select(uint32_t id,bool shift){
 void BeginSelectionDrag(uint32_t id,float x,float y){
     Track();
     dragRoots.clear();
-    auto base=PopupLayouts::Base(page);
-    moveWindow=page&&!DocumentId()&&selection.size()==1&&
-        (id==base||(page>=6&&(id==base+1||id==base+4))||IsInputKeyDown(EKeys::Alt));
     for(auto& n:nodes){
-        if(moveWindow){
-            if(!n.parentId&&OnPage(n))dragRoots.push_back(n.id);
-            continue;
-        }
         if(!IsSelected(n.id))continue;
         auto* p=FindNode(n.parentId);
         while(p&&!IsSelected(p->id))p=FindNode(p->parentId);

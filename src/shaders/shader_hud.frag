@@ -20,8 +20,9 @@ void main() {
         outColor = texture(textures[nonuniformEXT(textureIndex)],vec2(-fragUV.x-3.0,fragUV.y));
         outColor.a *= fragColor.a;
     } else if (fragUV.x < -0.5 && pc.iconTexId != 0xFFFFFFFFu) {
-        float mask = texture(textures[nonuniformEXT(pc.iconTexId)], vec2(-fragUV.x-1.0,fragUV.y)).r;
-        outColor = vec4(fragColor.rgb,fragColor.a*mask);
+        // Icon atlas: white pictures take the color of the widget. Its colors are stored as sRGB.
+        vec4 icon = texture(textures[nonuniformEXT(pc.iconTexId)], vec2(-fragUV.x-1.0,fragUV.y));
+        outColor = fragColor * vec4(pow(icon.rgb, vec3(2.2)), icon.a);
     } else if (fragUV.x == 0.0 && fragUV.y == 0.0) {
         outColor = fragColor;
     } else if (pc.fontTexId != 0xFFFFFFFFu) {

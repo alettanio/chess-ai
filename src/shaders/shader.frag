@@ -14,7 +14,8 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 proj;
     vec4 lightPositionRange[8];
     vec4 lightColorPower[8];
-    ivec4 sceneInfo;
+    ivec4 sceneInfo; // w: 0 lit, 1 unlit, 2 normals
+    vec4 shading;    // ambient light, exposure, strength of the selection color
 } ubo;
 
 layout(set = 0, binding = 2) uniform sampler2D globalTextures[];
@@ -33,11 +34,13 @@ void main() {
         outColor = texture(globalTextures[nonuniformEXT(texIndex)], inTexCoord);
     }
 
-    if (inNoLighting == 0u) {
+    if (ubo.sceneInfo.w == 2 && inNoLighting == 0u) {
+        outColor.rgb = normalize(inNormal) * 0.5 + 0.5;
+    } else if (ubo.sceneInfo.w == 0 && inNoLighting == 0u) {
         vec3 n = normalize(inNormal);
-        vec3 light = vec3(0.18);
+        vec3 light = vec3(ubo.shading.x);
         if (ubo.sceneInfo.x == 0)
-            light = vec3(max(dot(n, normalize(vec3(0.5, 1.0, 0.3))), 0.2));
+            light = vec3(max(dot(n, normalize(vec3(0.5, 1.0, 0.3))), ubo.shading.x));
         for (int i=0; i<ubo.sceneInfo.x; ++i) {
             vec3 delta = ubo.lightPositionRange[i].xyz - inWorldPosition;
             float d = max(length(delta), 0.001);
@@ -45,7 +48,7 @@ void main() {
             vec4 source = ubo.lightColorPower[i];
             light += source.rgb * source.w * falloff * falloff * max(dot(n, delta/d), 0.0);
         }
-        outColor.rgb *= light;
+        outColor.rgb *= light * ubo.shading.y;
     }
-    if (inSelected != 0u) outColor.rgb = mix(outColor.rgb, vec3(0.95, 0.58, 0.17), 0.24);
+    if (inSelected != 0u) outColor.rgb = mix(outColor.rgb, vec3(0.95, 0.58, 0.17), ubo.shading.z);
 }

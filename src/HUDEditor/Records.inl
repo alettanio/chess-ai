@@ -3,6 +3,7 @@ BPP::FHudSaveRecord ToRecord(const EditorNode& n) const {
     // Start from the loaded record, so fields without an editor control survive a save.
     BPP::FHudSaveRecord rec = n.data;
     rec.WidgetId = n.id;
+    rec.Name = n.name;
     rec.ParentId = n.parentId ? n.parentId : 1u;
     rec.TypeMarker = WidgetTypeToMarker(n.type);
     rec.VisibilityState = n.visibility;
@@ -27,7 +28,11 @@ BPP::FHudSaveRecord ToRecord(const EditorNode& n) const {
     rec.DesiredSizeScale = n.desiredScale;
     rec.ShowDisabled = n.showDisabled;
     rec.Brush = n.brush;
-    rec.Color = rec.BackgroundColor = n.color;
+    // The editor shows one color. The second one follows only while both are equal.
+    const auto same = [](const BPP::FLinearColor& a, const BPP::FLinearColor& b) { return a.R == b.R && a.G == b.G && a.B == b.B && a.A == b.A; };
+    const bool together = same(n.data.Color, n.data.BackgroundColor);
+    if (together || n.type != WidgetType::Button) rec.Color = n.color;
+    if (together || n.type == WidgetType::Button) rec.BackgroundColor = n.color;
     rec.ClickMethod = n.clickMethod;
     rec.Text = n.text;
     rec.ResourceName = n.resourceName;
@@ -52,6 +57,7 @@ static EditorNode FromRecord(const BPP::FHudSaveRecord& rec) {
     n.data = rec;
     n.data.Events.clear();
     n.id = rec.WidgetId;
+    n.name = rec.Name;
     n.type = static_cast<WidgetType>(rec.TypeMarker - 1);
     const float minX = std::clamp(rec.AnchorMin.X, 0.0f, 1.0f), minY = std::clamp(rec.AnchorMin.Y, 0.0f, 1.0f);
     n.anchors = BPP::FAnchors(minX, minY, std::clamp(rec.AnchorMax.X, minX, 1.0f), std::clamp(rec.AnchorMax.Y, minY, 1.0f));

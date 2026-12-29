@@ -1,55 +1,155 @@
-# BPP Engine — programowanie w C++17
+# BPP Engine
+
+Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu działający jak Widget Blueprint w Unreal Engine, fizykę, skrypty C++, refleksję i własny system budowania.
+
+| Program | Do czego służy |
+| --- | --- |
+| `app.exe` | BPP Studio: scena, edycja siatek, fizyka, tekstury, skrypty i ustawienia. |
+| `hudeditor.exe` | Edytor interfejsu. Każda zakładka to klasa dziedzicząca po `UserWidget`. |
+| `BppBuildTool.exe` (UBT) | Buduje moduły opisane w plikach `*.build` i uruchamia testy. |
+| `BppHeaderTool.exe` (UHT) | Czyta `BppClass()`, `BppFunction()` i `BppProperty()` i tworzy kod refleksji. |
+| `Binaries/build_hud.exe` | Tworzy od nowa domyślny układ interfejsu. |
+| `Binaries/build_icons.exe` | Tworzy ikony PNG z rysunków SVG. |
+
+## Spis treści
+
+- [Szybki start](#szybki-start)
+- [Edytor sceny](#edytor-sceny)
+- [Edit Mode](#edit-mode)
+- [Ustawienia i klawisze](#ustawienia-i-klawisze)
+- [1. Pierwszy skrypt](#1-pierwszy-skrypt)
+- [2. Skrypty i cykl życia](#2-skrypty-i-cykl-życia)
+- [3. Scena i obiekty](#3-scena-i-obiekty)
+- [4. Kamera i światło](#4-kamera-i-światło)
+- [5. Klawiatura, mysz i zdarzenia](#5-klawiatura-mysz-i-zdarzenia)
+- [6. Fizyka](#6-fizyka)
+- [7. HudEditor](#7-hudeditor)
+- [8. Interfejs w C++](#8-interfejs-w-c)
+- [9. Ikony](#9-ikony)
+- [10. Slate](#10-slate)
+- [11. Refleksja](#11-refleksja)
+- [12. Renderer, LOD i tekstury](#12-renderer-lod-i-tekstury)
+- [13. Systemy Core](#13-systemy-core)
+- [14. Konsola i profiler](#14-konsola-i-profiler)
+- [15. Budowanie i testy](#15-budowanie-i-testy)
+- [16. Pliki i foldery](#16-pliki-i-foldery)
+- [17. Ograniczenia](#17-ograniczenia)
 
 ## Szybki start
 
-Zbuduj projekt opcją `0` w `bat.bat` i uruchom `app.exe --demo`. Po wylądowaniu kuli naciśnij spację. F5 przełącza pauzę, a Shift+F5 przywraca stan sprzed symulacji i czyści historię zmian. Przejdź do [pierwszego skryptu](#1-pierwszy-skrypt), żeby dodać sterowanie.
+1. Uruchom `bat.bat` i wybierz `0`. Zbudują się wszystkie DLL, `app.exe` i `hudeditor.exe`.
+2. Uruchom `app.exe`. Z parametrem `--demo` od razu pojawi się mała scena z fizyką.
+3. Kliknij obiekt, naciśnij **G** i przesuń go myszą. **Tab** otwiera edycję siatki.
+4. **F5** uruchamia fizykę, **Shift+F5** przywraca scenę sprzed uruchomienia.
+5. W przeglądarce plików wybierz **+ C++ class**, żeby dodać [pierwszy skrypt](#1-pierwszy-skrypt).
 
-**Ctrl+S** zapisuje bieżący układ do `Engine/Content/Studio.scene`, zastępując poprzedni zapis. **Ctrl+O** wczytuje ten plik i zastępuje otwartą scenę. W menu File służą do tego Save i Load. Plik przechowuje parametry obiektów wbudowanych, fizyki, kamery i świateł. Tekstury BC7 pozostają w katalogu tekstur. Zachowaj je razem ze sceną. Stan klas C++ i historia edycji nie są zapisywane.
+Wymagania: Windows x64, MinGW-w64 g++ (z `windres`), NASM, Vulkan SDK, GLFW i shaderc. Ścieżki do nich są w `BppEngine.project`.
 
-| Skrót w widoku 3D | Działanie |
+## Edytor sceny
+
+Po prawej jest lista obiektów (**Outliner**) i szczegóły zaznaczonego obiektu, na dole przeglądarka plików, a u góry menu i pasek narzędzi. Wszystkie klawisze poniżej to wartości domyślne. Zmienisz je w [ustawieniach](#ustawienia-i-klawisze).
+
+**Zaznaczanie i edycja obiektów**
+
+| Klawisz | Działanie |
 | --- | --- |
-| Shift+D | Duplikuje zaznaczenie i rozpoczyna przesuwanie. Esc pozostawia kopię na miejscu. |
-| Ctrl+Z / Ctrl+Shift+Z | Cofa lub ponawia edycję, do 24 wpisów. |
-| Delete | Usuwa zaznaczone obiekty, jeżeli na scenie pozostanie przynajmniej jeden. |
-| H / Shift+H / Alt+H | Ukrywa zaznaczone, izoluje zaznaczenie lub przywraca widoczność. Ukrycie nie wyłącza fizyki. |
-| Alt+G / Alt+R / Alt+S | Zeruje pozycję lub obrót albo przywraca skalę jednostkową. |
-| Ctrl+Shift+Tab | Włącza skoki przesunięcia o 0,25 jednostki, obrotu o 15° i skali o 0,1. |
-| Numpad 5 / 0 | Zmienia projekcję edytora lub włącza podgląd kamery. |
-| Numpad 2, 4, 6, 8 / 9 | Obraca widok o 15° lub pokazuje obiekt z przeciwnej strony. |
-| Shift+Home | Kadruje widoczne obiekty. |
+| LPM, Shift+LPM | Zaznacza obiekt, dodaje do zaznaczenia lub z niego usuwa. |
+| A / Alt+A | Zaznacza wszystko / nic. |
+| G / R / S | Przesuwa, obraca, skaluje. LPM lub Enter zatwierdza, PPM lub Esc anuluje. |
+| X, Y, Z w trakcie ruchu | Tylko ta oś. Z Shiftem wszystkie osie oprócz tej. |
+| Ctrl+Shift+Tab | Przyciąganie do kroków z ustawień. |
+| Alt+G / Alt+R / Alt+S | Zeruje pozycję i obrót, przywraca skalę 1. |
+| Shift+D / Delete | Duplikuje / usuwa. |
+| H / Shift+H / Alt+H | Ukrywa zaznaczone, ukrywa resztę, pokazuje wszystko. |
+| Shift+A | Menu dodawania: siatki, światła, kamery, demo fizyki. |
+| Ctrl+Z / Ctrl+Shift+Z lub Ctrl+Y | Cofa / ponawia. |
+| Ctrl+S / Ctrl+O | Zapisuje / wczytuje `Engine/Content/Studio.scene`. |
+| Ctrl+Alt+B / H / F / R, X | Łączy obiekty: przegub, zawias, sztywno, lina. X usuwa złącza. |
+| Q lub PPM | Menu obiektu. |
+| B | Zaznaczanie prostokątem. Shift dodaje, Ctrl odejmuje. |
+| Ctrl+J | Łączy zaznaczone siatki w jeden obiekt. |
+| Shift+R | Kopie w rzędzie. Kółko zmienia ich liczbę. |
+| Ctrl+A / Ctrl+Shift+C | Wtapia obrót i skalę w siatkę / przenosi środek obiektu na środek siatki. |
+| Ctrl+M / End | Odbicie lustrzane w osi X / opuszcza obiekt na powierzchnię pod nim. |
 
-## Edytor i ustawienia
+W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartość, np. **G**, **X**, `2`, Enter.
 
-- Podczas orbitowania lub panoramowania środkowym przyciskiem myszy kursor przechodzi na przeciwległy brzeg widoku 3D. Panele edytora pozostają poza obszarem nawigacji.
-- Po G, R lub S wybierz X, Y, Z albo Shift z jedną z tych liter. Sam klawisz ogranicza ruch do osi. Shift wyłącza wskazaną oś, np. Shift+Z zostawia X oraz Y. Prowadnice mają kolory czerwony (X), zielony (Y) i niebieski (Z). Powtórzenie skrótu usuwa blokadę.
-- Panel po lewej ma zakładki **Details** i **Textures**. Wybierz siatkę i **Textures → Choose texture** albo **File → Import image**. W przeglądarce przycisk Parent folder przechodzi wyżej, a w katalogu głównym dysku dostępne są inne dyski. Lista obsługuje m.in. PNG, JPG, BMP, GIF, TGA, PSD, HDR, PIC i PNM. Dekoder stb_image odczytuje RGBA8, w przypadku animacji pierwszą klatkę. Kompresja BC7 zapisuje osobny plik w `Engine/assets/texture`. Import z zaznaczoną siatką od razu przypisuje jej teksturę. Clear assignment usuwa przypisanie bez kasowania pliku.
-- **File → Settings** otwiera okno rysowane przez HUD. Przeciągnij je za pasek tytułowy. Wpisz np. workers lub fps w polu Search. **General** reguluje liczbę wątków, czułość myszy i stronę panelu. **Graphics** przełącza licznik i limit klatek. Ustawienia obowiązują do zamknięcia programu.
-- Edytor pokazuje jedno okno narzędziowe naraz, zamykane przez Esc lub X. Pomoc F1 i obsługa klas C++ również używają HUD-u. Dla niezależnych okien systemowych Core udostępnia `NwxCreateToolWindow` z procedurą WNDPROC i kontekstem przekazywanym w WM_NCCREATE. Aplikacja odpowiada za narysowanie wnętrza i zniszczenie okna.
+**Widok**
 
-### Praca wielowątkowa
+| Klawisz | Działanie |
+| --- | --- |
+| Środkowy przycisk myszy | Obraca widok, z Shiftem przesuwa. Kółko przybliża. |
+| F lub Num . | Pokazuje zaznaczenie. |
+| Home / Shift+Home | Widok początkowy / wszystkie obiekty. |
+| Num 1, 3, 7, 9 | Przód, prawo, góra, przeciwna strona. |
+| Num 2, 4, 6, 8 | Obrót o 15°. |
+| Num 5 | Perspektywa lub widok ortogonalny. |
+| C lub Num 0 | Widok z kamery sceny. |
+| Alt+V | Lit, Unlit, Normals. |
+| F5 / Shift+F5 / F6 | Fizyka: start i pauza / stop i powrót / jeden krok. |
+| Ctrl+Spacja | Przeglądarka plików. |
+| Ctrl+, / Ctrl+K / F1 | Ustawienia / klawisze / pomoc. |
+| F3 / ~ | Profiler / konsola. |
 
-Core współdzieli kolejkę zadań przez `NwxFor`. Funkcja wraca po zakończeniu całej partii. Zadania powinny zapisywać rozłączne dane i nie rzucać wyjątków. `NwxSetWorkers(0)` przełącza obliczenia na wątek wywołujący. Domyślna liczba pracowników wynosi maksymalnie cztery. Limit to liczba dostępnych fizycznych rdzeni w grupie procesora minus jeden. System przydziela każdemu pracownikowi oddzielny rdzeń przez SetThreadAffinityMask.
+- **Liczby** w panelu szczegółów wpiszesz po kliknięciu albo zmienisz, przeciągając po polu.
+- **Tekstury:** w sekcji Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import zapisuje plik `.bc7` w `Engine/assets/texture` i przypisuje go zaznaczonej siatce.
+- **Przeglądarka plików** otwiera `Engine/Content`. **Engine files** pokazuje cały folder Engine. Prawy przycisk myszy tworzy klasę lub folder, zmienia nazwę i usuwa. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Usunięte pliki trafiają do `build/Trash`.
 
-Kolejka obsługuje kompresję BC7, pakowanie większych siatek, testy trafień w większych scenach i przygotowanie brył kolizji. Pętla zdarzeń, skrypty, rozwiązywanie zderzeń i operacje Vulkan pozostają sekwencyjne. Import dużego obrazu może więc wstrzymać interfejs do końca konwersji.
+## Edit Mode
 
-Po aktualizacji całego zestawu bibliotek wybierz `0` w `bat.bat`. Opcja `10` zastępuje HUD domyślną wersją. Zachowaj kopię własnego układu przed użyciem tej opcji.
+**Tab** przełącza zaznaczoną siatkę między Object Mode i Edit Mode, jak w Blenderze. Pod nazwą trybu są narzędzia i liczba zaznaczonych elementów.
 
-## Kamera, światło i fizyka
+| Zaznaczanie | Klawisz |
+| --- | --- |
+| Wierzchołki / krawędzie / ściany | 1 / 2 / 3 |
+| Element, dodanie do zaznaczenia | LPM, Shift+LPM |
+| Prostokąt | B lub przeciąganie |
+| Pętla / pierścień krawędzi | Alt+LPM / Ctrl+Alt+LPM |
+| Wszystko / nic / odwrócenie | A / Alt+A / Ctrl+I |
+| Połączone części: pod myszą / z zaznaczeniem | L / Ctrl+L |
+| Większe / mniejsze zaznaczenie | Ctrl+Num + / Ctrl+Num − |
+| X-ray: elementy z tyłu | Alt+Z |
 
-Uruchom `app.exe --demo` lub wybierz **Add → Physics demo**. Po wylądowaniu kuli naciśnij spację. F5 wstrzymuje i wznawia symulację, C przełącza widok, a F1 wyświetla pomoc. Demo dodaje cztery obiekty do bieżącej sceny. Pauza zachowuje ich pozycje.
+| Edycja | Klawisz |
+| --- | --- |
+| Przesuwanie, obrót, skala, osie, wpisywanie wartości | G, R, S jak dla obiektów |
+| Wzdłuż normalnych | Alt+S |
+| Wyciąganie / każda ściana osobno | E / Alt+E |
+| Wstawianie ściany / każda osobno | I / Alt+I |
+| Fazowanie krawędzi / wierzchołków | Ctrl+B / Ctrl+Shift+B |
+| Cięcie pętlą (Loop Cut) | Ctrl+R |
+| Podział | W |
+| Scalanie: menu / w środku / po odległości | M / Alt+M / Shift+M |
+| Wypełnianie dziury lub nowa ściana | F |
+| Połączenie wierzchołków krawędzią | J |
+| Usuwanie: menu / według trybu | X / Delete |
+| Usunięcie bez dziury (Dissolve) | Ctrl+X |
+| Powielenie / wydzielenie do nowego obiektu | Shift+D / P |
+| Naprawa / odwrócenie normalnych | Shift+N / Alt+N |
+| Trójkąty / czworokąty | Ctrl+T / Alt+J |
+| Nowe ułożenie tekstury | U |
+| Edycja proporcjonalna, kółko zmienia zasięg | O |
+| Menu wszystkich narzędzi | Q lub PPM |
 
-- **G** przesuwa zaznaczenie w płaszczyźnie ekranu na głębokości aktywnego obiektu. X, Y lub Z włącza ograniczenie do osi świata. Ponowne naciśnięcie tej samej litery przywraca ruch w płaszczyźnie ekranu.
-- **Środkowy przycisk myszy** pozwala obrócić widok o pełne 360° także w pionie. **Home** przywraca widok początkowy bez zmiany czułości.
-- **Add → Camera** tworzy kamerę w aktualnej pozycji i orientacji widoku. Wybierz Standard (45°), Wide (80°) lub Telephoto (25°). Zaznacz kamerę, ustaw jej pozycję i obrót, a przyciskami −/+ zmień pole widzenia. Kamera patrzy wzdłuż lokalnej osi −Z.
-- **Add → Light** dodaje światło punktowe w wariancie domyślnym, ciepłym lub chłodnym. Płaska ikona słońca jest widoczna wyłącznie w edytorze. Przyciski −/+ zmieniają moc. W skrypcie użyj pól `color`, `power` i `range` w `scene->components[i]`. Renderer obsługuje osiem świateł punktowych bez cieni. Gdy nie ma świateł, używa domyślnego oświetlenia kierunkowego.
-- **Body** przełącza tryb obiektu między wyłączonym, statycznym, dynamicznym i kinematycznym. Płaszczyzna jest domyślnie statyczna. Współczynnik odbicia B zmienisz przyciskami −/+. Przy zderzeniu obowiązuje mniejsza z dwóch wartości.
-- **Physichs.dll** używa kroku 1/120 s, do ośmiu podkroków, tarcia i impulsów obrotowych. Kule mają kolizję sferyczną o promieniu wyznaczonym przez największą składową skali. Pozostałe siatki mają obrócone prostopadłościany, więc także otwór torusa jest wypełniony w fizyce. Bardzo szybkie obiekty mogą przeniknąć przez cienkie powierzchnie.
+Cofanie w Edit Mode ma własną historię, a po wyjściu cała edycja jest jednym krokiem sceny. Zmienione siatki zapisują się w pliku sceny (`BPP_SCENE_2`). Starsze sceny nadal się otwierają. W fizyce edytowana siatka jest prostopadłościanem, a okrągła kulą.
 
-`scene->Find("JumpBall")` zwraca indeks lub −1. Indeks odpowiada temu samemu elementowi w `objects`, `components` i `names`. Dodawaj obiekty przez `Scene::Add`. Przykład impulsu po naciśnięciu spacji znajdziesz w [gameloop.cpp](Engine/Content/gameloop.cpp).
+## Ustawienia i klawisze
 
-Dołączony HUD zawiera nowe przyciski. `app.exe --smoke-test` uruchamia demo, zmienia kamerę po 30 klatkach i kończy pracę po 90 klatkach.
+Ustawienia (Ctrl+,) mają wyszukiwarkę wszystkich opcji. Zmiana działa od razu, a strzałka obok przywraca wartość domyślną.
 
-Silnik Windows/Vulkan z edytorem sceny BPP Studio, systemem HUD, wejściem, refleksją i skryptami C++.
+| Strona | Opcje |
+| --- | --- |
+| General | Autozapis i jego odstęp, otwieranie ostatniej sceny, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
+| Key Bindings | Wszystkie skróty: po lewej nazwa funkcji, po prawej klawisz. |
+| Viewport | Pole widzenia, zasięg, czułość i odwrócenie myszy, przycisk obrotu, kroki przyciągania. |
+| Rendering | Tryb widoku, FXAA, ekspozycja, światło otoczenia, podświetlenie zaznaczenia, tło, LOD i tekstury. |
+| Physics | Grawitacja, tempo czasu, iteracje, podkroki, próg odbicia, usypianie. |
+| Interface | Strona i szerokość panelu, wysokość przeglądarki, rozmiar kafelków, wskazówki, licznik FPS. |
+| Performance | Synchronizacja pionowa, limit klatek, liczba wątków. |
+
+**Zmiana klawisza:** kliknij klawisz po prawej i naciśnij nowy. Delete usuwa przypisanie, Esc anuluje. Jeśli klawisz był zajęty, poprzednia funkcja go traci, a edytor to zgłasza.
+
+Opcje są w `Engine/Config/Studio.json`, klawisze w `Engine/Config/KeyBindings.json`, a zmienne konsoli w `Engine/Config/Engine.ini`.
 
 ## 1. Pierwszy skrypt
 
@@ -131,102 +231,89 @@ void BallControl::OnFixedUpdate(float) {
 Po usunięciu obiektu albo wczytaniu sceny indeks może wskazywać inny obiekt. Dlatego kod wyszukuje kulę po nazwie. `SetVelocity` przyjmuje prędkość w jednostkach świata na sekundę. Nie mnożymy jej przez czas klatki.
 
 - `scene->Impulse(i, {0, 6, 0})` budzi obiekt dynamiczny. Zmiana prędkości zależy od masy.
-- `scene->components[i].body` udostępnia m.in. `friction`, `bounce`, `gravityScale`, `lockRotation` i `trigger`. Trigger zgłasza kontakt bez fizycznego odbicia.
-- `scene->contacts` zawiera pary obiektów z ostatniego podkroku. `beginContacts` zawiera nowe pary. Każdy wpis ma indeksy `a` i `b`, punkt, normalną i impuls. Odczyt w OnFixedUpdate dotyczy poprzedniego kroku.
-- `BPP::SceneEditor::RayHit hit;` oraz `scene->Raycast({0,5,0}, {0,-1,0}, 20.f, hit, i)` szukają pierwszej przeszkody pod punktem, pomijając obiekt i oraz triggery. Wynik to `hit.object` i `hit.distance`. `scene->Overlap({0,0,0}, 2.f)` zwraca indeksy brył przecinających kulę.
+- `scene->Raycast({0,5,0}, {0,-1,0}, 20.f, hit, i)` szuka pierwszej przeszkody pod punktem, pomijając obiekt `i` oraz triggery. Wynik jest w `BPP::SceneEditor::RayHit hit`.
+- `scene->Overlap({0,0,0}, 2.f)` zwraca indeksy obiektów przecinających kulę.
 
 ## 2. Skrypty i cykl życia
 
-Nagłówek `Core/Script.hpp`.
+Nagłówek `Core/Script.hpp`. Skrypty leżą w `Engine/Content` i jego podfolderach. UHT znajduje je sam.
 
 | Element | Działanie |
 | --- | --- |
-| `BppClass()` | Oznacza klasę do automatycznej rejestracji i utworzenia instancji. |
-| `BppScript` | Klasa bazowa skryptu. |
-| `OnStart()` | Wywoływane raz po inicjalizacji sceny i silnika. |
-| `OnFixedUpdate(float dt)` | Przed każdym krokiem aktywnej symulacji. |
-| `OnStop()` | Przy normalnym wyjściu z pętli aplikacji. |
-| `Down(key)`, `Pressed(key)` | Stan klawisza i moment wciśnięcia. Sprawdzaj w OnUpdate. |
-| `OnUpdate(float dt)` | Wywoływane w aktywnej pętli klatki. Delta time w sekundach, ograniczony do 0,1. |
-| `scene` | Wskaźnik na aktualną scenę typu `BPP::SceneEditor::Scene*`, ustawiany przed OnStart. |
-| `BppFunction()` | Oznacza publiczną metodę do wywołania przez refleksję. |
-| `CreateScripts()` | Wewnętrzna fabryka tworząca po jednej instancji każdej wykrytej klasy. |
+| `BppClass()` | Rejestruje klasę. Program tworzy po jednym obiekcie każdej klasy dziedziczącej po `BppScript`. |
+| `OnStart()` | Raz, gdy scena i silnik są gotowe. `scene` jest już ustawione. |
+| `OnUpdate(float dt)` | Co klatkę. `dt` to sekundy, najwyżej 0,1. |
+| `OnFixedUpdate(float dt)` | Przed każdym krokiem fizyki (1/120 s), gdy fizyka działa. |
+| `OnStop()` | Przy zamykaniu programu. |
+| `Down(key)`, `Pressed(key)` | Klawisz trzymany / właśnie wciśnięty. |
+| `scene` | `BPP::SceneEditor::Scene*`. W konstruktorze jeszcze puste. |
+| `BppFunction()` | Metodę można wybrać dla przycisku w HudEditorze i wywołać po nazwie. |
 
-Konstruktor i destruktor działają zgodnie z C++. W konstruktorze `scene` jest jeszcze pusty. Każda klasa musi mieć dostępny konstruktor domyślny. Nie dodawaj własnego `main()` do Content.
-
-BppHeaderTool przy budowie skanuje wszystkie podfoldery `Engine/Content`. Klasa skryptu musi mieć unikalną nazwę i dziedziczyć po `BppScript`. `BppFunction()` obsługuje publiczne, nieprzeciążone metody z argumentami i wynikiem typu liczba, bool lub tekst. Błędy w nagłówkach są zgłaszane z nazwą pliku i numerem linii.
-
-**Aktualnie skrypty działają od uruchomienia edytora.** Nie ma oddzielnego trybu Play, hot reloadu ani przypisywania instancji skryptu do pojedynczego obiektu przez UI. Kod jest natywnym C++ i działa z uprawnieniami aplikacji. Kompiluj wyłącznie zaufany kod.
+Klasa musi mieć konstruktor bez argumentów i niepowtarzalną nazwę. Błędy w znacznikach UHT zgłasza z nazwą pliku i numerem linii. Skrypty są zwykłym C++, więc po zmianie zbuduj `app.exe` ponownie.
 
 ## 3. Scena i obiekty
 
-Dołącz `SceneEditor/SceneEditor.hpp`. Wszystkie poniższe metody są w `BPP::SceneEditor::Scene`.
+Nagłówek `SceneEditor/SceneEditor.hpp`, klasa `BPP::SceneEditor::Scene`. Obiekt o indeksie `i` to `objects[i]`, `components[i]` i `names[i]`. Scena mieści 2048 obiektów.
 
 | Funkcja | Działanie |
 | --- | --- |
-| `Initialize(texture)` | Inicjalizuje scenę z początkowymi obiektami. Wywoływana przez aplikację. |
-| `Add(primitive, texture = UINT32_MAX)` | Dodaje obiekt przy celu kamery, zaznacza go, zwraca bool. Limit 256 obiektów. |
-| `Select(index, extend)` | Zaznacza obiekt. extend=true przełącza zaznaczenie danego obiektu. -1 z false czyści zaznaczenie. |
-| `Pick(x,y,width,height)` | Zwraca indeks obiektu pod kursorem w lokalnych współrzędnych viewportu lub -1. |
-| `Focus()` | Ustawia kamerę na aktywnym obiekcie. |
-| `Translate(glm::vec3 delta)` | Przesuwa wszystkie zaznaczone obiekty. |
-| `Rotate(glm::vec3 degrees)` | Obraca zaznaczenie o podany kąt w stopniach. |
-| `Scale(glm::vec3 factors)` | Mnoży skalę zaznaczenia przez współczynniki, ogranicza wynik do 0,01–100. |
-| `SetComponent(kind, axis, value)` | Ustawia pojedynczą składową transformacji aktywnego obiektu. |
-| `Begin(kind, mouse)` | Rozpoczyna interaktywną transformację i zapamiętuje początkowe dane. |
-| `Constrain(axis)` | Przełącza blokadę osi podczas transformacji. |
-| `Drag(mouse,width,height)` | Aktualizuje transformację na podstawie kursora. |
-| `Finish(cancel)` | Kończy transformację. true przywraca początkowe dane. |
+| `Add(primitive, texture)` | Dodaje i zaznacza obiekt przy celu kamery. Zwraca false, gdy brak miejsca. |
+| `Remove(i)`, `DeleteSelected()`, `DuplicateSelected()` | Usuwanie i kopiowanie. |
+| `Find(name)`, `IndexOf(uid)` | Indeks obiektu lub −1. `components[i].uid` nie zmienia się po usunięciu innych obiektów. |
+| `Rename(i, name)`, `Unique(name)` | Nazwy bez powtórzeń. |
+| `Select(i, extend)`, `active` | Zaznaczanie. `Select(-1, false)` czyści zaznaczenie. |
+| `Translate`, `Rotate`, `Scale`, `SetComponent(kind, axis, value)`, `ClearTransform(kind)` | Zmiana zaznaczonych obiektów. Obrót w stopniach. |
+| `Begin(kind, mouse)`, `Constrain(axis)`, `Drag(mouse, w, h)`, `Finish(cancel)` | Interaktywne przesuwanie. |
+| `Pick(x, y, w, h)` | Obiekt pod kursorem lub −1. |
+| `SetHidden`, `HideSelected`, `UnhideAll` | Widoczność. Ukryty obiekt nadal ma fizykę. |
+| `Checkpoint()`, `Undo()`, `Redo()` | Historia. Wywołaj `Checkpoint()` przed własną zmianą. |
+| `BeginPlay()`, `StopPlay()`, `Step(dt)` | Zapamiętanie sceny, powrót i krok fizyki. |
+| `Impulse`, `SetVelocity`, `Raycast`, `Overlap`, `Connect` | [Fizyka](#6-fizyka). |
 
-Typy `Primitive::Cube`, `Primitive::Sphere`, `Primitive::Plane`, `Primitive::Cylinder`, `Primitive::Cone`, `Primitive::Torus`, `Primitive::Light`, `Primitive::Camera` i `Transform::None`, `Transform::Move`, `Transform::Rotate`, `Transform::Scale`. Osie X/Y/Z mają indeksy 0/1/2. Y jest osią pionową.
+`Primitive`: `Cube`, `Sphere`, `Plane`, `Cylinder`, `Cone`, `Torus`, `Capsule`, `Light`, `Camera`. Osie X, Y, Z mają numery 0, 1, 2, a Y wskazuje w górę.
 
-### Dane sceny
-
-| Pole | Znaczenie |
+| Pole `objects[i].data` | Znaczenie |
 | --- | --- |
-| `objects` | Wektor obiektów `Object`. |
-| `names` | Nazwy obiektów w tej samej kolejności. |
-| `active` | Indeks aktywnego obiektu lub -1. |
-| `camera` | Kamera edytora. |
-| `mode`, `axis` | Aktualny tryb transformacji i blokada osi (-1 = brak). |
-| `dataDirty` | Ustaw true po bezpośredniej zmianie danych obiektu. |
-| `geometryDirty` | Ustaw true po zmianie geometrii lub liczby obiektów. |
+| `position`, `rotation`, `scale` | Położenie, obrót XYZ w stopniach, skala. |
+| `texturePair` | Tekstura GPU. `UINT32_MAX` oznacza brak. |
+| `radius` | Promień do pomijania niewidocznych obiektów. |
+| `selected` | 1, gdy obiekt jest zaznaczony. |
 
-`Object` (nagłówek `Engine/Objects/Objects.hpp`) zawiera `data`, `vertices`, `indices`, `infocommand`, `offsetofverites` (pisownia z kodu) i `offsetofindices`. `AddCube(position, size=0.5f)` buduje geometrię kostki w obiekcie. Do prostego dodawania do świata używaj Scene::Add.
-
-| Pole `ObjectData` | Znaczenie |
-| --- | --- |
-| `position` | Pozycja (glm::vec3). |
-| `rotation` | Obrót XYZ w stopniach. |
-| `scale` | Skala XYZ, domyślnie (1,1,1). |
-| `radius` | Promień ograniczający geometrię. |
-| `texturePair` | ID tekstury GPU, UINT32_MAX oznacza brak tekstury. |
-| `selected` | 0 = niezaznaczony, 1 = zaznaczony. |
+Po własnej zmianie `data` ustaw `scene->dataDirty = true`, a po zmianie wierzchołków lub liczby obiektów `scene->geometryDirty = true`. Metody sceny robią to same.
 
 ```cpp
 using namespace BPP::SceneEditor;
-scene->Select(0, false);
+scene->Add(Primitive::Cube);
 scene->Translate({1, 0, 0});
 scene->Rotate({0, 90, 0});
-scene->Scale({2, 1, 1});
-scene->SetComponent(Transform::Move, 1, 3.0f);
+scene->SetComponent(Transform::Move, 1, 3.f);
+```
+**Siatki w kodzie.** `EditMesh` z `SceneEditor/MeshEdit.hpp` ma wierzchołki, krawędzie i ściany o dowolnej liczbie boków oraz wszystkie operacje z Edit Mode:
+
+```cpp
+#include "SceneEditor/MeshEdit.hpp"
+
+auto mesh = std::make_shared<BPP::SceneEditor::EditMesh>(*scene->Mesh(i));   // Kopia do edycji.
+mesh->SelectAll(true);
+mesh->Subdivide();
+scene->Checkpoint();                 // Żeby Ctrl+Z cofnęło zmianę.
+scene->SetMesh(i, mesh);             // False, gdy wyszłoby ponad 65535 wierzchołków.
 ```
 
-Metody sceny ustawiają właściwe flagi aktualizacji. Przy ręcznej edycji wektora pamiętaj o zgodności indeksów, nazw i zaznaczenia. Dodawanie obiektów może unieważnić wskaźniki i referencje do elementów wektora.
+Inne metody sceny: `JoinSelected`, `CenterOrigins`, `ApplyTransforms`, `MirrorSelected`, `ShadeSelected`, `DropSelected`.
 
-## 4. Kamera
+## 4. Kamera i światło
 
-Dostęp przez `scene->camera`. Pola `target` (punkt obserwowany), `yaw`, `pitch` (radiany), `distance`, `sensitivity`.
+`scene->camera` ma pola `target`, `yaw`, `pitch` (radiany), `distance`, `fov`, `farPlane`, `ortho` i `sensitivity`.
 
 | Metoda | Działanie |
 | --- | --- |
-| `Position()` | Oblicza pozycję kamery. |
-| `View()` | Macierz widoku. |
-| `Projection(aspect)` | Macierz perspektywy dla podanej proporcji viewportu. |
-| `Orbit(dx,dy)` | Obraca kamerę wokół celu o przesunięcie myszy w pikselach. |
-| `Pan(dx,dy,height)` | Przesuwa cel kamery w płaszczyźnie widoku. |
-| `Zoom(steps)` | Zmienia odległość kamery, dodatnie wartości przybliżają. |
-| `Align(axis)` | Widoki osiowe 1 (przód), 3 (bok), 7 (góra). |
+| `Position()`, `Forward()`, `View()`, `Projection(aspect)` | Położenie, kierunek i macierze. |
+| `Orbit(dx,dy)`, `Turn(yaw,pitch)`, `Pan(dx,dy,height)`, `Zoom(steps)` | Ruch kamery. |
+| `Align(axis)` | 1 przód, 3 prawo, 7 góra. Ujemne wartości to przeciwna strona. |
+
+- **Kamera sceny** (Add → Camera: Standard 45°, Wide 80°, Telephoto 25°) patrzy wzdłuż lokalnej osi −Z. Kąt jest w `components[i].fov`.
+- **Światło punktowe** (Add → Light) ma w `components[i]` pola `color`, `power` i `range`. Renderer liczy do ośmiu świateł bez cieni. Bez świateł używa stałego światła kierunkowego.
 
 ## 5. Klawiatura, mysz i zdarzenia
 
@@ -284,57 +371,75 @@ float movement = GetInputAxisValue("Forward") * dt * 2.f;
 
 Wejście jest współdzielone z edytorem. Unikaj kolizji z jego skrótami, np. G, R, S, A.
 
-## 6. Refleksja
+## 6. Fizyka
 
-Nagłówek `Core/Reflection.hpp`. Refleksja umożliwia wyszukanie klasy i funkcji po nazwie.
+`Physichs.dll` liczy bryły sztywne krokiem 1/120 s. Używa drzewa AABB, pamięta impulsy między krokami i usypia nieruchome obiekty.
 
-| Element | Działanie |
+| Pole `scene->components[i].body` | Znaczenie |
 | --- | --- |
-| `BppClassRegistry::Get()` | Globalny rejestr klas z Core.dll. |
-| `RegisterClass(metadata)` | Rejestruje metadane klasy. |
-| `FindClass(name)` | Zwraca BppClass* lub nullptr. |
-| `GetAllClasses()` | Zwraca kontener wszystkich klas. |
-| `BppClass::FindFunction(name)` | Zwraca BppFunction* lub nullptr. |
-| `BppClass::RegisterFunction(name,exec)` | Rejestruje metodę wykonawczą. |
-| `BppFunction::Invoke(instance,params=nullptr)` | Wywołuje funkcję na istniejącej instancji. |
-| `BppClassAutoRegistrar`, `BppFunctionAutoRegistrar` | Automatyczna rejestracja metadanych. |
-| `BppInvokeExecAdapter` | Adapter wywołania metody void() lub void(void*). |
+| `motion` | `Disabled`, `Static`, `Dynamic`, `Kinematic`. Kinematyczny pcha inne, ale nie reaguje na siły. |
+| `mass`, `bounce`, `friction`, `gravityScale` | Masa, odbicie, tarcie, siła grawitacji. |
+| `velocity`, `angularVelocity`, `linearDamping`, `angularDamping` | Ruch i tłumienie. |
+| `lockRotation`, `trigger` | Blokada obrotu. Trigger zgłasza kontakt bez odbicia. |
+| `grounded`, `sleeping` | Stan po ostatnim kroku. |
 
-```cpp
-// W metodzie Player; this musi wskazywać na poprawną instancję.
-auto* cls = BppClassRegistry::Get().FindClass("Player");
-if (cls) {
-    auto* fn = cls->FindFunction("SpawnCube");
-    if (fn) fn->Invoke(this);
-}
-```
+- **Kształty:** kula, kapsuła (wzdłuż lokalnej osi Y) i obrócony prostopadłościan dla pozostałych siatek. Otwór torusa jest więc w fizyce wypełniony.
+- **Kontakty:** `scene->contacts` to wszystkie pary z ostatniego kroku, `scene->beginContacts` tylko nowe. Wpis ma `a`, `b`, `point`, `normal`, `impulse` i `trigger`.
+- **Złącza:** `scene->Connect(Physics::JointType::Hinge, a, b, anchor, axis)`. Typy to `Ball`, `Hinge`, `Fixed` i `Distance` (pręt, lina, sprężyna). `b = -1` łączy ze światem. Zwraca uchwyt, przez który `scene->world.FindJoint(handle)` daje dostęp do silnika zawiasu, sztywności i siły zerwania.
+- **Dokładność:** `scene->physics` ma liczbę iteracji, podkroków i progi. Są też w ustawieniach.
+- **Bez sceny:** `BPP::Physics::World` z `Physichs/Physichs.hpp` działa samodzielnie na tablicy `Collider`.
 
-Dla ręcznej refleksji poza generatorem istnieją makra `BPP_CLASS(Nazwa)` (w klasie, deklaruje StaticClass), `BPP_IMPLEMENT_CLASS(Nazwa)` (w CPP), `BPP_FUNCTION(Nazwa, Metoda)` (w CPP). Nie trzeba ich używać w klasach oznaczonych BppClass(). `BppProperty()` udostępnia pola klasy po nazwie.
+## 7. HudEditor
 
-## 7. HUD i UI
+`hudeditor.exe` albo `hudeditor.exe ścieżka/do/pliku.hud`. Działa jak Widget Blueprint: **każda zakładka na górze to osobna klasa dziedzicząca po `UserWidget`**. Korzeń drzewa pokazuje ją jako `SettingsWindow : StudioWindow`.
 
-Plik edytora `Engine/assets/hud/hud.hud`. `hudeditor.exe` służy do zmiany układu, kotwic, wyglądu i powiązań zdarzeń. F4 pokazuje ukryte widgety w głównej zakładce HUD.
+**Nowe okno**
 
-Każdy widget zapisywany w `hud.hud` ma unikalny 32-bitowy identyfikator `WidgetId` (`uint32_t`). Nazwy elementów nadawane w panelu **Properties → Name** (tylko dla HUD Editora) są zapisywane w osobnym pliku obok (`Engine/assets/hud/hud.names`, w formacie `<WidgetId>=<Nazwa>`). `app.exe` oraz `InitHud()` w ogóle nie czytają pliku `.names`.
+1. Kliknij **+**, wpisz nazwę i naciśnij Enter. „My inventory” utworzy klasę `MyInventory`.
+2. Prawym przyciskiem w obszarze projektu wybierz **Add** i dodaj pierwszy widget, np. CanvasPanel. Kolejne dodasz przez **+** w drzewie.
+3. Ctrl+S zapisze układ i utworzy `Engine/Content/UI/MyInventory.hpp` i `.cpp`. Okno działa też bez tego kodu.
+4. Zaznacz przycisk, kliknij **OnClicked** i wybierz `Open window: My inventory`.
 
-Zakładki File, Add, Mesh, Light i Camera pokazują osobno menu rozwijane. Settings, Textures, Help i Scripts mają własne zakładki. Textures i Import image korzystają ze wspólnej zakładki i zachowują swoje układy. Najpierw zaznacz tło lub pasek tytułowy, potem przeciągnij go ponownym kliknięciem. Alt z przeciąganiem dowolnego elementu także przenosi całe okno. Przeciąganie pojedynczej kontrolki zmienia jej pozycję w układzie.
+Prawy przycisk na zakładce zmienia nazwę okna razem z klasą, plikami C++ i akcjami, które je otwierają. **−** usuwa zakładkę, ale zostawia pliki C++. Ctrl+Z cofa także to.
 
-**Własne okna w HUD Editorze**
+**Pliki**
 
-1. Kliknij **+**, wpisz nazwę i zatwierdź Enterem. Powstanie pusty UserWidget. Prawy przycisk na jego zakładce pozwala zmienić nazwę. Esc anuluje wpisywanie.
-2. Przewijaj pasek kółkiem myszy lub strzałkami. **−** usuwa również wbudowane okna. Tylko główna zakładka HUD jest chroniona. Textures i Import image należą do jednej zakładki, więc zostaną usunięte razem. Ctrl+Z przywraca usunięte okno i powiązania. Limit wynosi 128 własnych okien.
-3. Na wybranym przycisku otwórz prawym przyciskiem właściwości **Button**. W polu **OnClicked** wybierz `StudioUI.OpenWindow` i numer okna. Ta operacja zastępuje wcześniejszą akcję.
-4. Kliknij przycisk prawym i wybierz **Preview**. W Settings sprawdzisz tak General, Graphics i zmiany wartości. Podgląd nie zmienia ustawień uruchomionej aplikacji. Polecenia systemowe i dowolne metody skryptów nie są uruchamiane w podglądzie.
+Możesz mieć dowolnie wiele plików `.hud`. Każdy zapis tworzy **dwa pliki**:
 
-**Ctrl+Z** cofa ostatnią zmianę, **Ctrl+Shift+Z** ponawia ją, a **Ctrl+S** zapisuje wszystkie zakładki w jednym pliku. Historia obejmuje do 64 zmian w bieżącej sesji. Przeciągnięcie liczy się jako jedna zmiana. Przełączenie zakładki nie tworzy wpisu historii.
+| Plik | Zawartość |
+| --- | --- |
+| `nazwa.hud` | To, czego potrzebuje silnik: klasy, widgety, układ i akcje. |
+| `nazwa.names` | Nazwy widgetów i teksty zakładek dla HudEditora. Silnik go nie czyta. Bez niego układ działa, ale w drzewie widać typy zamiast nazw. |
 
-Uruchomiony app.exe wczyta zapisany plik automatycznie. Pozycje okien narzędziowych są domyślnie liczone od środka widoku. Aplikacja ogranicza je do dostępnego obszaru. Przesunięcie okna w samej aplikacji jest tymczasowe.
+Jest jeden wyjątek. Jeśli kod C++ szuka widgetu po nazwie, ta jedna nazwa trafia też do `.hud`. Odpowiada za to pole **Is Variable** w Properties, tak jak w Unreal. Nazwy z `BppProperty(BindWidget)` włączają je same.
 
-### Funkcje pod przyciskami
+| Menu File | Działanie |
+| --- | --- |
+| Save (Ctrl+S), Save as (Ctrl+Shift+S), Save a copy | Zapis. Poprzednia wersja trafia do `build/Backup`. |
+| Open (Ctrl+O), New (Ctrl+N), Recent, Reload from disk | Otwieranie. |
+| Save this tab as a file | Zapisuje jedną klasę do osobnego pliku. |
+| Add tabs from a file | Dodaje klasy z innego pliku. Powtórzone dostają nową nazwę. |
 
-Przycisk przechowuje nazwę klasy i funkcji, a kliknięcie wywołuje ją bezpośrednio. Kod nie sprawdza numerów ani identyfikatorów widgetów.
+`app.exe` wczytuje `Engine/assets/hud/hud.hud` i wszystkie inne `.hud` z tego folderu. Gdy klasa jest w dwóch plikach, wygrywa `hud.hud`. Pliki z innych folderów wczytaj w C++ przez `FWidgetLibrary::Get().Add(plik)`.
 
-1. Oznacz publiczną metodę w nagłówku i zbuduj projekt. Funkcja pojawi się na liście w HudEditorze:
+**Klawisze**
+
+| Klawisz | Działanie |
+| --- | --- |
+| LPM, Shift+LPM, przeciąganie | Zaznacza, dodaje do grupy, przesuwa. |
+| Strzałki, z Shiftem | Przesuwa o krok / o większy krok. |
+| Ctrl+C / X / V / D, Delete | Kopiuje, wycina, wkleja, duplikuje, usuwa. |
+| Ctrl+A / Ctrl+L / Ctrl+H | Zaznacza rodzeństwo, blokuje, ukrywa w edytorze. |
+| [ i ], z Ctrl | Kolejność rysowania o jeden / na sam spód lub wierzch. |
+| F / Ctrl+0 / Ctrl+1 | Pokazuje zaznaczenie / cały ekran / 100%. |
+| Ctrl+F / F2 | Szuka w drzewie / zmienia nazwę. |
+| F4 / F5 | Pokazuje ukryte widgety / podgląd interaktywny. |
+
+Menu **Align** wyrównuje i rozkłada grupę. **Snap** i **Grid** włączają przyciąganie i siatkę. W drzewie przeciągnij widget na zielony **+**, żeby zmienić rodzica. Podgląd nie wywołuje funkcji gry, tylko wypisuje je na dole.
+
+**Funkcje pod przyciskami**
+
+Przycisk przechowuje klasę, funkcję i argumenty, a kliknięcie wywołuje ją bezpośrednio, bez sprawdzania ID. Oznacz metodę i zbuduj `app.exe`, a pojawi się na liście:
 
 ```cpp
 BppClass()
@@ -345,240 +450,322 @@ public:
 };
 ```
 
-2. W HudEditorze zaznacz przycisk, kliknij pole **OnClicked** i wybierz funkcję. Listę można filtrować, pisząc. Argumenty wpisujesz w polach pod funkcją.
-3. Zapisz przez Ctrl+S. Uruchomiony app.exe sam wczyta nowy układ.
+- Funkcja klasy zakładki działa na oknie, w którym jest przycisk.
+- `StudioUI` i skrypty z `Engine/Content` są podłączone same. Inny obiekt podłącz przez `BPP::FHudReflection::BindInstance("Nazwa", obiekt)` i odłącz przez `UnbindInstance("Nazwa")` przed zniszczeniem.
+- Zdarzenia: OnClicked, OnPressed, OnReleased, OnHovered, OnUnhovered, OnCheckStateChanged, OnValueChanged, OnTextChanged, OnTextCommitted, OnSelectionChanged, OnOpening, OnScrolled i inne zależne od widgetu. Zdarzenie z wartością przekazuje ją jako pierwszy argument.
 
-Klasa musi mieć działającą instancję. `StudioUI` i skrypty z `Engine/Content` są podłączane automatycznie, własny obiekt podłączysz przez `BPP::FHudReflection::BindInstance("Nazwa", obiekt)`.
+Starsze pliki `.hud` nadal się otwierają: zakresy ID stają się klasami, a numery akcji nazwami funkcji. Ekran główny `app.exe` wymaga jednak widgetów o określonych nazwach, więc bardzo starego układu edytora nie przyjmie. Domyślny utworzysz opcją 10 w `bat.bat`.
 
-Starsze pliki z numerami akcji nadal działają. Są zamieniane na nazwy przy wczytaniu, a na dysku dopiero po zapisie w HudEditorze.
+## 8. Interfejs w C++
 
-### Tworzenie widżetu i warstwy viewportu
-
-W pustym UserWidget wybierz **PPM → Add**, żeby dodać jeden korzeń. Kolejne elementy dodawaj przez **Add Children** albo **+** przy kontenerze w drzewku. Starsze układy korzystają ze wspólnego korzenia CanvasPanel. CanvasPanel ma w edytorze tylko obrys. W aplikacji odpowiada wyłącznie za układ.
-
-W panelu **Widget Tree** po lewej przeciągnij nazwę elementu na **+** nowego rodzica i puść przycisk myszy. Zielony plus wskazuje dozwolony cel. Przenosi się cała gałąź wraz z identyfikatorami i zdarzeniami. Esc lub puszczenie poza plusem anuluje operację. Ctrl+Z cofa zmianę rodzica, a Ctrl+Shift+Z ją ponawia. W trakcie przeciągania możesz przewijać drzewo kółkiem myszy.
-
-**Properties** po prawej pokazuje ostatnio wybrany element. Pierwsze kliknięcie zaznacza. Po zwolnieniu przycisku przeciągnij zaznaczony element. **Shift + kliknięcie** dodaje lub usuwa element z grupy. Ctrl+Z cofa przesunięcie grupy w jednym kroku.
-
-Po wybraniu dziecka HorizontalBox w sekcji **Data** ustawisz HorizontalAlignment i VerticalAlignment jego slotu.
-
-| Kontener | Działanie |
-| --- | --- |
-| Border | Jeden element z tłem, odstępem i wyrównaniem zawartości. W C++ użyj `SetBrushColor` oraz `SetPadding`. |
-| WidgetSwitcher | Pokazuje jedno dziecko. W Data ustaw Active, licząc od zera. W C++ użyj `SetActiveWidgetIndex(i)` lub `SetActiveWidget(widget)`. |
-| InvalidationBox | Cache zachowuje obliczone prostokąty. Zmiany układu są wykrywane przy następnym rysowaniu. Tekst i kolor są rysowane z aktualnych danych. `InvalidateCache()` wymusza ponowne obliczenie układu. |
-| RetainerBox | Frames określa odstęp w klatkach. Domyślnie co 3 klatki silnik rasteryzuje dzieci do obrazu RGBA na CPU i przesyła go do tekstury Vulkan. `RequestRender()` wymusza odświeżenie przy najbliższym rysowaniu. Dla ikon i miniatur dostępnych tylko na GPU oraz powierzchni powyżej 4096 pikseli na osi silnik rysuje dzieci bezpośrednio. |
-| UserWidget | Zawiera `WidgetTree->RootWidget`, `WidgetTree->AllWidgets`, mnożnik `ColorAndOpacity`, kolor tekstu `ForegroundColor` i margines `Padding`. |
+Pliki `.hud` są czytane z dysku raz, przy starcie, i zostają w pamięci. `CreateWidget` niczego nie czyta. Tworzy z pamięci obiekt dokładnie tej klasy.
 
 ```cpp
-#include "Engine/Hud/hud.hpp"
+// Engine/Content/UI/MyInventory.hpp
+#include "PWidget/Widgets.hpp"
+#include "Core/ReflectionMarkers.hpp"
 
-class Menu {
-    std::unique_ptr<BPP::UserWidget> source;
+BppClass()
+class MyInventory : public BPP::UserWidget {
 public:
-    bool Open() {
-        if (!source) source = BPP::CreateWidget("Engine/assets/hud/hud.hud");
-        if (!source) return false;
-        source->Padding = BPP::FMargin(8.f);
-        source->AddToViewport(20);
-        BPP::Viewport::Get().Invalidate();
-        return true;
-    }
-    void Close() {
-        if (source) source->RemoveFromParent();
-    }
+    BppProperty(BindWidget)            // Widget o nazwie Title i typie TextBlock.
+    BPP::TextBlock* Title = nullptr;
+
+    BppFunction()                      // Do wyboru w OnClicked.
+    void Close() { RemoveFromParent(); }
+protected:
+    void NativeConstruct() override { Title->SetText("Plecak"); }
 };
 ```
 
-`CreateWidget` czyta plik raz i zwraca właściciela drzewa źródłowego. Zachowaj go przez cały czas wyświetlania. `AddToViewport` zwraca `BPP::Slate::SLayer*`. Każdy węzeł `SWidget` przechowuje powiązanie z widżetem źródłowym, geometrię i indeksy dzieci. Tekst, kolory i funkcje obsługi zdarzeń zmieniaj na źródle. Po zmianach strukturalnych wywołaj `source->RebuildTree()` przed kolejnym rysowaniem lub obsługą wejścia.
+```cpp
+#include "Engine/Hud/WidgetLibrary.hpp"
 
-Kolejne wywołanie `AddToViewport` aktualizuje Z tej samej warstwy. Wyższe Z umieszcza warstwę bliżej użytkownika. `RemoveFromParent` zwalnia drzewo Slate i unieważnia zwrócony wskaźnik. Zmiany w źródle pozostają po ponownym otwarciu.
+auto page = BPP::CreateWidget<MyInventory>();         // Typ z C++.
+auto other = BPP::CreateWidget("SettingsWindow");     // Nazwa klasy, wynik ma jej dokładny typ.
+page->AddToViewport(20);                              // Większa liczba jest bliżej użytkownika.
+page->RemoveFromParent();
+```
 
-`Slate.dll` tworzy geometrię interfejsu, potok Vulkan HUD-u i zapisuje polecenia rysowania. Silnik zarządza urządzeniem, pamięcią i sceną 3D. Siatki oraz tekstury współdzielą bufor przesyłania na wątku renderującym. Bufor rośnie w razie potrzeby i zachowuje pojemność do zamknięcia silnika.
-
-`Viewport::Get().Draw()` udostępnia warstwy rendererowi. Po zmianie właściwości w C++ wywołaj `Viewport::Get().Invalidate()`. `HitTest` sprawdza przyciski od najwyższej warstwy i pomija nieaktywne strony. `Clear()` odpina wszystkie warstwy.
-
-Nagłówek `Engine/Hud/hud.hpp`, przestrzeń nazw BPP.
-
-| Funkcja | Działanie |
+| Element | Działanie |
 | --- | --- |
-| `InitHud(filename,result)` | Ładuje HUD, zwraca HudDraw i status HResult. |
-| `SaveHud(filename,records)` | Zapisuje rekordy FHudSaveRecord (v1705, 32-bitowe ID). |
-| `LoadHudRecords(filename,records)` | Wczytuje rekordy HUD (v1500/v1600/v1700–1705). |
-| `DestroyHud()` | Funkcja sprzątania zasobów HUD. |
-| `RegisterHudFunction(id,callback)` | Rejestruje funkcję typu `void()`. |
-| `LookupHudFunction(id)` | Wyszukuje callback po ID. |
-| `ClearHudFunctions()` | Czyści wszystkie callbacki, również edytora. |
+| `BppProperty(BindWidget)` | Łączy pole z widgetem o tej samej nazwie. `BindWidgetOptional` pozwala, żeby go brakowało. |
+| `NativeOnInitialized` | Raz, gdy widgety istnieją i pola są połączone. |
+| `NativeConstruct`, `NativeTick(s)`, `NativeDestruct` | Pojawienie się na ekranie, każda klatka, zniknięcie. |
+| `GetWidget<T>("Nazwa")` | Szuka widgetu z włączonym Is Variable. |
+| `GetClassName()`, `IsA("Klasa")` | Dokładna klasa i dziedziczenie. |
+| `MissingWidgets` | Nazwy, których brakuje w układzie. Takiego okna nie pokazuj. |
+| `RebuildTree()` | Po dodaniu lub usunięciu widgetów w kodzie. |
+| `Viewport::Get().Invalidate()` | Odświeża ekran po zmianie właściwości. |
 
-Zdarzenia HUD wywołują funkcje bez argumentów. Współrzędne możesz pobrać wewnątrz funkcji. Starsze pliki HUD nadal się wczytują, a dawne argumenty są pomijane.
+Zachowaj zwrócony `unique_ptr` przez cały czas wyświetlania.
+
+| Funkcja plików | Działanie |
+| --- | --- |
+| `InitHud(plik)` | Wczytuje jeden plik. Uszkodzony nie usuwa klas z pamięci. |
+| `InitHudFolder(plik)` | Wczytuje plik główny i pozostałe `.hud` z jego folderu. |
+| `FWidgetLibrary::Get()` | `Add`, `ClassNames`, `FindClass`, `Documents` i licznik odczytów `FileReads()`. |
+| `LoadHudDocument`, `SaveHudDocument` | Odczyt `.hud` i zapis pary `.hud` + `.names`. |
+| `LoadHudNames(plik, dokument)` | Dodaje nazwy z `.names`. Używa tego tylko edytor. |
+| `DestroyHud()` | Usuwa klasy z pamięci. |
+
+**Widgety**
+
+| Grupa | Klasy |
+| --- | --- |
+| Układ | CanvasPanel, HorizontalBox, VerticalBox, GridPanel, UniformGridPanel, Overlay, SizeBox, ScaleBox, WrapBox, ScrollBox, Splitter, ExpandableArea, TabControl, WidgetSwitcher, Border, Spacer, Separator, UserWidget |
+| Podstawowe | Button, TextBlock, RichTextBlock, Hyperlink, Image, ProgressBar, Throbber, CircularThrobber |
+| Pola | CheckBox, ComboBoxString, EditableTextBox, MultiLineEditableTextBox, SpinBox, Slider, RadialSlider, SegmentedControl, ColorPicker, InputKeySelector, MenuAnchor |
+| Listy | ListView, TreeView |
+| Optymalizacja | InvalidationBox (pamięta układ), RetainerBox (rysuje dzieci do tekstury co kilka klatek) |
+
+W CanvasPanel dziecko ma kotwice, pozycję i rozmiar. W pozostałych układach używa `BoxSlot` z odstępem, wyrównaniem i wypełnieniem. Deklaracje są w `PWidget/Pannels.hpp` i `PWidget/Widgets.hpp`.
+
+## 9. Ikony
+
+Każda ikona to plik PNG w `Engine/assets/icons`. Używasz jej po nazwie pliku bez `.png`, np. `save`.
+
+**Własna ikona:** wrzuć `nazwa.png` do folderu (biały kształt na przezroczystym tle, najlepiej 96×96). W HudEditorze wybierz ją w polu **Icon** przyciskiem **Choose icon** albo użyj w C++:
 
 ```cpp
-#include "Core/Events/Events.hpp"
-#include "Engine/Hud/hud.hpp"
-
-void RegisterMyActions() {
-    BPP::RegisterHudFunction(2000, [] {
-        const auto [x, y] = GetMousePosition();
-        // Use the client coordinates here.
-    });
-}
+image->SetIcon("nazwa");
+button->SetIcon("save");
 ```
 
-Powiązanie `FHudEventBinding` przechowuje m.in. `EventSlot`, `FuncId` lub `ClassName` oraz `FunctionName`.
+- **Kolor i rozmiar:** ikonę barwi `ColorAndOpacity`. Rozmiar to rozmiar widgetu Image lub `IconSize` przycisku. Kolorowe PNG też działają.
+- **Gdzie działają:** Image, Button i EditableTextBox (`Icon`), ListView i TreeView (`ItemIcons`), MenuAnchor (`ItemIcons`), ComboBoxString i SegmentedControl (`OptionIcons`), TabControl (`TabIcons`).
+- **Podmiana pliku** jest widoczna od razu w działającym programie.
+- **Brakujący plik** to jeden wpis w logu i przekreślony różowy kwadrat.
+- **Wbudowane ikony** powstają z rysunków SVG w `Engine/assets/icons/source`. Po zmianie rysunku zbuduj cel `build_icons` i uruchom `Binaries/build_icons.exe`. Program nadpisuje tylko PNG, które mają swój SVG.
 
-`FHudReflection::BindInstance(className,instance)` wiąże żywy obiekt z nazwą klasy. `UnbindInstance(className)` usuwa powiązanie, `FindInstance(className)` je odczytuje, `ClearInstances()` czyści rejestr instancji, a `InvokeReflected(className,functionName)` wywołuje metodę. Skrypty Content nie są automatycznie powiązane z HUD. Należy zarejestrować instancję ręcznie i usunąć powiązanie przed jej zniszczeniem.
+Wszystkie ikony trafiają do jednej tekstury (`Slate/Icons.hpp`), więc nie wymagają dodatkowych wywołań rysowania. Małe mają kopię w dokładnym rozmiarze w pikselach i pozostają ostre.
 
-Dostępne sloty zdarzeń: OnClicked, OnPressed, OnReleased, OnHovered, OnUnhovered, OnCheckStateChanged, OnValueChanged, OnTextChanged, OnTextCommitted, OnSelectionChanged, OnOpening. To, które są obsługiwane przy interakcji, zależy od widgetu i kodu aplikacji.
+## 10. Slate
 
-### Widgety (PWidget/Pannels.hpp)
-
-| Klasa | Główne funkcje |
-| --- | --- |
-| Widget | SetVisibility, SetRenderOpacity, SetIsEnabled, IsVisible. |
-| Panel | AddChild, RemoveChild, ClearChildren, GetChildAt, SetOwnsChildren. |
-| CanvasPanel | AddChildToCanvas i slot z SetPosition, SetSize, SetAnchors, SetAlignment, SetAutoSize, SetZOrder. |
-| GridPanel | AddChildToGrid, SetColumnFill, SetRowFill. |
-| HorizontalBox | AddChildToHorizontalBox. |
-| ScrollBox | AddChild, SetScrollOffset, GetScrollOffset. |
-| ContentWidget | SetContent, GetContent. |
-| Button | Delegaty OnClicked, OnPressed, OnReleased, OnHovered, OnUnhovered. |
-| TextBlock | SetText, SetFont. |
-| Image | SetBrush. |
-| CheckBox | IsChecked, SetCheckedState. |
-| ComboBoxString | AddOption, RemoveOption, GetOptionAtIndex, ClearOptions, ClearSelection, SetSelectedOption, SetSelectedIndex, GetSelectedOption, IsOpen. |
-| EditableTextBox | SetText, SetHintText, SetIsReadOnly, SetIsPassword. |
-| Slider | GetValue, SetValue, GetNormalizedValue, SetMinAndMaxValues, SetLocked, SetStepSize. |
-| ProgressBar | SetPercent, GetPercent, SetIsMarquee, SetFillColorAndOpacity. |
-
-Szczegóły typów parametrów, dodatkowe metody układu i delegaty znajdują się w nagłówku Pannels.hpp. Dostęp do aktywnego HudDraw i BppEngine nie jest obecnie przechowywany w BppScript. Rozbudowa HUD w aplikacji odbywa się w `src/App/StudioUI.cpp` i `src/App/GenerateHud.cpp`.
-
-## 8. Core i zasoby
-
-`Core/Core.h` udostępnia funkcje podstawowe. W zwykłym skrypcie nie wywołuj ponownie inicjalizacji i sprzątania aplikacji.
-
-| Funkcja | Działanie |
-| --- | --- |
-| Nwxinit / NwxDestroy | Inicjalizacja i zamknięcie Core. |
-| NwxCreateWindow / NwxDestroyWindow | Tworzenie i niszczenie okna. |
-| NwxSetMinWindowSize / GetWindowSize | Minimalny i aktualny rozmiar okna. |
-| NwxPollEvents | Obsługa zdarzeń. |
-| ibox / iboxClear | Ustawianie i czyszczenie stref okna. |
-| NwxReadFile | Wczytuje plik do stringa. |
-| NwxReadfileMapped | Mapuje plik do pamięci (MappedView zwalnia mapowanie). |
-| NwxWriteFile | Zapisuje bufor do pliku. |
-| getfilesize | Rozmiar pliku. |
-| NwxAlocateHeap / NwxReAllocHeap / NwxFreeHeap | Alokacja, realokacja i zwolnienie pamięci sterty. |
-| NwxCreateThread / NwxWaitforThread / NwxCloseThread | Tworzenie wątku, oczekiwanie i zamknięcie uchwytu. |
-| NwxThreadEnterCS / NwxThreadLeaveCS | Wejście i wyjście z sekcji krytycznej. |
-| NwxGetCurrentThread / NwxSetIdealCoreToThread | Uchwyt wątku i preferowany rdzeń. |
-| PackHalf2x16Bits | Pakuje dwie wartości float do 16-bitowych współrzędnych UV. |
-
-Logowanie (`Core/Logger/Logger.hpp`), domyślnie do `bpp-engine.log`:
-```cpp
-LOG_OUT("Player initialized", true);
-LOG_WARN("Missing object", true);
-LOG_ERR("Invalid object");
-```
-`LOG_INITLOGGER(filename)` i `LOG_DESTROYLOGGER()` zarządzają loggerem, który inicjalizuje aplikacja. Makra logowania są wyłączane przez NDEBUG.
-
-### Niskopoziomowe API renderera
-
-`Engine/Engine.hpp` — publiczne metody BppEngine, przeznaczone do kodu aplikacji.
-
-| Metoda | Działanie |
-| --- | --- |
-| initEngine(objects,hud) | Inicjalizacja Vulkan i przesłanie geometrii. |
-| recordCommandBuffer(commandBuffer,imageIndex,currentFrame) | Zapis poleceń jednej klatki. |
-| recswapchain() | Odtwarza zasoby zależne od rozmiaru okna. |
-| loadCachedTextureFromGPU(filepath) | Ładuje BC7, zwraca ID lub UINT32_MAX. |
-| unloadTextureFromGPU(textureID) | Zwalnia teksturę, zachowuje pozostałe ID. |
-| uploadFontTexture(pixelData,width,height,existingTextureID) | Przesyła lub aktualizuje maskę R8. |
-| updateObjects(objects) | Aktualizuje dane i polecenia obiektów GPU. |
-| rebuildScene(objects,hud) | Odtwarza bufory geometrii sceny. |
-| updateHud(hud) | Aktualizuje bufory HUD. |
-| cleanup() | Zwalnia zasoby GPU. |
-
-`TextureEngine/TextureLoader.hpp`: `ConvertAndSaveTextureBC7(inputPath,outputFolder)` konwertuje obraz na BC7 i zwraca bool. Tekstury znajdują się w `Engine/assets/texture`. Aplikacja ładuje teksturę huj.bc7 dla początkowych dwóch kostek.
-
-## 9. Budowanie i pliki
-
-Wymagania: Windows x64, MinGW-w64 g++ (z windres), NASM, Vulkan SDK, GLFW i shaderc.
-
-Projekt budują dwa programy z folderu `tools`. `bat.bat` kompiluje je przy pierwszym uruchomieniu, a potem same się aktualizują.
-
-- **BppHeaderTool.exe (UHT)** czyta nagłówki z `BppClass()`, `BppFunction()` i `BppProperty()`, sprawdza je i tworzy kod refleksji oraz `build/Reflection.json`, czyli listę funkcji dla HudEditora.
-- **BppBuildTool.exe (UBT)** czyta pliki `*.build`, uruchamia UHT i kompiluje równolegle tylko to, co się zmieniło.
-
-```text
-BppBuildTool build                         wszystko, co potrzebne do app.exe i hudeditor.exe
-BppBuildTool build app --config Debug      jeden cel w wersji Debug (także Release i Shipping)
-BppBuildTool run app -- --demo             zbuduj i uruchom z argumentami
-BppBuildTool test                          zbuduj i uruchom testy
-BppBuildTool list | graph | commands       cele, graf modułów, compile_commands.json
-```
-
-Nowy moduł to sekcja w pliku `*.build`:
-
-```ini
-[MojModul]
-Type = Module
-Sources = *.cpp
-Depends = Core
-```
-
-| Opcja bat.bat | Cel |
-| --- | --- |
-| 0 | Wszystkie DLL, app.exe i hudeditor.exe. |
-| 1 | Wszystkie DLL. |
-| 2 / 8 | app.exe / hudeditor.exe. |
-| 3, 4, 5, 6, 7, 9, 11 | Engine, TextureEngine, Core, PWidget, Slate, SceneEditor, Physichs. |
-| 12 / 13 | Testy / budowa od nowa. |
-| 10 | Regeneruje domyślny hud.hud (nadpisuje aktualny HUD, pyta o potwierdzenie). |
-
-```text
-Engine/Content/          skrypty użytkownika
-Engine/assets/           HUD, tekstury, fonty
-src/App/                 main, UI, Content Browser, generator HUD
-src/Core/                refleksja, skrypty, wejście, Win32 i logowanie
-src/SceneEditor/         scena i kamera
-src/Physichs/            fizyka, kolizje OBB i sfery
-src/Engine/              Vulkan, obiekty, HUD, renderer i antyaliasing
-src/PWidget/             widgety i układ
-src/Slate/               drzewo wizualne i renderer HUD Vulkan
-src/TextureEngine/       konwersja tekstur
-src/HUDEditor/           edytor HUD
-src/shaders/             shadery ładowane podczas działania
-src/Tests/               testy
-tools/HeaderTool/        BppHeaderTool.exe (UHT)
-tools/BuildTool/         BppBuildTool.exe (UBT)
-build/                   pliki generowane i kopie usuniętych klas
-```
-
-Content Browser: Show Engine pokazuje pozostałe foldery w Engine. Zmiana nazwy aktualizuje parę CPP/HPP i odwołania do klasy wewnątrz niej. Odwołania w innych plikach trzeba zmienić samemu. Usunięta para i poprzednie wersje przy zmianie nazwy trafiają do build/Trash.
-
-Więcej o sterowaniu edytorem w [docs/SCENE_EDITOR.md](docs/SCENE_EDITOR.md). Powyższa dokumentacja obejmuje publiczne API programowania skryptów i najważniejsze API modułów silnika. Szczegóły implementacji wewnętrznych funkcji Vulkan, kontenerów i układu widgetów pozostają w ich nagłówkach.
-
-## 10. Systemy silnika
+`Slate.dll` rysuje interfejs i rozdziela zdarzenia myszy i klawiatury.
 
 | Nagłówek | Zawartość |
 | --- | --- |
-| `Core/Systems/Profiler.hpp` | `BPP_PROFILE_SCOPE("Nazwa")`, liczniki i zapis do formatu chrome://tracing. |
-| `Core/Systems/TaskGraph.hpp` | Zadania na wielu rdzeniach z zależnościami i `ParallelFor`. |
-| `Core/Systems/Memory.hpp` | Alokatory liniowe i pule. |
-| `Core/Systems/Console.hpp` | Zmienne `TConsoleVariable<T>` i komendy, zapis do `Engine/Config/Engine.ini`. |
-| `Core/Systems/Timers.hpp`, `FileWatcher.hpp` | Opóźnione wywołania i obserwowanie plików. |
-| `Physichs/World.hpp` | Drzewo AABB, usypianie ciał, kapsuły, złącza (kula, zawias, sztywne, lina) i promienie. |
-| `Engine/Renderer/MeshOptimizer.hpp` | Kolejność wierzchołków i cztery poziomy szczegółowości siatek. |
-| `Slate/Animation.hpp` | Krzywe, sprężyny i animacje właściwości widgetów, zapis do JSON. |
-| `Slate/Style.hpp`, `Declarative.hpp` | Style z dziedziczeniem oraz budowanie UI przez `SNew<Button>()`. |
-| `Slate/Commands.hpp`, `Notifications.hpp` | Komendy ze skrótami i powiadomienia. |
+| `Slate/Application.hpp` | `FSlateApplication`: mysz, klawiatura, fokus, przeciąganie, listy rozwijane i podpowiedzi. |
+| `Slate/Declarative.hpp` | Budowanie UI w kodzie przez `SNew<T>()`. |
+| `Slate/Animation.hpp` | Krzywe, 26 rodzajów wygładzania, sprężyny i animacje właściwości. Gotowe: FadeIn, FadeOut, PopIn, SlideIn, Shake. |
+| `Slate/Style.hpp` | Nazwane style z dziedziczeniem i kolorami, wczytywane z JSON. |
+| `Slate/Commands.hpp` | Komendy ze skrótami, konfliktami i zapisem zmian. |
+| `Slate/Notifications.hpp` | Powiadomienia w rogu, także z paskiem postępu i przyciskiem. |
+| `Slate/DevTools.hpp` | Okno konsoli i nakładka profilera. |
+| `Slate/Painter.hpp` | Prostokąty, tekst, linie i obrazy dla własnych widgetów. |
 
-W app.exe klawisz `~` otwiera konsolę (Tab uzupełnia nazwy), a **F3** pokazuje profiler. Każda funkcja `StudioUI` jest też komendą `Studio.<Nazwa>`.
+```cpp
+using namespace BPP;
+using namespace BPP::Slate;
+auto page = SNew<VerticalBox>()
+    .Child(SText("Zapisać zmiany?"))
+    .Child(SNew<Button>().On(EHudEventSlot::OnClicked, [] { Save(); }).Child(SText("Zapisz")));
+canvas->AddChildToCanvas(page.Take());
 
-| Skrót lub zmienna | Działanie |
+FWidgetAnimator::Get().Play(FWidgetAnimation::PopIn(), *window);
+FNotificationManager::Get().Add("Zapisano", ENotification::Success);
+```
+
+## 11. Refleksja
+
+Nagłówki `Core/Reflection.hpp` i, jako ostatni, `Core/ReflectionMarkers.hpp`. UHT czyta znaczniki, więc kompilator ich nie widzi.
+
+| Znacznik | Działanie |
 | --- | --- |
-| Ctrl+Alt+B / H / F / R | Łączy dwa zaznaczone obiekty: przegub kulowy, zawias, sztywno, lina. |
-| Ctrl+Alt+X | Usuwa złącza zaznaczonych obiektów. |
+| `BppClass(Abstract, Category="…")` | Rejestruje klasę przed `main()`. |
+| `BppFunction(Category="…", Tooltip="…", Opens="Klasa")` | Udostępnia publiczną metodę. `Opens` mówi HudEditorowi, które okno się otworzy. |
+| `BppProperty(Min=0, Max=1)` | Udostępnia pole z ograniczeniem wartości. |
+| `BppProperty(BindWidget)` | Łączy pole z widgetem. |
+| `BppEnum()` | Rejestruje nazwy wartości. |
+
+Argumenty i wynik funkcji to liczby, `bool`, tekst, typy wyliczeniowe lub wskaźnik. Komentarz nad znacznikiem staje się podpowiedzią.
+
+```cpp
+const auto* fn = BppClassRegistry::Get().FindFunction("Player", "Heal");
+BppValue args[] = {25};
+if (fn) fn->Call(player, args, 1);
+
+const auto* type = BppClassRegistry::Get().FindClass("Player");
+if (const auto* speed = type->FindProperty("Speed")) speed->Set(player, BppValue(4.5f));
+```
+
+`IsChildOf(klasa, "Baza")` sprawdza dziedziczenie, a `FindEnum("Nazwa")` zwraca wartości typu wyliczeniowego. Kod budowany bez UHT może użyć makr `BPP_CLASS`, `BPP_IMPLEMENT_CLASS` i `BPP_FUNCTION`.
+
+## 12. Renderer, LOD i tekstury
+
+Karta graficzna sama pomija niewidoczne obiekty i wybiera poziom szczegółowości. Wszystkie obiekty rysuje kilka poleceń pośrednich.
+
+**Siatki.** Silnik sam tworzy do 8 uproszczonych wersji każdej siatki. Upraszczanie patrzy na kształt, normalne i ułożenie tekstury i może tworzyć nowe wierzchołki w najlepszych miejscach. Szwy, ostre krawędzie i brzegi zostają. Poziom jest dobierany tak, żeby błąd na ekranie był mniejszy niż `r.LodPixels` (domyślnie 1 piksel). Duże siatki przygotowują się w tle, a wynik trafia do `build/Cache/meshes`.
+
+**Tekstury.** Import zapisuje w pliku `.bc7` wszystkie mniejsze rozmiary. W pamięci karty są tylko te, które widać: dalekie obiekty używają małych tekstur. Po przekroczeniu `r.TextureBudgetMB` wszystkie tekstury zmniejszają się razem. Dla starych plików mniejsze rozmiary powstają w tle w `build/Cache/textures`, a Twoje pliki się nie zmieniają.
+
+**Pozostałe optymalizacje**
+
+- **Occlusion culling:** obiekty zasłonięte przez inne nie są rysowane. Tryb automatyczny mierzy czas i włącza test tylko wtedy, gdy się opłaca.
+- **Zmiana sceny** wysyła na kartę tylko nowe siatki, a przesuwanie wierzchołków w Edit Mode tylko te wierzchołki.
+- **Bufory** są osobne dla każdej klatki, więc zmiany nie czekają na kartę graficzną. Shadery i pipeline'y mają pamięć podręczną.
+- **InvalidationBox i RetainerBox** ograniczają pracę interfejsu.
+
+Czas rysowania sceny na GTX 1080 w 1920×1080, przed ostatnią przebudową LOD i po niej:
+
+| Scena | Czas GPU | Trójkąty |
+| --- | --- | --- |
+| 2048 szczegółowych kul z bliska | 1,32 → ok. 0,19 ms | 10,7 mln → 1,07 mln |
+| Te same kule z daleka | 1,4 → ok. 0,10 ms | 11,6 mln → 0,55 mln |
+| Ulica w mieście | 1,05 → ok. 0,12 ms | 8,1 mln → 0,61 mln |
+| 200 ścian jedna za drugą, 8 świateł | 30,2 → ok. 0,4 ms | (tylko occlusion culling) |
+
+W zamian siatki z poziomami zajmują więcej pamięci (kula testowa ok. 1,5 raza więcej wierzchołków), a pierwsze przygotowanie siatki o 24 tys. trójkątów trwa ok. 0,3 s.
+
+| Element API | Działanie |
+| --- | --- |
+| `BppEngine::rebuildScene(objects, hud)` | Po zmianie siatek lub liczby obiektów. |
+| `BppEngine::updateObjects(objects)` | Po zmianie położenia, tekstury lub zaznaczenia. |
+| `BppEngine::updateMesh(i, vertices)` | Szybka zmiana wierzchołków obiektu z `editing = true`. False oznacza, że potrzebne jest `rebuildScene`. |
+| `loadCachedTextureFromGPU(plik)`, `unloadTextureFromGPU(id)` | Tekstura `.bc7`. Ten sam plik ma jedno ID i licznik użyć. |
+| `sceneStats` | Widoczne i zasłonięte obiekty, trójkąty i poziomy. |
+| `BPP::Mesh::Cook`, `SimplifySeries` | Przygotowanie i upraszczanie siatek (`Engine/Renderer/MeshOptimizer.hpp`, `MeshSimplifier.hpp`). |
+| `ConvertAndSaveTextureBC7(plik, folder)` | Import obrazu ze wszystkimi rozmiarami. |
+| `BuildTextureFile`, `ReadTextureLevels`, `HalveImage` | Praca na poziomach tekstur (`TextureEngine/TextureChain.hpp`). |
+
+Walidacja Vulkan zapisuje błędy użycia karty graficznej w logu. Zmienna środowiskowa `BPP_VALIDATION=0` ją wyłącza, a wersja Shipping nigdy jej nie używa.
+
+## 13. Systemy Core
+
+| Nagłówek | Zawartość |
+| --- | --- |
+| `Core/Systems/TaskGraph.hpp` | `FTaskGraph::Run(nazwa, praca, {po})`: zadania w tle z zależnościami. `RunOnMainThread` dla GPU i widgetów. |
+| `Core/Systems/Timers.hpp` | `FTimerManager::Get().SetTimer(funkcja, sekundy, powtarzaj)`. |
+| `Core/Systems/Memory.hpp` | `FArena` dla danych jednej klatki, `TPool<T>` ze stałymi adresami i bezpiecznymi uchwytami. |
+| `Core/Systems/FileWatcher.hpp` | Zgłasza zmiany plików w folderze. |
+| `Core/Systems/Console.hpp`, `Profiler.hpp` | [Konsola i profiler](#14-konsola-i-profiler). |
+| `Core/Json.hpp` | `FJson`: odczyt, zmiana i zapis JSON. |
+| `Core/Value.hpp` | `BppValue`: bool, liczba, tekst lub wskaźnik z zamianą typów. |
+| `Core/Containers/array.hpp` | `TArray`, `RingArray` i mapa `Keymapfinder`. |
+| `Core/Logger/Logger.hpp` | `LOG_OUT(tekst, true)`, `LOG_WARN(tekst, true)`, `LOG_ERR(tekst)`. `NDEBUG` je wyłącza. |
+| `Core/Core.h` | Okna, zdarzenia, pliki, sterta i wątki: `NwxCreateWindow`, `NwxPollEvents`, `NwxReadFile`, `NwxReadfileMapped`, `NwxWriteFile` i inne. Ścieżki są w UTF-8. |
+
+`NwxFor` dzieli jedną pętlę między wątki i wraca, gdy wszystkie skończą. Zadania muszą zapisywać rozłączne dane i nie rzucać wyjątków. Liczbę wątków ustawisz przez `NwxSetWorkers` lub w ustawieniach (0 oznacza pracę bez dodatkowych wątków).
+
+```cpp
+auto load = FTaskGraph::Run("Load", [&] { data = Load(path); });
+auto parse = FTaskGraph::Run("Parse", [&] { Parse(data); }, {load});
+parse.Wait();
+
+FTimerManager::Get().SetTimer([this] { SpawnCube(); }, 2.0, true);
+```
+
+## 14. Konsola i profiler
+
+Klawisz `~` otwiera konsolę. Tab uzupełnia nazwy, strzałki pokazują poprzednie linie, a `help` wypisuje wszystko. Sama nazwa zmiennej pokazuje jej wartość, a nazwa z wartością ją zmienia. Każda funkcja `StudioUI` to komenda `Studio.<Nazwa>`, a każdy skrót ma komendę o swojej nazwie.
+
+| Zmienna | Znaczenie |
+| --- | --- |
 | `r.LodPixels`, `r.MinPixels` | Dopuszczalny błąd uproszczonej siatki i najmniejszy rysowany obiekt, w pikselach. |
-| `p.TimeScale` | Szybkość fizyki i skryptów. |
-| `app.HotReload` | Przeładowanie shaderów i hud.hud po zapisie. |
+| `r.TextureStreaming`, `r.TextureBudgetMB` | Trzymanie w pamięci tylko widocznych rozmiarów i limit pamięci. |
+| `r.TextureBias`, `r.MaxTextureSize` | 1 zmniejsza wszystkie tekstury o połowę; największy bok w pikselach. |
+| `r.Anisotropy` | Ostrość tekstur pod kątem, od 1 do 16. |
+| `r.Occlusion` | Pomijanie zasłoniętych: 0 nigdy, 1 automatycznie, 2 zawsze. |
+| `r.Textures`, `r.Stats` | Polecenia: lista tekstur i statystyki sceny. |
+| `p.TimeScale` | Tempo fizyki i skryptów. |
+| `app.HotReload` | Ponowne wczytanie interfejsu, ikon i shaderów po zmianie plików. |
+
+```cpp
+static TConsoleVariable<float> CVarSpeed("game.Speed", 4.f, "Prędkość gracza", ConsoleSave, 0, 20);
+position += direction * *CVarSpeed * dt;
+```
+
+**F3** pokazuje czasy procesora i karty graficznej. Własny fragment zmierzysz przez `BPP_PROFILE_SCOPE("Nazwa")` lub `BPP_PROFILE_FUNCTION()`, a liczbę pokażesz przez `FProfiler::Get().SetCounter`. `BeginCapture()` i `EndCapture(plik)` zapisują przebieg dla ui.perfetto.dev.
+
+## 15. Budowanie i testy
+
+`bat.bat` przy pierwszym uruchomieniu kompiluje UHT i UBT, a potem same się aktualizują. `bat.bat build app` działa bez menu.
+
+```text
+BppBuildTool build                         app.exe, hudeditor.exe i ich moduły
+BppBuildTool build app --config Debug      jeden cel (Release, Debug lub Shipping)
+BppBuildTool run app -- --demo             zbuduj i uruchom z argumentami
+BppBuildTool test                          zbuduj i uruchom wszystkie testy
+BppBuildTool test core-tests --no-gpu      wybrane testy
+BppBuildTool rebuild | clean               od nowa / usuń zbudowane pliki
+BppBuildTool list | graph | commands       cele, graf modułów, compile_commands.json
+```
+
+Opcje: `-j N` (liczba zadań), `-v` (powód każdego kroku), `--keep-going`, `--dry-run`, `--timing`. UBT kompiluje tylko to, co się zmieniło.
+
+Nowy moduł to sekcja w pliku `*.build` w `src` lub `tools`:
+
+```ini
+[MojModul]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = Core
+Defines = MOJMODUL_EXPORTS
+Reflect = src/MojModul
+```
+
+`Type` to `SharedLibrary`, `Program` lub `Test`. Inne klucze: Requires, PublicDefines, Includes, Libraries, CompilerFlags, LinkerFlags, Scripts, Windowed, OptimizeAlways, NeedsGpu, RunArguments, Category, OutputFolder.
+
+| Opcja bat.bat | Cel |
+| --- | --- |
+| 0 / 1 | Wszystko / wszystkie DLL. |
+| 2 / 8 | `app.exe` / `hudeditor.exe`. |
+| 3, 4, 5, 6, 7, 9, 11 | Engine, TextureEngine, Core, PWidget, Slate, SceneEditor, Physichs. |
+| 12 / 13 | Testy / budowa od nowa. |
+| 10 | Domyślny `hud.hud`. Kopia starego trafia do `build/Backup`, a Twoje własne zakładki zostają. |
+
+`app.exe --smoke-test` sam przechodzi przez interfejs, demo i zmianę kamery i kończy po 90 klatkach.
+
+| Testy | Co sprawdzają |
+| --- | --- |
+| core-tests, reflection-tests, script-tests, workspace-tests | Systemy Core, UHT, pliki klas, konwersja tekstur. |
+| physics-tests, mesh-tests, scene-editor-tests | Fizyka, siatki i LOD, operacje na scenie. |
+| slate-tests, widget-library-tests, hud-history-tests | Slate, klasy widgetów, HudEditor. |
+| slate-gpu-tests | Bufory na prawdziwej karcie graficznej. |
+| simplify-tests, texture-tests | Upraszczanie siatek i poziomy tekstur. |
+| renderer-gpu-tests | LOD, occlusion culling i streaming na prawdziwej karcie. |
+| icon-tests | Wczytywanie ikon, tekstura zbiorcza, brakujące pliki. |
+| mesh-edit-tests | Wszystkie operacje Edit Mode i setki losowych edycji. |
+
+## 16. Pliki i foldery
+
+```text
+app.exe, hudeditor.exe   programy
+Binaries/                DLL i narzędzia, Lib/ biblioteki importowe, Tests/ testy
+Engine/Config/           ustawienia, klawisze i zmienne konsoli
+Engine/Content/          Twoje skrypty i sceny
+Engine/Content/UI/       klasy C++ okien utworzonych w HudEditorze
+Engine/assets/hud/       pliki .hud i .names
+Engine/assets/icons/     ikony PNG, source/ rysunki SVG
+Engine/assets/texture/   tekstury .bc7
+Engine/assets/Fonts/     fonty
+src/App/                 BPP Studio: funkcje, skróty, ustawienia, generator interfejsu
+src/App/UI/              klasy okien edytora
+src/Core/                refleksja, wejście, Win32, logowanie i systemy
+src/SceneEditor/         scena, kamera i edycja siatek
+src/Physichs/            fizyka
+src/Engine/              Vulkan, obiekty, pliki .hud, renderer, antyaliasing
+src/PWidget/             widgety i układ
+src/Slate/               rysowanie i obsługa interfejsu
+src/TextureEngine/       konwersja tekstur
+src/HUDEditor/           HudEditor
+src/shaders/             shadery kompilowane podczas działania
+src/Tests/               testy
+tools/                   UHT, UBT i pozostałe narzędzia
+build/                   pliki pośrednie, pamięć podręczna, Backup/ i Trash/
+```
+
+Więcej o sterowaniu: [docs/SCENE_EDITOR.md](docs/SCENE_EDITOR.md). Lista zmian: [docs/CHANGES.md](docs/CHANGES.md).
+
+## 17. Ograniczenia
+
+- Skrypty działają od startu programu. Nie można przypisać osobnej instancji skryptu do obiektu ani przeładować kodu C++ bez restartu.
+- Zapis sceny nie obejmuje stanu klas C++ ani historii zmian.
+- Światła nie rzucają cieni.
+- Bardzo szybkie obiekty mogą przeniknąć przez cienkie powierzchnie.
+- Import dużego obrazu wstrzymuje interfejs do końca konwersji.
+- Edit Mode nie ma noża (Knife), przesuwania krawędzi (Edge Slide) ani fazowania z wieloma segmentami.
+- Jedna siatka może mieć najwyżej 65535 wierzchołków.
+- Przejścia między poziomami LOD są natychmiastowe, a obiekty przezroczyste nie są sortowane między sobą.
+- Renderer był sprawdzany tylko na karcie NVIDIA GTX 1080.

@@ -1,5 +1,6 @@
 #include "Slate/Application.hpp"
 #include "Slate/Painter.hpp"
+#include "Slate/Icons.hpp"
 #include "Slate/Tree.hpp"
 #include "PWidget/Widgets.hpp"
 #include <cmath>
@@ -43,16 +44,19 @@ SWidget* FSlateApplication::Node(Widget* widget) const {
     const auto it = locations.find(widget);
     return it == locations.end() ? nullptr : &it->second.layer->nodes[it->second.index];
 }
-bool FSlateApplication::Accepts(const SWidget& node) const {
-    return node.pass == CurrentPaintPass() && node.id >= firstId && node.id <= lastId;
+bool FSlateApplication::Accepts(const SLayer& layer, const SWidget& node) const {
+    return node.pass == CurrentPaintPass() && layer.ZOrder >= lowestLayer;
 }
-void FSlateApplication::SetInputRange(uint32_t first, uint32_t last) {
-    if (first == firstId && last == lastId) return;
-    firstId = first;
-    lastId = last;
+bool FSlateApplication::Accepts(Widget* widget) const {
+    const auto it = locations.find(widget);
+    return it != locations.end() && it->second.layer->ZOrder >= lowestLayer;
+}
+void FSlateApplication::SetInputLayer(int32_t lowest) {
+    if (lowest == lowestLayer) return;
+    lowestLayer = lowest;
     Synchronize();
     // Widgets behind a modal window must not keep the keyboard.
-    if (focused) if (const auto* node = Node(focused); !node || node->id < first || node->id > last) ClearFocus();
+    if (focused && !Accepts(focused)) ClearFocus();
     SetHovered(nullptr);
 }
 
@@ -63,7 +67,7 @@ Widget* FSlateApplication::Hit(const SLayer& layer, size_t index, FVector2D posi
     // Children may lie outside of a canvas, so only the clip rectangle can stop the search.
     if (!node.clip.Contains(position)) return nullptr;
     for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) if (auto* hit = Hit(layer, *child, position)) return hit;
-    return widget->VisibilityState == Visibility::Visible && widget->IsInteractive() && node.geometry.Contains(position) && Accepts(node) ? widget : nullptr;
+    return widget->VisibilityState == Visibility::Visible && widget->IsInteractive() && node.geometry.Contains(position) && Accepts(layer, node) ? widget : nullptr;
 }
 Widget* FSlateApplication::WidgetAt(FVector2D position) const {
     const auto& layers = viewport.Draw().slateLayers;
@@ -125,7 +129,7 @@ void FSlateApplication::SetHovered(Widget* widget) {
 
 // ---- Popups ----------------------------------------------------------------
 bool FSlateApplication::HasOpenPopup() const {
-    for (const auto& popup : PaintedPopups()) if (popup.id >= firstId && popup.id <= lastId && locations.count(popup.owner) && popup.owner->PopupItemCount() > 0) return true;
+    for (const auto& popup : PaintedPopups()) if (Accepts(popup.owner) && popup.owner->PopupItemCount() > 0) return true;
     return false;
 }
 void FSlateApplication::CloseAllPopups() {
@@ -138,7 +142,7 @@ int FSlateApplication::PopupRow(FVector2D position, Widget*& owner, bool& inside
     inside = false;
     const auto& popups = PaintedPopups();
     for (auto popup = popups.rbegin(); popup != popups.rend(); ++popup) {
-        if (!locations.count(popup->owner) || popup->id < firstId || popup->id > lastId || !popup->owner->PopupItemCount()) continue;
+        if (!Accepts(popup->owner) || !popup->owner->PopupItemCount()) continue;
         owner = popup->owner;
         if (!popup->area.Contains(position)) continue;
         inside = true;
@@ -296,12 +300,14 @@ bool FSlateApplication::OnMouseWheel(FVector2D position, float notches) {
         if (inside) { owner->PopupScroll = std::max(0.0f, owner->PopupScroll - notches * owner->PopupItemHeight() * 3); repaint = true; }
         return true;
     }
-    for (auto* widget = WidgetAt(position); widget; widget = Parent(widget)) {
+    auto* target = WidgetAt(position);
+    for (auto* widget = target; widget; widget = Parent(widget)) {
         const auto* node = Node(widget);
         if (!node || !widget->bIsEnabled) continue;
         if (widget->OnMouseWheel(PointerFor(*node, position, 0, notches)).IsHandled) { repaint = true; Synchronize(); return true; }
     }
-    return false;
+    // A panel background keeps the wheel away from the scene behind it.
+    return dynamic_cast<Border*>(target) != nullptr;
 }
 void FSlateApplication::FinishDrag(bool drop) {
     auto* target = dropTarget;
@@ -349,7 +355,7 @@ bool FSlateApplication::FocusNext(bool backwards) {
     std::function<void(const SLayer&, size_t)> visit = [&](const SLayer& layer, size_t index) {
         const auto& node = layer.nodes[index];
         if (node.pass != CurrentPaintPass() || !node.Source->IsVisible() || node.Source->VisibilityState == Visibility::HitTestInvisible) return;
-        if (Accepts(node) && node.Source->VisibilityState == Visibility::Visible && node.Source->bIsEnabled && node.Source->SupportsKeyboardFocus()) order.push_back(node.Source);
+        if (Accepts(layer, node) && node.Source->VisibilityState == Visibility::Visible && node.Source->bIsEnabled && node.Source->SupportsKeyboardFocus()) order.push_back(node.Source);
         for (const auto child : node.children) visit(layer, child);
     };
     for (auto* layer : viewport.Draw().slateLayers) for (const auto root : layer->roots) visit(*layer, root);
@@ -452,6 +458,8 @@ bool FSlateApplication::OnCharacter(uint32_t codepoint) {
 }
 void FSlateApplication::Tick() {
     Synchronize();
+    // A picture in the icon folder was added or replaced.
+    if (const auto revision = FIconAtlas::Get().Refresh(); revision != iconRevision) { iconRevision = revision; repaint = true; }
     // Windows takes the mouse away when another window is activated.
     if (captured && window && GetCapture() != window) {
         if (dragging) FinishDrag(false);

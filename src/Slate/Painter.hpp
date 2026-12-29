@@ -42,6 +42,8 @@ public:
     void Polygon(const std::vector<glm::vec2>& points, glm::vec4 color);
     /** @brief Arrow used by combo boxes, trees and menus. Direction 0 right, 1 down, 2 left, 3 up. */
     void Chevron(glm::vec2 center, float size, int direction, glm::vec4 color);
+    /** @brief Picture from Engine/assets/icons in the middle of the rectangle, as large as fits and aligned to pixels. */
+    void Icon(FRect r, const std::string& name, glm::vec4 color);
     /** @brief Nine patch: corners keep their size while edges stretch. Texture is a bindless index. */
     void TexturedBox(FRect r, uint32_t texture, glm::vec4 color);
 

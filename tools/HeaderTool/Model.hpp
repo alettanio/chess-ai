@@ -14,14 +14,20 @@ struct FunctionInfo {
     bool isStatic = false, isVoidPointer = false;
     int line = 0;
 };
-struct PropertyInfo { std::string name, type, spelling; Meta meta; bool readOnly = false; int line = 0; };
+struct PropertyInfo {
+    std::string name, type, spelling;
+    Meta meta;
+    bool readOnly = false;
+    bool bindWidget = false, optional = false;  ///< Pointer to a widget of the same name.
+    int line = 0;
+};
 struct ClassInfo {
     std::string name, scope, super;     ///< scope is "BPP::Game" for nested namespaces.
     std::string file;
     std::vector<FunctionInfo> functions;
     std::vector<PropertyInfo> properties;
     Meta meta;
-    bool abstract = false, script = false;
+    bool abstract = false, script = false, widget = false;
     int line = 0;
     std::string Qualified() const { return scope.empty() ? name : scope + "::" + name; }
 };

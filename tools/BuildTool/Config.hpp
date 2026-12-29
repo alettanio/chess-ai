@@ -36,19 +36,26 @@ struct Target {
     std::vector<std::string> reflect;       ///< Folders read by BppHeaderTool.
     std::vector<std::string> runArguments;
     std::string category;
+    std::string outputFolder, libraryFolder; ///< Empty means the project folder.
     bool scripts = false, staticRuntime = false, windowed = false, optimizeAlways = false;
     bool freshDirectory = false, needsGpu = false;
-    std::string Output() const { return name + (kind == Kind::SharedLibrary ? ".dll" : ".exe"); }
-    std::string ImportLibrary() const { return "lib" + name + ".a"; }
+    std::string FileName() const { return name + (kind == Kind::SharedLibrary ? ".dll" : ".exe"); }
+    std::string Output() const { return outputFolder.empty() ? FileName() : outputFolder + "/" + FileName(); }
+    std::string ImportLibrary() const { return (libraryFolder.empty() ? "" : libraryFolder + "/") + "lib" + name + ".a"; }
 };
 struct Profile { std::string name; std::vector<std::string> compilerFlags, linkerFlags, defines; };
 struct Project {
     std::string name, standard = "c++17", intermediate = "build/obj", manifest = "build/Reflection.json";
+    /** DLLs, import libraries and tests. Programs stay in the project folder. */
+    std::string binaryFolder, libraryFolder, testFolder;
     std::string compiler = "g++", assembler = "nasm", resourceCompiler = "windres";
     std::vector<std::string> includes, libraryPaths, defines, compilerFlags, linkerFlags, defaultTargets;
     std::map<std::string, Profile> profiles;
     std::map<std::string, Target> targets;
     const Target& Find(const std::string& name) const;
+    /** @brief True for a program that has to be told where the DLLs of the project are. */
+    bool NeedsAssembly(const Target& target) const { return target.kind == Kind::Program && !target.depends.empty() && target.outputFolder != binaryFolder; }
+    std::string AssemblyResource(const Target& target) const { return intermediate + "/generated/" + target.name + ".modules.rc"; }
     /** @brief Targets in dependency order. Throws when dependencies form a cycle. */
     std::vector<const Target*> Closure(const std::vector<std::string>& names) const;
 };

@@ -1,3 +1,4 @@
+#include "Core/Reflection.hpp"
 #include <unordered_map>
 #include <stdexcept>
 namespace BPP {
@@ -18,6 +19,17 @@ void UserWidget::RebuildTree(){
     }
 }
 UserWidget::~UserWidget(){RemoveFromParent();}
+FVector2D UserWidget::ComputeDesiredSize() const{
+    auto size=tree.RootWidget?MeasureChild(tree.RootWidget):CanvasPanel::ComputeDesiredSize();
+    return {size.X+Padding.Left+Padding.Right,size.Y+Padding.Top+Padding.Bottom};
+}
+std::string UserWidget::GetClassName() const{return Class?Class->Name:"UserWidget";}
+bool UserWidget::IsA(const std::string& name) const{return name=="UserWidget"||BppClassRegistry::Get().IsChildOf(Class,name);}
+Widget* UserWidget::GetWidgetFromName(const std::string& name) const{
+    if(name.empty())return nullptr;
+    for(size_t i=0;i<WidgetNames.size()&&i<Content.allWidgets.size();++i)if(WidgetNames[i]==name)return Content.allWidgets[i].get();
+    return nullptr;
+}
 Slate::SLayer* UserWidget::AddToViewport(int32_t z){return AddToViewport(Viewport::Get(),z);}
 Slate::SLayer* UserWidget::AddToViewport(Viewport& target,int32_t z){
     if(viewport==&target&&live){
@@ -33,13 +45,42 @@ Slate::SLayer* UserWidget::AddToViewport(Viewport& target,int32_t z){
     RemoveFromParent();
     live=std::move(instance);
     viewport=&target;target.layers.push_back(this);target.Rebuild();
+    target.Tick(-1);
     return live.get();
 }
 void UserWidget::RemoveFromParent(){
     if(!viewport)return;
     auto& layers=viewport->layers;
     layers.erase(std::remove(layers.begin(),layers.end(),this),layers.end());
+    // Nested widgets leave together with the page that contains them.
+    std::vector<UserWidget*> leaving;
+    if(live)for(auto& node:live->nodes)if(auto* user=node.As<UserWidget>();user&&user->constructed)leaving.push_back(user);
     viewport->Rebuild();viewport=nullptr;live.reset();
+    for(auto* user:leaving){user->constructed=false;user->NativeDestruct();}
+}
+void Viewport::Tick(float seconds){
+    std::vector<UserWidget*> all;
+    const auto collect=[&]{
+        all.clear();
+        for(auto* owner:layers)for(auto& node:owner->live->nodes)if(auto* user=node.As<UserWidget>())all.push_back(user);
+    };
+    for(bool added=true;added;){
+        added=false;
+        collect();
+        const auto start=Revision;
+        for(auto* user:all)if(!user->constructed){user->constructed=true;added=true;user->NativeConstruct();if(Revision!=start)break;}
+    }
+    // Called with a negative time only to construct.
+    if(seconds<0)return;
+    collect();
+    // A callback may change the layers. Widgets that left since the start are skipped.
+    const auto snapshot=all;
+    const auto start=Revision;
+    auto known=start;
+    for(auto* user:snapshot){
+        if(Revision!=known){collect();known=Revision;}
+        if(known==start||std::find(all.begin(),all.end(),user)!=all.end())user->NativeTick(seconds);
+    }
 }
 Viewport& Viewport::Get(){static Viewport instance;return instance;}
 Viewport::~Viewport(){Clear();}

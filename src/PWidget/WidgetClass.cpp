@@ -142,6 +142,14 @@ template<class W> FWidgetProperty FontProp(FSlateFontInfo W::*member) {
     return p;
 }
 
+/** Weight of the letters inside a FSlateFontInfo member. */
+template<class W> FWidgetProperty TypefaceProp(FSlateFontInfo W::*member) {
+    FWidgetProperty p{"Bold", "Text", Kind::Bool, 0, 1, 1, {}, {}, {}};
+    p.Get = [member](const Widget& w) { return BppValue((As<W>(w).*member).IsBold()); };
+    p.Set = [member](Widget& w, const BppValue& v) { (As<W>(w).*member).TypefaceFontName = v.AsBool() ? "Bold" : "Regular"; };
+    return p;
+}
+
 template<class W> FWidgetClass Make(uint8_t marker, const char* name, const char* category, const char* description, int32_t children, FVector2D size,
                                     std::vector<EHudEventSlot> events = {}, std::vector<FWidgetProperty> properties = {}) {
     FWidgetClass c;
@@ -161,24 +169,32 @@ std::vector<FWidgetClass> Build() {
 
     // Types 1..17 keep their fixed .hud fields. Only extra properties are listed here.
     add(Make<CanvasPanel>(1, "CanvasPanel", "Panel", "Places children with anchors and offsets", -1, {320, 200}));
-    add(Make<HorizontalBox>(2, "HorizontalBox", "Panel", "Row of widgets", -1, {320, 48}));
-    add(Make<GridPanel>(3, "GridPanel", "Panel", "Rows and columns with spans", -1, {320, 200}));
+    add(Make<HorizontalBox>(2, "HorizontalBox", "Panel", "Row of widgets", -1, {320, 48}, {}, {Prop("BackgroundColor", "Appearance", &HorizontalBox::BackgroundColor)}));
+    add(Make<GridPanel>(3, "GridPanel", "Panel", "Rows and columns with spans", -1, {320, 200}, {}, {Prop("BackgroundColor", "Appearance", &GridPanel::BackgroundColor)}));
     add(Make<ScrollBox>(4, "ScrollBox", "Panel", "Scrolls content that does not fit", -1, {260, 200}, {S::OnScrolled},
-        {Prop("WheelScrollMultiplier", "Scrolling", &ScrollBox::WheelScrollMultiplier, 0.1f, 10, 0.1f)}));
+        {Prop("WheelScrollMultiplier", "Scrolling", &ScrollBox::WheelScrollMultiplier, 0.1f, 10, 0.1f),
+         Prop("BackgroundColor", "Appearance", &ScrollBox::BackgroundColor)}));
     add(Make<Button>(5, "Button", "Common", "Clickable button", 1, {140, 36}, {S::OnClicked, S::OnPressed, S::OnReleased, S::OnHovered, S::OnUnhovered},
-        {Prop("CornerRadius", "Appearance", &Button::CornerRadius, 0, 64), Prop("IsFocusable", "Behavior", &Button::bIsFocusable)}));
+        {Prop("CornerRadius", "Appearance", &Button::CornerRadius, 0, 64), Prop("Flat", "Appearance", &Button::bFlat), Prop("IsFocusable", "Behavior", &Button::bIsFocusable),
+         Prop("ContentPadding", "Content", &Button::ContentPadding),
+         EnumProp("ContentHorizontal", "Content", &Button::ContentHorizontal, {"Fill", "Left", "Center", "Right"}),
+         EnumProp("ContentVertical", "Content", &Button::ContentVertical, {"Fill", "Top", "Center", "Bottom"}),
+         Prop("Icon", "Content", &Button::Icon), Prop("IconSize", "Content", &Button::IconSize, 4, 256)}));
     add(Make<TextBlock>(6, "TextBlock", "Common", "Static text", 0, {160, 24}, {},
-        {Prop("AutoWrapText", "Text", &TextBlock::bAutoWrapText), EnumProp("Justification", "Text", &TextBlock::Justification, {"Left", "Center", "Right"}),
+        {TypefaceProp(&TextBlock::Font), Prop("AutoWrapText", "Text", &TextBlock::bAutoWrapText), EnumProp("Justification", "Text", &TextBlock::Justification, {"Left", "Center", "Right"}),
          Prop("LineHeight", "Text", &TextBlock::LineHeightPercentage, 0.5f, 3, 0.05f), Prop("ShadowOffset", "Shadow", &TextBlock::ShadowOffset),
          Prop("ShadowColor", "Shadow", &TextBlock::ShadowColorAndOpacity)}));
-    add(Make<Image>(7, "Image", "Common", "Color or texture", 0, {128, 128}, {}, {Prop("CornerRadius", "Appearance", &Image::CornerRadius, 0, 256)}));
+    add(Make<Image>(7, "Image", "Common", "Color or texture", 0, {128, 128}, {},
+        {Prop("Icon", "Appearance", &Image::Icon), Prop("CornerRadius", "Appearance", &Image::CornerRadius, 0, 256)}));
     add(Make<CheckBox>(8, "CheckBox", "Input", "Two or three states", 1, {120, 24}, {S::OnCheckStateChanged}));
     add(Make<ComboBoxString>(9, "ComboBoxString", "Input", "Drop-down list", 0, {180, 28}, {S::OnSelectionChanged, S::OnOpening},
         {Prop("Placeholder", "Text", &ComboBoxString::Placeholder), Prop("FontSize", "Text", &ComboBoxString::FontSize, 6, 100),
-         Prop("ForegroundColor", "Appearance", &ComboBoxString::ForegroundColor), Prop("MaxListHeight", "Behavior", &ComboBoxString::MaxListHeight, 20, 2000)}));
+         Prop("ForegroundColor", "Appearance", &ComboBoxString::ForegroundColor), Prop("MaxListHeight", "Behavior", &ComboBoxString::MaxListHeight, 20, 2000),
+         Prop("OptionIcons", "Items", &ComboBoxString::OptionIcons)}));
     add(Make<EditableTextBox>(10, "EditableTextBox", "Input", "Single line of text", 0, {200, 28}, {S::OnTextChanged, S::OnTextCommitted},
         {Prop("MaxLength", "Text", &EditableTextBox::MaxLength, 0, 65535), Prop("SelectAllOnFocus", "Behavior", &EditableTextBox::bSelectAllOnFocus),
-         Prop("ClearOnEscape", "Behavior", &EditableTextBox::bClearOnEscape), Prop("BackgroundColor", "Appearance", &EditableTextBox::BackgroundColor)}));
+         Prop("ClearOnEscape", "Behavior", &EditableTextBox::bClearOnEscape), Prop("BackgroundColor", "Appearance", &EditableTextBox::BackgroundColor),
+         Prop("Icon", "Appearance", &EditableTextBox::Icon)}));
     add(Make<Slider>(11, "Slider", "Input", "Drag to choose a value", 0, {180, 20}, {S::OnValueChanged},
         {Prop("MouseUsesStep", "Behavior", &Slider::bMouseUsesStep), Prop("Locked", "Behavior", &Slider::bLocked),
          Prop("BarColor", "Appearance", &Slider::SliderBarColor), Prop("HandleColor", "Appearance", &Slider::SliderHandleColor)}));
@@ -231,7 +247,8 @@ std::vector<FWidgetClass> Build() {
         for (auto& extra : std::vector<FWidgetProperty>{Prop("ItemHeight", "Layout", &ItemsView::ItemHeight, 8, 200), Prop("FontSize", "Text", &ItemsView::FontSize, 6, 100),
                  Prop("MultiSelect", "Behavior", &ItemsView::bMultiSelect), Prop("AllowReorder", "Behavior", &ItemsView::bAllowReorder), Prop("AlternateRows", "Appearance", &ItemsView::bAlternateRows),
                  Prop("ForegroundColor", "Appearance", &ItemsView::ForegroundColor), Prop("BackgroundColor", "Appearance", &ItemsView::BackgroundColor),
-                 Prop("SelectedColor", "Appearance", &ItemsView::SelectedColor)}) p.push_back(std::move(extra));
+                 Prop("SelectedColor", "Appearance", &ItemsView::SelectedColor), Prop("ItemIcons", "Items", &ItemsView::ItemIcons),
+                 Prop("IconSize", "Layout", &ItemsView::IconSize, 4, 128), Prop("IconColor", "Appearance", &ItemsView::IconColor)}) p.push_back(std::move(extra));
         return p;
     };
     add(Make<ListView>(30, "ListView", "Items", "Scrolling list with selection", 0, {220, 160}, {S::OnSelectionChanged, S::OnItemActivated}, items(&ListView::Items)));
@@ -245,7 +262,8 @@ std::vector<FWidgetClass> Build() {
         {Prop("Text", "Text", &Hyperlink::Text), Prop("Url", "Behavior", &Hyperlink::Url), FontProp(&Hyperlink::Font), Prop("Color", "Appearance", &Hyperlink::Color)}));
     add(Make<MenuAnchor>(35, "MenuAnchor", "Input", "Button with a command menu", 0, {120, 28}, {S::OnMenuOpenChanged, S::OnSelectionChanged},
         {Prop("Text", "Text", &MenuAnchor::Text), Prop("Items", "Items", &MenuAnchor::Items), Prop("FontSize", "Text", &MenuAnchor::FontSize, 6, 100),
-         Prop("ForegroundColor", "Appearance", &MenuAnchor::ForegroundColor), Prop("BackgroundColor", "Appearance", &MenuAnchor::BackgroundColor)}));
+         Prop("ForegroundColor", "Appearance", &MenuAnchor::ForegroundColor), Prop("BackgroundColor", "Appearance", &MenuAnchor::BackgroundColor),
+         Prop("ItemIcons", "Items", &MenuAnchor::ItemIcons)}));
     add(Make<Splitter>(36, "Splitter", "Panel", "Panes with movable dividers", -1, {320, 160}, {S::OnValueChanged},
         {EnumProp("Orientation", "Layout", &Splitter::Orientation, orientation), Prop("HandleSize", "Layout", &Splitter::HandleSize, 1, 40),
          Prop("MinimumPaneSize", "Layout", &Splitter::MinimumPaneSize, 0, 1000), Prop("HandleColor", "Appearance", &Splitter::HandleColor)}));
@@ -262,16 +280,21 @@ std::vector<FWidgetClass> Build() {
     add(Make<TabControl>(38, "TabControl", "Panel", "Pages selected with tabs", -1, {320, 200}, {S::OnSelectionChanged},
         {Prop("Tabs", "Items", &TabControl::Tabs), Prop("ActiveTab", "Behavior", &TabControl::ActiveTabIndex, 0, 255), Prop("TabHeight", "Layout", &TabControl::TabHeight, 12, 200),
          Prop("FontSize", "Text", &TabControl::FontSize, 6, 100), Prop("AccentColor", "Appearance", &TabControl::AccentColor), Prop("TextColor", "Appearance", &TabControl::TextColor),
-         Prop("StripColor", "Appearance", &TabControl::StripColor)}));
+         Prop("StripColor", "Appearance", &TabControl::StripColor), Prop("TabIcons", "Items", &TabControl::TabIcons)}));
     add(Make<SegmentedControl>(39, "SegmentedControl", "Input", "One choice in a row", 0, {240, 28}, {S::OnSelectionChanged},
         {Prop("Options", "Items", &SegmentedControl::Options), Prop("SelectedIndex", "Value", &SegmentedControl::SelectedIndex, -1, 255), Prop("FontSize", "Text", &SegmentedControl::FontSize, 6, 100),
          Prop("ForegroundColor", "Appearance", &SegmentedControl::ForegroundColor), Prop("BackgroundColor", "Appearance", &SegmentedControl::BackgroundColor),
-         Prop("SelectedColor", "Appearance", &SegmentedControl::SelectedColor)}));
+         Prop("SelectedColor", "Appearance", &SegmentedControl::SelectedColor), Prop("OptionIcons", "Items", &SegmentedControl::OptionIcons)}));
     add(Make<RadialSlider>(40, "RadialSlider", "Input", "Slider bent into an arc", 0, {96, 96}, {S::OnValueChanged},
         {Prop("Value", "Value", &RadialSlider::Value), Prop("MinValue", "Value", &RadialSlider::MinValue), Prop("MaxValue", "Value", &RadialSlider::MaxValue),
          Prop("StepSize", "Value", &RadialSlider::StepSize, 0, 1e6f, 0.01f), Prop("StartAngle", "Appearance", &RadialSlider::StartAngle, -360, 360), Prop("SweepAngle", "Appearance", &RadialSlider::SweepAngle, 1, 360),
          Prop("Thickness", "Appearance", &RadialSlider::Thickness, 1, 100), Prop("ShowValue", "Appearance", &RadialSlider::bShowValue), Prop("Locked", "Behavior", &RadialSlider::bLocked),
          Prop("BarColor", "Appearance", &RadialSlider::BarColor), Prop("ProgressColor", "Appearance", &RadialSlider::ProgressColor), Prop("TextColor", "Appearance", &RadialSlider::TextColor)}));
+    add(Make<InputKeySelector>(41, "InputKeySelector", "Input", "Click and press a key to choose a shortcut", 0, {160, 28}, {S::OnValueChanged},
+        {Prop("SelectedKey", "Value", &InputKeySelector::SelectedKey), Prop("KeySelectionText", "Text", &InputKeySelector::KeySelectionText),
+         Prop("NoKeyText", "Text", &InputKeySelector::NoKeySpecifiedText), Prop("AllowModifierKeys", "Behavior", &InputKeySelector::bAllowModifierKeys),
+         Prop("FontSize", "Text", &InputKeySelector::FontSize, 6, 100), Prop("ForegroundColor", "Appearance", &InputKeySelector::ForegroundColor),
+         Prop("BackgroundColor", "Appearance", &InputKeySelector::BackgroundColor)}));
     auto fixed = [&](const char* name, std::vector<FWidgetProperty> properties) {
         for (auto& c : all) if (c.Name == name) c.FixedProperties = std::move(properties);
     };

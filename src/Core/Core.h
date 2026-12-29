@@ -63,6 +63,7 @@ extern "C" {
 #include "DelegateCombinations.h"
 #include "Math.hpp"
 #include "Events/Events.hpp"
+#include "Core/ReflectionMarkers.hpp"
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {

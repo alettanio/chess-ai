@@ -20,6 +20,7 @@
 #include <memory>
 #include "Core/Core.h"
 #include "PWidget/WidgetEvents.hpp"
+class BppClass;
 
 // Standard UI Button Event Delegates
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonClickedEvent);
@@ -475,6 +476,7 @@ struct FSlateFontInfo
 
     /** Outline configuration applied to glyphs. */
     FFontOutlineSettings OutlineSettings;
+    bool IsBold() const { return TypefaceFontName == "Bold"; }
 };
 
 /**
@@ -785,6 +787,8 @@ public:
     /** @brief Number of rows in the open popup, or 0 when it is closed. */
     virtual int PopupItemCount() const { return 0; }
     virtual std::string PopupItem(int) const { return {}; }
+    /** @brief Icons by row, or null. Rows without an icon keep the text aligned. */
+    virtual const std::vector<std::string>* PopupIcons() const { return nullptr; }
     virtual bool PopupItemEnabled(int) const { return true; }
     virtual int PopupSelectedItem() const { return -1; }
     virtual float PopupItemHeight() const { return 22.0f; }
@@ -986,6 +990,7 @@ class PANNELS_API GridPanel : public Panel
 public:
     TArray<float> ColumnFill;
     TArray<float> RowFill;
+    FLinearColor BackgroundColor{0.12f, 0.16f, 0.21f, 0.72f};
 
     /** @brief Attaches a child widget at row 0, column 0 and returns its GridSlot. */
     GridSlot* AddChild(Widget* Content) override;
@@ -1062,6 +1067,7 @@ public:
      * @return Created HorizontalBoxSlot, or nullptr if attachment fails.
      */
     HorizontalBoxSlot* AddChildToHorizontalBox(Widget* Content);
+    FLinearColor BackgroundColor{0.12f, 0.16f, 0.21f, 0.72f};
 
     /**
      * @brief Returns a typed HorizontalBoxSlot at the given child index.
@@ -1113,6 +1119,7 @@ public:
     bool bAlwaysShowScrollbar = false;
     bool bAnimateWheelScrolling = false;
     float WheelScrollMultiplier = 1.0f;
+    FLinearColor BackgroundColor{0.12f, 0.16f, 0.21f, 0.72f};
     float ScrollOffset = 0.0f;
 
     /** @brief Attaches a child widget to the scrollable container. */
@@ -1212,13 +1219,15 @@ private:
 
 public:
     FComboBoxStyle WidgetStyle;
-    FMargin ContentPadding{4.0f, 2.0f, 4.0f, 2.0f};
+    FMargin ContentPadding{8.0f, 2.0f, 4.0f, 2.0f};
     float MaxListHeight = 450.0f;
     bool bHasDownArrow = true;
     bool bEnableGamepadNavigationMode = true;
     bool bIsOpen = false;
     float FontSize = 12.0f;
     std::string Placeholder = "Select...";
+    /** Icon of each option, by file name in Engine/assets/icons. */
+    std::vector<std::string> OptionIcons;
     FLinearColor ForegroundColor{0.0f, 0.0f, 0.0f, 1.0f};
 
     FOnSelectionChangedEvent OnSelectionChanged;
@@ -1300,6 +1309,7 @@ public:
     bool SupportsKeyboardFocus() const override { return true; }
     int PopupItemCount() const override { return bIsOpen ? GetOptionCount() : 0; }
     std::string PopupItem(int index) const override { return GetOptionAtIndex(index); }
+    const std::vector<std::string>* PopupIcons() const override { return OptionIcons.empty() ? nullptr : &OptionIcons; }
     int PopupSelectedItem() const override { return SelectedIndex; }
     float PopupItemHeight() const override { return FontSize + 10.0f; }
     float PopupMaxHeight() const override { return MaxListHeight; }
@@ -1323,9 +1333,14 @@ public:
     bool bIsReadOnly = false;
     bool bIsPassword = false;
     float MinimumDesiredWidth = 0.0f;
-    FMargin Padding{4.0f, 2.0f, 4.0f, 2.0f};
+    FMargin Padding{8.0f, 2.0f, 8.0f, 2.0f};
     FLinearColor ForegroundColor{0.0f, 0.0f, 0.0f, 1.0f};
     FLinearColor BackgroundColor;
+    /** Icon before the text, by file name in Engine/assets/icons. */
+    std::string Icon;
+    /** @brief Distance from the left edge to the text. */
+    float TextLeft() const { return Padding.Left + (Icon.empty() ? 0.0f : IconExtent + 6.0f); }
+    static constexpr float IconExtent = 16.0f;
 
     FOnTextChangedEvent OnTextChanged;
     FOnTextCommittedEvent OnTextCommitted;
@@ -1513,6 +1528,17 @@ public:
     bool IsInteractive() const override { return true; }
     bool bIsFocusable = true;
     float CornerRadius = 4.0f;
+    /** @brief No background until the mouse is over the button. Used by menus and toolbars. */
+    bool bFlat = false;
+    FMargin ContentPadding{8.0f, 4.0f, 8.0f, 4.0f};
+    EHorizontalAlignment ContentHorizontal = EHorizontalAlignment::HAlign_Center;
+    EVerticalAlignment ContentVertical = EVerticalAlignment::VAlign_Center;
+    /** Icon before the content, by file name in Engine/assets/icons. ColorAndOpacity is its color. */
+    std::string Icon;
+    float IconSize = 16.0f;
+    void SetIcon(const std::string& name) { Icon = name; }
+    /** @brief Places of the icon and of the child in a button of the given size. */
+    void ContentRects(FVector2D size, FVector2D desired, FRect& icon, FRect& content) const;
 private:
     FVector2D PressPosition;
 
@@ -1579,6 +1605,12 @@ public:
     FVector2D ComputeDesiredSize() const override { return Brush.ImageSize; }
     /**  Corner rounding of a solid color image. */
     float CornerRadius = 0.0f;
+    /**
+     * Name of a picture in Engine/assets/icons, for example "save". It replaces the brush.
+     * ColorAndOpacity is its color and the size of the widget its size.
+     */
+    std::string Icon;
+    void SetIcon(const std::string& name) { Icon = name; }
 
 };
 
@@ -1626,6 +1658,8 @@ public:
     }
     FRect ContentRect(FVector2D size,FVector2D desired) const;
     FVector2D ComputeDesiredSize() const override;
+    /** @brief A visible background keeps the mouse away from everything behind it. Use HitTestInvisible to let clicks through. */
+    bool IsInteractive() const override{return BrushColor.A>.01f||Panel::IsInteractive();}
     float CornerRadius=0.f;
     float OutlineThickness=0.f;
     FLinearColor OutlineColor{.33f,.38f,.46f,1.f};
@@ -1676,14 +1710,21 @@ struct WidgetTree {
 
 class Viewport;
 
+/**
+ * @brief Base class of every interface page, as in Unreal.
+ * A tab of HudEditor is a class deriving from this one: written in C++, or created while hud.hud is loaded.
+ * BPP::CreateWidget<T>() builds the widgets of the class from memory and calls NativeOnInitialized().
+ */
 class PANNELS_API UserWidget : public CanvasPanel {
     BPP::WidgetTree tree;
+    bool constructed=false;
     std::unique_ptr<Slate::SLayer> live;
     Viewport* viewport=nullptr;
     friend class Viewport;
 public:
     BPP::WidgetTree* WidgetTree=&tree;
     HudDraw Content;
+    FVector2D ComputeDesiredSize() const override;
     FLinearColor ColorAndOpacity{};
     FSlateColor ForegroundColor{};
     FMargin Padding{};
@@ -1695,6 +1736,27 @@ public:
     Slate::SLayer* AddToViewport(Viewport& target,int32_t z_order=0);
     void RemoveFromParent();
     bool IsInViewport() const{return viewport!=nullptr;}
+    /** @brief Class of this object. Set by CreateWidget(), null for a plain container. */
+    const BppClass* GetClass() const{return Class;}
+    std::string GetClassName() const;
+    bool IsA(const std::string& className) const;
+    /** @brief Widget with the name given in HudEditor, or null. */
+    Widget* GetWidgetFromName(const std::string& name) const;
+    template<class T> T* GetWidget(const std::string& name) const{return dynamic_cast<T*>(GetWidgetFromName(name));}
+    const BppClass* Class=nullptr;
+    /** Names of the widgets in Content, in the same order. Empty names are allowed. */
+    std::vector<std::string> WidgetNames;
+    /** Members marked with BindWidget that the layout does not contain. They are null, so do not show such a page. */
+    std::vector<std::string> MissingWidgets;
+
+    // ---- Life of the widget -------------------------------------------------
+    /** @brief Once, after all widgets exist and BindWidget members are set. */
+    virtual void NativeOnInitialized(){}
+    /** @brief Every time the widget becomes part of a viewport. */
+    virtual void NativeConstruct(){}
+    /** @brief Every frame while it is in a viewport. */
+    virtual void NativeTick(float){}
+    virtual void NativeDestruct(){}
     Slate::SLayer* GetViewportInstance() const{return live.get();}
 };
 
@@ -1710,6 +1772,8 @@ public:
     void Clear();
     HudDraw& Draw(){return draw;}
     size_t Num() const{return layers.size();}
+    /** @brief Construct new widgets and tick all of them. Widgets may be added or removed meanwhile. */
+    void Tick(float seconds);
     /** @brief Resolve buttons from front to back, including active switcher pages. */
     Button* HitTest(FVector2D point,FVector2D size,uint32_t first=0,uint32_t last=UINT32_MAX) const;
     void Invalidate(){++Revision;}

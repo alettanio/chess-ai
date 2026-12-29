@@ -42,6 +42,7 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
         const auto flags = CompileFlags(*target);
         auto sources = target->sources;
         if (auto it = generated.find(target->name); it != generated.end()) sources.push_back(it->second);
+        if (project.NeedsAssembly(*target)) sources.push_back(project.AssemblyResource(*target));
         std::vector<std::string> objects;
         std::vector<size_t> compiled;
         for (const auto& source : sources) {
@@ -91,12 +92,12 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
         link.inputs = objects;
         link.outputs = {target->Output()};
         std::vector<std::string> arguments = objects;
-        arguments.insert(arguments.end(), {"-o", target->Output(), "-L."});
+        arguments.insert(arguments.end(), {"-o", target->Output(), "-L" + (project.libraryFolder.empty() ? "." : project.libraryFolder)});
         for (const auto& path : project.libraryPaths) arguments.push_back("-L" + path);
         if (target->kind == Kind::SharedLibrary) {
             arguments.push_back("-shared");
             link.library = target->ImportLibrary();
-            link.stagedLibrary = folder + "/" + link.library;
+            link.stagedLibrary = folder + "/lib" + target->name + ".a";
             arguments.push_back("-Wl,--out-implib," + link.stagedLibrary);
             link.outputs.push_back(link.library);
         }

@@ -285,7 +285,7 @@ void TabControl::TabRects(FVector2D size, std::vector<FRect>& out) const {
     font.Size = FontSize;
     out.clear();
     float x = 0, total = 0;
-    for (const auto& tab : Tabs) { const float width = MeasureTextWidth(tab, font) + 26.0f; out.push_back({x, 0, width, TabHeight}); x += width; }
+    for (const auto& tab : Tabs) { const float width = MeasureTextWidth(tab, font) + 26.0f + (out.size() < TabIcons.size() && !TabIcons[out.size()].empty() ? 22.0f : 0.0f); out.push_back({x, 0, width, TabHeight}); x += width; }
     total = x;
     // Shrink tabs together when they do not fit.
     if (total > size.X && total > 0) for (auto& rect : out) { rect.X *= size.X / total; rect.Width *= size.X / total; }
@@ -314,7 +314,14 @@ FVector2D HorizontalBox::ComputeDesiredSize() const {
     for (int32_t i = 0; i < GetChildrenCount(); ++i) {
         const auto* slot = GetHorizontalBoxSlotAt(i);
         if (!slot || Collapsed(GetChildAt(i))) continue;
-        const auto size = WithPadding(slot->DesiredSize, slot->Padding);
+        // Zero means that the child decides, like Auto in Unreal.
+        auto desired = slot->DesiredSize;
+        if (desired.X <= 0 || desired.Y <= 0) {
+            const auto measured = GetChildAt(i)->ComputeDesiredSize();
+            if (desired.X <= 0) desired.X = measured.X;
+            if (desired.Y <= 0) desired.Y = measured.Y;
+        }
+        const auto size = WithPadding(desired, slot->Padding);
         total = {total.X + size.X, std::max(total.Y, size.Y)};
     }
     return total;

@@ -6,15 +6,16 @@
  * @brief Records the depth-tested 3D scene portion of the active render pass.
  * @param commandBuffer Command buffer being recorded.
  * @param currentFrame Index of the frame currently in flight.
+ * @param groups Combination of EDrawGroups. With occlusion culling the scene consists of two passes.
  */
-void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame) {
+void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame, uint32_t groups) {
     if (graphicsPipeline == VK_NULL_HANDLE ||
         objbuffers.vertexBuffers[0] == VK_NULL_HANDLE ||
         objbuffers.indexBuffers[0] == VK_NULL_HANDLE) {
         return;
     }
 
-    gpuProfiler.Begin(commandBuffer, currentFrame, FGpuProfiler::Scene);
+    if (groups & DrawSolid) gpuProfiler.Begin(commandBuffer, currentFrame, FGpuProfiler::Scene);
     if (editorViewport.extent.width && editorViewport.extent.height) {
         VkViewport view{float(editorViewport.offset.x),float(editorViewport.offset.y),float(editorViewport.extent.width),float(editorViewport.extent.height),0.f,1.f};
         vkCmdSetViewport(commandBuffer,0,1,&view);
@@ -36,16 +37,22 @@ void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentF
     );
     vkCmdBindIndexBuffer(commandBuffer, objbuffers.indexBuffers[0], 0, VK_INDEX_TYPE_UINT16);
 
-    // One indirect draw covers all objects; each command retains its own gl_DrawID.
-    if (objectscount > 0 && objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
+    // One indirect draw covers all objects of a group; each command retains its own gl_DrawID.
+    for (uint32_t group = 0; group < 3 && objectscount > 0 && objbuffers.drawBuffer != VK_NULL_HANDLE; ++group) {
+        if (!(groups >> group & 1) || (1u << group == DrawTranslucent && !hasTranslucent)) continue;
         vkCmdDrawIndexedIndirect(
             commandBuffer,
-            objbuffers.ObjectDataBuffer,
-            objbuffers.objectStride * currentFrame,
+            objbuffers.drawBuffer,
+            sizeof(DrawIndexedIndirectCommand) * VkDeviceSize(objectscount) * group,
             objectscount,
             sizeof(DrawIndexedIndirectCommand)
         );
     }
+    // The last part of the frame. With occlusion culling this function runs twice.
+    if (!(groups & DrawTranslucent)) return;
+    const bool msaaPass = aaMode == EAntiAliasingMode::MSAA;
+    overlay.Draw(commandBuffer, device, phyDevice, pipelineCache, msaaPass ? msaa.renderPass : fxaa.sceneRenderPass,
+                 msaaPass ? msaa.sampleCount : VK_SAMPLE_COUNT_1_BIT, editorViewport.extent.width ? editorViewport.extent : swapChainExtent, currentFrame);
     gpuProfiler.End(commandBuffer, currentFrame, FGpuProfiler::Scene);
 }
 
@@ -229,26 +236,21 @@ void BppEngine::createComputePipeline() {
 
     VkShaderModule computeShaderModule = createShaderModule(computeshader, device);
 
-    VkDescriptorSetLayoutBinding bindings[3]{};
-    bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-
-    bindings[1].binding = 1;
-    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-
-    bindings[2] = bindings[1];
-    bindings[2].binding = 2;
+    // Objects, commands, levels, state, counters, camera, depth pyramid and boxes. Only the occlusion test uses 5 and 6.
+    VkDescriptorSetLayoutBinding bindings[8]{};
+    for (uint32_t i = 0; i < 8; ++i) {
+        bindings[i].binding = i;
+        bindings[i].descriptorType = i == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i == 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 3;
+    layoutInfo.bindingCount = 8;
     layoutInfo.pBindings = bindings;
 
-    if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &computeDescriptorSetLayout) != VK_SUCCESS) {
+    if (!computeDescriptorSetLayout && vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &computeDescriptorSetLayout) != VK_SUCCESS) {
         LOG_ERR("Failed to create compute descriptor set layout!");
     }
 
@@ -283,4 +285,5 @@ void BppEngine::createComputePipeline() {
 
     // The pipeline owns the compiled shader code now; release the temporary module.
     vkDestroyShaderModule(device, computeShaderModule, nullptr);
+    occlusion.CreatePipelines(computeDescriptorSetLayout);
 }

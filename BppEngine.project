@@ -10,6 +10,10 @@ Includes = src, include, C:/glfw-3.4/include, $(VULKAN_SDK)/Include, third_party
 LibraryPaths = $(VULKAN_SDK)/Lib, C:/glfw-3.4/lib-mingw-w64
 Intermediate = build/obj
 Manifest = build/Reflection.json
+# app.exe, hudeditor.exe and the build tools stay in the project folder.
+BinaryFolder = Binaries
+LibraryFolder = Binaries/Lib
+TestFolder = Binaries/Tests
 DefaultTargets = app, hudeditor
 
 [Configuration.Release]

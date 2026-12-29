@@ -142,9 +142,18 @@ void Nwxinit(WinResult* result) {
         return handlf;
     }
 
+    /** @brief Paths are UTF-8, as in std::filesystem. Text that is not valid UTF-8 uses the code page of the system. */
+    static HANDLE OpenFile(const std::string& path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security, DWORD creation, DWORD flags, HANDLE pattern) {
+        UINT page = CP_UTF8;
+        int size = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
+        if (!size) size = MultiByteToWideChar(page = CP_ACP, 0, path.c_str(), -1, nullptr, 0);
+        std::wstring wide(size_t(size), L'\0');
+        MultiByteToWideChar(page, 0, path.c_str(), -1, wide.data(), size);
+        return CreateFileW(wide.c_str(), access, share, security, creation, flags, pattern);
+    }
     MappedView NwxReadfileMapped(const std::string& filename, WinResult* result) {
-        HANDLE hFile = CreateFileA(
-            filename.c_str(),
+        HANDLE hFile = OpenFile(
+            filename,
             GENERIC_READ,
             FILE_SHARE_READ,
             nullptr,
@@ -216,7 +225,7 @@ void Nwxinit(WinResult* result) {
     }
 
     uint32_t getfilesize(const std::string& filename, WinResult* result) {
-        HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        HANDLE hFile = OpenFile(filename, GENERIC_READ, FILE_SHARE_READ,
                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
             if (result != nullptr) *result = WinResult::FILE_FAILURE_CREATEFILEA;
@@ -237,7 +246,7 @@ void Nwxinit(WinResult* result) {
     }
 
     std::string NwxReadFile(const std::string& filename, WinResult* result) {
-        HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        HANDLE hFile = OpenFile(filename, GENERIC_READ, FILE_SHARE_READ,
                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
             if (result) *result = WinResult::FILE_FAILURE_CREATEFILEA;
@@ -271,7 +280,7 @@ void Nwxinit(WinResult* result) {
     bool NwxWriteFile(const std::string& filename, const void* data, size_t size) {
         if ((data == nullptr && size != 0) || size > MAXDWORD) return false;
 
-        HANDLE hFile = CreateFileA(filename.c_str(), GENERIC_WRITE, 0, nullptr,
+        HANDLE hFile = OpenFile(filename, GENERIC_WRITE, 0, nullptr,
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) {
             LOG_ERR("Nie mozna utworzyc pliku do zapisu: " + filename);

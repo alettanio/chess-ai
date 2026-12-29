@@ -1,0 +1,9 @@
+# Draws Engine/assets/icons/*.png from the vector files in Engine/assets/icons/source.
+[build_icons]
+Type = Program
+Category = Tools
+Sources = *.cpp
+Includes = tools
+OutputFolder = Binaries
+CompilerFlags = -O2
+LinkerFlags = -static

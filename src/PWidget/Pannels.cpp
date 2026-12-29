@@ -604,6 +604,15 @@ FRect CalculateChildGeometry(
 
     if(auto* border=dynamic_cast<const Border*>(Slot->Parent))
         return border->ContentRect(ParentSize,ChildDesiredSize);
+    if (const auto* Pressable = dynamic_cast<const Button*>(Slot->Parent))
+    {
+        FRect Icon, Content;
+        Pressable->ContentRects(ParentSize, ChildDesiredSize, Icon, Content);
+        return Content;
+    }
+    // The content of a check box stands beside the box.
+    if (dynamic_cast<const CheckBox*>(Slot->Parent))
+        return AlignInCell({26.0f, 0.0f, ParentSize.X - 26.0f, ParentSize.Y}, {}, EHorizontalAlignment::HAlign_Left, EVerticalAlignment::VAlign_Center, ChildDesiredSize);
     if (const auto* Arranged = dynamic_cast<const ArrangedPanel*>(Slot->Parent))
         return Arranged->ChildRect(ParentSize, Slot);
     if (const auto* Scroll = dynamic_cast<const ScrollBox*>(Slot->Parent))

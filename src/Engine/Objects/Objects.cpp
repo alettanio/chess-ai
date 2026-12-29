@@ -3,6 +3,7 @@
 #include "PWidget/TextEngine.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Renderer/MeshOptimizer.hpp"
+#include "Slate/Icons.hpp"
 #include "Slate/Slate.hpp"
 #include "PWidget/Pannels.hpp"
 #include <iostream>
@@ -81,6 +82,9 @@ void destroyobjectsbuffers(VkDevice device, ObjectBuffers& objbuffers) {
         if(objbuffers.hudIndices[i])vkUnmapMemory(device,objbuffers.indexBuffersMemory[1+i]);
     }
     if(objbuffers.objectMap)vkUnmapMemory(device,objbuffers.ObjectDataBufferMemory);
+    if(objbuffers.statsMap)vkUnmapMemory(device,objbuffers.statsMemory);
+    for(const auto buffer:{objbuffers.drawBuffer,objbuffers.statsBuffer})if(buffer)vkDestroyBuffer(device,buffer,nullptr);
+    for(const auto memory:{objbuffers.drawMemory,objbuffers.statsMemory})if(memory)vkFreeMemory(device,memory,nullptr);
     for (size_t i = 0; i < objbuffers.vertexBuffers.size(); ++i) {
         if (objbuffers.vertexBuffers[i]) vkDestroyBuffer(device, objbuffers.vertexBuffers[i], nullptr);
         if (objbuffers.vertexBuffersMemory[i]) vkFreeMemory(device, objbuffers.vertexBuffersMemory[i], nullptr);
@@ -175,14 +179,15 @@ uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPrope
 
 /** @brief Grow only after the previous submission has completed. Keep the old allocation on failure. */
 static void reserveBuffer(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes,VkBufferUsageFlags usage,
-                          VkBuffer& buffer,VkDeviceMemory& memory,VkDeviceSize& capacity,void** mapping=nullptr){
+                          VkBuffer& buffer,VkDeviceMemory& memory,VkDeviceSize& capacity,void** mapping=nullptr,VkMemoryPropertyFlags preferred=0){
     if(bytes<=capacity)return;
     const auto size=std::max<VkDeviceSize>(bytes,std::max<VkDeviceSize>(4096,capacity+capacity/2));
     VkBuffer next{};
     VkDeviceMemory allocation{};
     const auto flags=mapping?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                             :VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    if(createBuffer(size,usage,flags,next,allocation,device,physical)!=BUFFOR_SUCES_PASS)
+    if((!preferred||createBuffer(size,usage,flags|preferred,next,allocation,device,physical)!=BUFFOR_SUCES_PASS)&&
+       createBuffer(size,usage,flags,next,allocation,device,physical)!=BUFFOR_SUCES_PASS)
         throw std::runtime_error("GPU buffer allocation failed");
     if(mapping){
         void* ptr=nullptr;
@@ -205,8 +210,11 @@ void ObjectBuffers::reserveStaging(VkDevice device,VkPhysicalDevice physical,VkD
 
 void ObjectBuffers::Flush(VkDevice device,VkPhysicalDevice physical,uint32_t frame){
     if(frame>=FrameSlots)return;
-    if(objectsPending[frame]&&objectMap&&!objectData.empty())
-        std::memcpy(static_cast<char*>(objectMap)+objectStride*frame+objectDataOffset,objectData.data(),sizeof(ObjectData)*objectData.size());
+    if(objectsPending[frame]&&objectMap&&!objectData.empty()){
+        auto* region=static_cast<char*>(objectMap)+objectStride*frame;
+        std::memcpy(region+objectDataOffset,objectData.data(),sizeof(ObjectData)*objectData.size());
+        if(!bounds.empty())std::memcpy(region+boundsOffset,bounds.data(),sizeof(ObjectBounds)*bounds.size());
+    }
     objectsPending[frame]=false;
     if(!hudPending[frame])return;
     hudPending[frame]=false;
@@ -238,6 +246,8 @@ void uploadHudBuffers(BppEngine& engine, const BPP::HudDraw& hud, FVector2D scre
         return static_cast<BppEngine*>(context)->uploadHudTexture(data,w,h,id,true);
     };
     BuildHudGeometry(hud,screenSize,EngineTextRenderBridge,&engine,&targets);
+    if(auto& icons=FIconAtlas::Get();icons.ConsumeUpload())
+        engine.windowIcons=engine.uploadHudTexture(icons.Pixels(),FIconAtlas::Size,FIconAtlas::Size,engine.windowIcons,true);
     engine.nextHudRefresh=UINT64_MAX;
     std::vector<uint32_t> images;
     for(auto* layer:hud.slateLayers)
@@ -255,6 +265,7 @@ void uploadHudBuffers(BppEngine& engine, const BPP::HudDraw& hud, FVector2D scre
     buffers.hudIndexData.assign(indices,indices+GetIndexCount());
     buffers.hudPending.fill(true);
     hudIndexCount=uint32_t(buffers.hudIndexData.size());
+    engine.requestInterfaceTextures();
     ClearCpuBuffers();
 }
 
@@ -317,10 +328,6 @@ void createbuffers(
 {
 
 
-    uint32_t offsetverticies = 0;
-    uint32_t offsetindices = 0;
-
-    std::vector<DrawIndexedIndirectCommand> commandsToUpload;
     std::vector<ObjectData> dataToUpload;
 
     if (objectscount > objects.size()) {
@@ -329,55 +336,83 @@ void createbuffers(
         engine.objectscount = objectscount;
     }
 
-    commandsToUpload.reserve(objectscount);
     dataToUpload.reserve(objectscount);
     // Equal meshes are uploaded once. Each one brings its levels of detail.
-    const auto meshes=engine.meshLibrary.Prepare(objects,objectscount);
-    struct Place{uint32_t vertex,index;};
-    std::unordered_map<const BPP::Mesh::Cooked*,Place> places;
-    std::vector<std::pair<const BPP::Mesh::Cooked*,Place>> uploads;
+    const auto meshes=engine.meshLibrary.Prepare(objects,objectscount,false);
+    auto& arena=engine.geometry;
+    auto& b=objbuffers;
+    using FPlaces=std::unordered_map<const BPP::Mesh::Cooked*,BppEngine::FUploadedMesh>;
+    FPlaces next;
+    std::vector<const BPP::Mesh::Cooked*> uploads;
+    // Meshes that are in the buffer already stay there. New ones are added at the end as long as there is room.
+    const auto place=[&](bool everything){
+        next.clear();uploads.clear();
+        worldVertexCount=worldIndexCount=0;
+        if(everything)arena={};
+        uint32_t vertex=arena.vertices,index=arena.indices;
+        for(uint32_t i=0;i<objectscount;++i){
+            const auto* mesh=meshes[i].get();
+            const auto [entry,isNew]=next.try_emplace(mesh);
+            if(!isNew)continue;
+            const auto known=arena.meshes.find(mesh);
+            if(known!=arena.meshes.end())entry->second=known->second;
+            else{
+                entry->second={meshes[i],vertex,index};
+                uploads.push_back(mesh);
+                vertex+=uint32_t(mesh->vertices.size());
+                index+=uint32_t(mesh->indices.size());
+            }
+            worldVertexCount+=uint32_t(mesh->vertices.size());
+            worldIndexCount+=uint32_t(mesh->indices.size());
+        }
+        return std::make_pair(vertex,index);
+    };
+    auto end=place(false);
+    const bool fits=sizeof(Vertex)*VkDeviceSize(end.first)<=b.vertexCapacity&&sizeof(uint16_t)*VkDeviceSize(end.second)<=b.indexCapacity;
+    // Too many holes: everything is packed again.
+    if(!fits||end.first>2*worldVertexCount+65536)end=place(true);
+    const auto start=std::make_pair(arena.vertices,arena.indices);
+    arena.meshes.swap(next);
+    arena.vertices=end.first;arena.indices=end.second;
     std::vector<MeshLod> lods;
     lods.reserve(size_t(objectscount)*MaxMeshLods);
+    b.places.clear();b.textureDensity.clear();b.bounds.clear();b.fullTriangles=0;
     for (uint32_t i = 0; i < objectscount; ++i) {
         Object& object = objects[i];
         const auto* mesh=meshes[i].get();
-        const auto [place,isNew]=places.try_emplace(mesh,Place{offsetverticies,offsetindices});
-        if(isNew){
-            uploads.emplace_back(mesh,place->second);
-            offsetverticies+=uint32_t(mesh->vertices.size());
-            offsetindices+=uint32_t(mesh->indices.size());
-        }
+        const auto& at=arena.meshes[mesh];
         object.infocommand.indexCount = mesh->lods[0].indexCount;
         object.infocommand.instanceCount = 1;
-        object.infocommand.vertexOffset = place->second.vertex;
-        object.infocommand.firstIndex = place->second.index;
-        for(auto lod:mesh->lods){lod.firstIndex+=place->second.index;lods.push_back(lod);}
-        commandsToUpload.push_back(object.infocommand);
+        object.infocommand.vertexOffset = at.vertex;
+        object.infocommand.firstIndex = at.index;
+        for(auto lod:mesh->lods){lod.firstIndex+=at.index;lod.vertexOffset+=at.vertex;lods.push_back(lod);}
+        b.places.push_back({at.vertex,at.index,uint32_t(mesh->vertices.size()),uint32_t(mesh->indices.size()),object.editing});
+        b.textureDensity.push_back(mesh->textureDensity);
+        b.bounds.push_back({mesh->low,mesh->turnsToCamera?1u:0u,mesh->high});
+        b.fullTriangles+=mesh->lods[0].indexCount/3;
         dataToUpload.push_back(object.data);
     }
 
-    worldVertexCount=offsetverticies;
-    worldIndexCount=offsetindices;
-    const VkDeviceSize vb=sizeof(Vertex)*VkDeviceSize(worldVertexCount);
-    const VkDeviceSize ib=(sizeof(uint16_t)*VkDeviceSize(worldIndexCount)+3)&~VkDeviceSize(3);
-    auto& b=objbuffers;
+    const VkDeviceSize vb=sizeof(Vertex)*VkDeviceSize(end.first-start.first);
+    const VkDeviceSize ib=sizeof(uint16_t)*VkDeviceSize(end.second-start.second);
     if(vb||ib){
         b.reserveStaging(device,pshydevice,vb+ib);
-        reserveBuffer(device,pshydevice,vb,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|
+        reserveBuffer(device,pshydevice,sizeof(Vertex)*VkDeviceSize(end.first),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
             b.vertexBuffers[0],b.vertexBuffersMemory[0],b.vertexCapacity);
-        reserveBuffer(device,pshydevice,ib,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        reserveBuffer(device,pshydevice,sizeof(uint16_t)*VkDeviceSize(end.second),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             b.indexBuffers[0],b.indexBuffersMemory[0],b.indexCapacity);
         auto* dst=static_cast<char*>(b.stagingMap);
-        if(worldIndexCount%2)std::memset(dst+vb+ib-2,0,2);
-        for(const auto& [mesh,place]:uploads){
-            if(!mesh->vertices.empty())std::memcpy(dst+sizeof(Vertex)*place.vertex,mesh->vertices.data(),sizeof(Vertex)*mesh->vertices.size());
-            if(!mesh->indices.empty())std::memcpy(dst+vb+sizeof(uint16_t)*place.index,mesh->indices.data(),sizeof(uint16_t)*mesh->indices.size());
+        for(const auto* mesh:uploads){
+            const auto& at=arena.meshes[mesh];
+            if(!mesh->vertices.empty())std::memcpy(dst+sizeof(Vertex)*(at.vertex-start.first),mesh->vertices.data(),sizeof(Vertex)*mesh->vertices.size());
+            if(!mesh->indices.empty())std::memcpy(dst+vb+sizeof(uint16_t)*(at.index-start.second),mesh->indices.data(),sizeof(uint16_t)*mesh->indices.size());
         }
-        engine.submitGeometry(vb,ib);
+        engine.submitGeometry(vb,ib,sizeof(Vertex)*VkDeviceSize(start.first),sizeof(uint16_t)*VkDeviceSize(start.second));
     }
     uploadHudBuffers(engine, hud, screenSize);
 
+    engine.markTranslucent(dataToUpload);
     objbuffers.objectData=dataToUpload;
     objbuffers.objectsPending.fill(false);
     if (objectscount == 0) {
@@ -386,24 +421,35 @@ void createbuffers(
     }
 
     // The editor updates object transforms frequently. Keep this small shared
-    // indirect/SSBO allocation host-visible so edits do not stage or submit copies.
-    VkDeviceSize indirectSize = sizeof(DrawIndexedIndirectCommand) * objectscount;
+    // SSBO allocation host-visible so edits do not stage or submit copies.
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(pshydevice, &props);
     const VkDeviceSize alignment = (std::max)(VkDeviceSize(16), props.limits.minStorageBufferOffsetAlignment);
-    objbuffers.objectDataOffset = (indirectSize + alignment - 1) & ~(alignment - 1);
+    const auto align=[&](VkDeviceSize bytes){return (bytes+alignment-1)&~(alignment-1);};
+    objbuffers.objectDataOffset = 0;
     VkDeviceSize dataSize = sizeof(ObjectData) * objectscount;
-    objbuffers.objectStride = (objbuffers.objectDataOffset + dataSize + alignment - 1) & ~(alignment - 1);
+    objbuffers.boundsOffset = align(dataSize);
+    objbuffers.objectStride = align(objbuffers.boundsOffset + sizeof(ObjectBounds) * objectscount);
     objbuffers.lodOffset = objbuffers.objectStride * ObjectBuffers::FrameSlots;
     VkDeviceSize bufferSize = objbuffers.lodOffset + sizeof(MeshLod) * lods.size();
+    // Most cards have some memory that is fast for the GPU and visible to the CPU.
     reserveBuffer(device,pshydevice,bufferSize,VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        b.ObjectDataBuffer,b.ObjectDataBufferMemory,b.objectCapacity,&b.objectMap);
+        b.ObjectDataBuffer,b.ObjectDataBufferMemory,b.objectCapacity,&b.objectMap,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     auto* data=static_cast<char*>(b.objectMap);
     for(uint32_t frame=0;frame<ObjectBuffers::FrameSlots;++frame){
-        auto* region=data+b.objectStride*frame;
-        std::memcpy(region,commandsToUpload.data(),static_cast<size_t>(indirectSize));
-        std::memcpy(region+b.objectDataOffset,dataToUpload.data(),static_cast<size_t>(dataSize));
+        std::memcpy(data+b.objectStride*frame,dataToUpload.data(),static_cast<size_t>(dataSize));
+        std::memcpy(data+b.objectStride*frame+b.boundsOffset,b.bounds.data(),sizeof(ObjectBounds)*b.bounds.size());
     }
     std::memcpy(data+b.lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
 
+    b.stateOffset=align(sizeof(DrawIndexedIndirectCommand)*3*VkDeviceSize(objectscount));
+    reserveBuffer(device,pshydevice,b.stateOffset+sizeof(uint32_t)*VkDeviceSize(objectscount),
+        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        b.drawBuffer,b.drawMemory,b.drawCapacity);
+    b.stateChanged=true;
+    if(!b.statsMap){
+        reserveBuffer(device,pshydevice,ObjectBuffers::StatsStride*ObjectBuffers::FrameSlots,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            b.statsBuffer,b.statsMemory,b.statsCapacity,&b.statsMap,VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        std::memset(b.statsMap,0,size_t(ObjectBuffers::StatsStride*ObjectBuffers::FrameSlots));
+    }
 }

@@ -84,13 +84,14 @@ void Levels() {
     std::cout << "\n";
     for (uint32_t i = 1; i < mesh.lodCount; ++i) {
         const std::vector<uint16_t> level(mesh.indices.begin() + mesh.lods[i].firstIndex, mesh.indices.begin() + mesh.lods[i].firstIndex + mesh.lods[i].indexCount);
+        const std::vector<Vertex> vertices(mesh.vertices.begin() + mesh.lods[i].vertexOffset, mesh.vertices.end());
         CHECK(mesh.lods[i].indexCount < mesh.lods[i - 1].indexCount && mesh.lods[i].error > mesh.lods[i - 1].error);
-        CHECK(Closed(mesh.vertices, level));
+        CHECK(Closed(vertices, level));
         // The surface may only leave the sphere by about the reported error.
         float deepest = 0;
         for (size_t t = 0; t + 2 < level.size(); t += 3)
-            deepest = std::max(deepest, 1 - glm::length((mesh.vertices[level[t]].pos + mesh.vertices[level[t + 1]].pos + mesh.vertices[level[t + 2]].pos) / 3.f));
-        CHECK(deepest < mesh.lods[i].error * 3 + .01f);
+            deepest = std::max(deepest, 1 - glm::length((vertices[level[t]].pos + vertices[level[t + 1]].pos + vertices[level[t + 2]].pos) / 3.f));
+        CHECK(deepest < mesh.lods[i].error + .002f);
     }
     // Flat regions collapse without any error, and the border keeps its shape.
     Object grid;
@@ -115,8 +116,10 @@ void Shapes() {
         const auto mesh = Cook(o.vertices, o.indices);
         CHECK(mesh.lodCount >= 1 && mesh.lods[0].indexCount == o.indices.size() / 3 * 3);
         bool valid = true;
-        for (const auto index : mesh.indices) valid &= index < mesh.vertices.size();
-        for (const auto& lod : mesh.lods) valid &= size_t(lod.firstIndex) + lod.indexCount <= mesh.indices.size();
+        for (const auto& lod : mesh.lods) {
+            valid &= size_t(lod.firstIndex) + lod.indexCount <= mesh.indices.size();
+            for (uint32_t k = 0; valid && k < lod.indexCount; ++k) valid &= lod.vertexOffset + mesh.indices[lod.firstIndex + k] < mesh.vertices.size();
+        }
         CHECK(valid);
     }
     const auto& capsule = scene.objects.back();

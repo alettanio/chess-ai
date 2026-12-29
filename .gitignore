@@ -10,3 +10,10 @@
 *.log
 build/
 bin/
+
+Binaries/
+
+# Preferences of one computer
+Engine/Config/Studio.json
+Engine/Config/KeyBindings.json
+Engine/Config/HudEditor.json

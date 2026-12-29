@@ -5,7 +5,7 @@
  */
 class PreviewSession {
 public:
-    PreviewSession(EditorState& editor, HWND window) : page(editor.page) {
+    PreviewSession(EditorState& editor, HWND window) : editor(editor) {
         auto records = editor.DocumentRecords();
         const auto bindings = [&] {
             std::vector<std::pair<uint32_t, BPP::FHudEventBinding>> all;
@@ -25,10 +25,8 @@ public:
                 if (const auto target = editor.Destination(binding); target != UINT32_MAX) Open(target);
             });
         }
-        // Remember what the file says, because pages are hidden until something opens them.
-        for (const auto& record : records) if (record.ParentId == 1) roots.push_back({record.WidgetId, record.VisibilityState});
         shown.insert(0u);
-        Open(page);
+        Open(editor.page);
         live->AddToViewport(view, 0);
 
         chrome = std::make_unique<BPP::UserWidget>();
@@ -69,33 +67,22 @@ private:
     std::unique_ptr<BPP::UserWidget> live, chrome;
     std::unique_ptr<BPP::Slate::FSlateApplication> slate;
     std::unordered_map<uint32_t, BPP::Widget*> widgets;
-    std::vector<std::pair<uint32_t, BPP::Visibility>> roots;
+    EditorState& editor;
     std::set<unsigned> shown;
     BPP::TextBlock* status = nullptr;
-    unsigned page = 0;
     bool finished = false;
 
     void Report(const std::string& text) {
         status->SetText(text);
         if (slate) slate->Invalidate();
     }
-    /** @brief Menus toggle, tool windows replace each other and the HUD page closes both. */
+    /** @brief The first page stays below the others. Opening a page again closes it. */
     void Open(unsigned target) {
-        if (target > 0 && target < 6) {
-            const bool close = shown.count(target) != 0;
-            for (unsigned i = 1; i < 6; ++i) shown.erase(i);
-            if (!close) shown.insert(target);
-        } else {
-            shown = {0u};
-            if (target) shown.insert(target);
-        }
-        for (const auto& [id, visibility] : roots) {
-            const auto owner = PopupLayouts::Page(id);
-            auto* widget = widgets.at(id);
-            if (!owner) continue;
-            widget->VisibilityState = !shown.count(owner) ? BPP::Visibility::Collapsed
-                : visibility == BPP::Visibility::Collapsed || visibility == BPP::Visibility::Hidden ? BPP::Visibility::Visible : visibility;
-        }
+        const bool close = target && shown.count(target) != 0;
+        shown = {0u};
+        if (target && !close) shown.insert(target);
+        for (unsigned i = 0; i < editor.pages.size(); ++i)
+            widgets.at(editor.pages[i].RootId)->VisibilityState = shown.count(i) ? BPP::Visibility::SelfHitTestInvisible : BPP::Visibility::Collapsed;
         if (slate) slate->Invalidate();
     }
 };

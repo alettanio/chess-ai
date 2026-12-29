@@ -11,8 +11,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_access.hpp>
 #include "App/StudioUI.hpp"
-#include "App/LegacyHudActions.hpp"
-#include "App/PopupLayouts.hpp"
+#include "App/LegacyHud.hpp"
 #include "Core/Script.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/FileWatcher.hpp"
@@ -21,6 +20,7 @@
 #include "Core/Systems/Timers.hpp"
 #include "Slate/Notifications.hpp"
 #include <array>
+#include <utility>
 #include <algorithm>
 #include <filesystem>
 #include <stdexcept>
@@ -32,13 +32,13 @@
 namespace {
 constexpr uint32_t kWidth = 1920, kHeight = 1080, kFramesInFlight = 3;
 constexpr const char* kConfig = "Engine/Config/Engine.ini";
+constexpr const char* kHudFile = "Engine/assets/hud/hud.hud";
 
 TConsoleVariable<float> CVarLodPixels("r.LodPixels", 1.f, "Largest visible error of simplified meshes in pixels. 0 always draws the full mesh", ConsoleSave, 0, 64);
 TConsoleVariable<float> CVarMinPixels("r.MinPixels", .5f, "Objects smaller than this are not drawn", ConsoleSave, 0, 64);
 TConsoleVariable<float> CVarTimeScale("p.TimeScale", 1.f, "Speed of physics and scripts", ConsoleNone, 0, 8);
 TConsoleVariable<bool> CVarHotReload("app.HotReload", true, "Reload the interface and shaders when their files change", ConsoleSave);
 
-enum class LoopResult { Close, ReloadHud };
 uint32_t LoadCubeTexture(BppEngine& engine) {
     namespace fs = std::filesystem;
     const fs::path source = "huj.png", folder = "Engine/assets/texture", cache = folder / "huj.bc7";
@@ -56,11 +56,13 @@ uint32_t LoadCubeTexture(BppEngine& engine) {
     return id;
 }
 
-void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEditor::Scene& scene, CullingView& culling) {
+void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEditor::Scene& scene, const StudioUI& ui, CullingView& culling) {
     auto& planes = culling.planes;
     UniformBufferObject ubo{};
     ubo.view = scene.View();
     ubo.sceneInfo.y=scene.preview;
+    ubo.sceneInfo.w=ui.ViewMode();
+    ubo.shading=ui.Shading();
     // A new camera appears at the point of view. From inside, its icon would cover everything.
     if(scene.preview<0)for(size_t i=0;i<scene.components.size();++i){
         const auto& data=scene.objects[i].data;
@@ -104,10 +106,9 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEdit
 }
 
 using FScripts=decltype(CreateScripts());
-LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, StudioUI& ui, FScripts& scripts, bool smokeTest) {
-    auto result=LoopResult::Close;
+void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, StudioUI& ui, FScripts& scripts, bool smokeTest) {
     bool shadersChanged=false,hudChanged=false;
-    FFileWatcher hudFiles("Engine/assets/hud",[&](const std::string& path){hudChanged|=path=="hud.hud";},false);
+    FFileWatcher hudFiles("Engine/assets/hud",[&](const std::string& path){hudChanged|=path.size()>4&&path.compare(path.size()-4,4,".hud")==0;},false);
     FFileWatcher shaderFiles("src/shaders",[&](const std::string&){shadersChanged=true;});
     int presented=0;
     uint64_t revision=0;
@@ -141,7 +142,6 @@ LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scen
         auto now=std::chrono::steady_clock::now();
         const float real=std::min(std::chrono::duration<float>(now-previousTick).count(),.1f);
         previousTick=now;
-        ui.Tick();
         if(ui.TickWidgets(real))ui.dirty=true;
         FTimerManager::Get().Tick(real);
         FTaskGraph::PumpMainThread();
@@ -156,8 +156,11 @@ LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scen
         }
         if(hudChanged){
             hudChanged=false;
-            // A half finished drag would keep pointers to the old widgets.
-            if(*CVarHotReload&&!smokeTest&&scene.mode==BPP::SceneEditor::Transform::None){result=LoopResult::ReloadHud;break;}
+            // Saved in HudEditor: show the new interface and keep the scene. A damaged file changes nothing.
+            if(*CVarHotReload&&!smokeTest){
+                if(ui.ReloadInterface(kHudFile))ui.Notify("Interface reloaded",BPP::Slate::ENotification::Success);
+                else ui.Notify("hud.hud is damaged or incomplete. The old interface stays",BPP::Slate::ENotification::Error);
+            }
         }
         ++engine.frameCounter;
         auto& viewport=BPP::Viewport::Get();
@@ -183,9 +186,19 @@ LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scen
             profiler.SetCounter("All objects",drawn.objects);
             profiler.SetCounter("Triangles",double(drawn.triangles));
             profiler.SetCounter("Triangles without LOD and culling",double(drawn.fullTriangles));
+            profiler.SetCounter("Objects hidden by others",drawn.hidden);
+            const auto& textures=engine.textures.Stats();
+            profiler.SetCounter("Texture memory (MB)",double(textures.ResidentBytes)/(1<<20));
+            profiler.SetCounter("Textures in all sizes (MB)",double(textures.FullBytes)/(1<<20));
             const auto& physics=scene.world.Stats();
             profiler.SetCounter("Awake bodies",physics.awake);
             profiler.SetCounter("Contacts",physics.contacts);
+        }
+        // Levels of detail of large meshes are prepared in the background and appear when they are ready.
+        if(engine.meshesReady())scene.geometryDirty=true;
+        if(scene.movedMesh>=0){
+            const auto moved=size_t(std::exchange(scene.movedMesh,-1));
+            if(!scene.geometryDirty&&(moved>=scene.objects.size()||!engine.updateMesh(uint32_t(moved),scene.objects[moved].vertices)))scene.geometryDirty=true;
         }
         if (scene.geometryDirty) {
             BPP_PROFILE_SCOPE("Rebuild scene");
@@ -206,9 +219,10 @@ LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scen
         imageFences[imageIndex] = engine.inFlightFences[frame];
         vkResetFences(engine.device, 1, &engine.inFlightFences[frame]);
         
+        ui.UpdateOverlay();
         BPP_PROFILE_SCOPE("Record and submit");
         CullingView culling;
-        updateUniformBuffer(frame, engine, scene, culling);
+        updateUniformBuffer(frame, engine, scene, ui, culling);
 
         // Record the graphics commands for the acquired swapchain image this frame.
         VkCommandBuffer gfxCmd = engine.commandBuffers[imageIndex];
@@ -255,18 +269,7 @@ LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scen
 
     }
     vkDeviceWaitIdle(engine.device);
-    FUiHitTreeBuilder::ClearPublishedTree();
-    return result;
 }
-}
-
-std::unique_ptr<BPP::UserWidget> LoadHud(const char* file) {
-    std::vector<BPP::FHudSaveRecord> records;
-    if(!BPP::LoadHudRecords(file,records))return nullptr;
-    // Files from older editors stored numbers instead of function names.
-    if(const int converted=LegacyHudActions::Upgrade(records))
-        LOG_OUT("HUD: "+std::to_string(converted)+" old numeric actions connected by name. Save the file in HudEditor to keep them.",true);
-    return BPP::CreateWidget(records);
 }
 
 int main(int argc, char** argv) {
@@ -286,13 +289,15 @@ int main(int argc, char** argv) {
     BPP::SceneEditor::Scene scene;
     scene.Initialize(UINT32_MAX);
     engine.objectscount=static_cast<uint32_t>(scene.objects.size());
-    const char* hudFile="Engine/assets/hud/hud.hud";
-    auto source=LoadHud(hudFile);
-    if(!source){LOG_ERR("Could not load editor HUD");NwxDestroyWindow(engine.window);NwxDestroy();return 1;}
+    // hud.hud and all other files of its folder are read once. From now on every page is created from memory.
+    BPP::FWidgetLibrary::SetUpgrade(LegacyHud::Upgrade);
+    if(BPP::InitHudFolder(kHudFile)!=BPP::HResult::SUCES){
+        LOG_ERR("Could not load Engine/assets/hud/hud.hud. Run Binaries/build_hud.exe to create it");
+        NwxDestroyWindow(engine.window);NwxDestroy();return 1;
+    }
     bool initialized=false;
     try {
         FConsole::Get().LoadConfig(kConfig);
-        source->AddToViewport(0);
         auto& hud=BPP::Viewport::Get().Draw();
         engine.initEngine(scene.objects,hud);initialized=true;
         const uint32_t texId=LoadCubeTexture(engine);
@@ -306,18 +311,11 @@ int main(int argc, char** argv) {
             if(script->Class&&script->Self)BPP::FHudReflection::BindInstance(script->Class->Name,script->Self);
             script->OnStart();
         }
-        while(true){
-            {
-                StudioUI ui(engine,source->Content,scene);
-                if(mainLoop(engine,hud,scene,ui,scripts,smokeTest)==LoopResult::Close)break;
-            }
-            // Saved in HudEditor: show the new interface and keep the scene. A damaged file changes nothing.
-            if(auto next=LoadHud(hudFile)){
-                source->RemoveFromParent();
-                source=std::move(next);
-                source->AddToViewport(0);
-                BPP::Slate::FNotificationManager::Get().Add("Interface reloaded",BPP::Slate::ENotification::Success);
-            }else BPP::Slate::FNotificationManager::Get().Add("hud.hud could not be read. The old interface stays",BPP::Slate::ENotification::Error);
+        {
+            // The test must not depend on the settings of the user or change them.
+            StudioUI ui(engine,scene,!smokeTest);
+            if(ui.ShouldLoadOnStart()&&!demo&&std::filesystem::exists("Engine/Content/Studio.scene"))ui.LoadScene();
+            mainLoop(engine,hud,scene,ui,scripts,smokeTest);
         }
         for(auto& script:scripts){
             script->OnStop();
@@ -325,7 +323,7 @@ int main(int argc, char** argv) {
         }
         FTaskGraph::Shutdown();
         FConsole::Get().SaveConfig(kConfig);
-        source->RemoveFromParent();
+        BPP::DestroyHud();
         engine.cleanup();
     } catch(const std::exception& e){
         LOG_ERR("An error occurred: %s",e.what());
