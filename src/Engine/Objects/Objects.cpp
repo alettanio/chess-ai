@@ -2,7 +2,8 @@
 #include "Core/Core.h"
 #include "PWidget/TextEngine.hpp"
 #include "Engine/Engine.hpp"
-#include "PWidgetRenderer/PWidgetRenderer.hpp"
+#include "Engine/Renderer/MeshOptimizer.hpp"
+#include "Slate/Slate.hpp"
 #include "PWidget/Pannels.hpp"
 #include <iostream>
 #include <glm/glm.hpp>
@@ -13,6 +14,9 @@
 #include <stdint.h>
 #include <limits>
 #include <stdexcept>
+#include <cstring>
+#include <algorithm>
+#include <unordered_map>
 
 #ifdef BPP_ENGINE_EXPORTS
 BPP_ENGINE uint32_t worldVertexCount = 0;
@@ -20,7 +24,7 @@ BPP_ENGINE uint32_t worldIndexCount = 0;
 BPP_ENGINE uint32_t hudIndexCount = 0;
 #endif
 
-// Bridges PWidgetRenderer.dll to TextEngine in Engine.dll.
+// Bridges Slate.dll to TextEngine in Engine.dll.
 static void EngineTextRenderBridge(
     const std::string& text,
     const BPP::FSlateFontInfo& font,
@@ -68,54 +72,24 @@ std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions() {
     return attributeDescriptions;
 }
 
-VkVertexInputBindingDescription getBindingDescription_hud() {
-    VkVertexInputBindingDescription bindingDescription{};
-    bindingDescription.binding = 0;
-    bindingDescription.stride = sizeof(Vertex_hud);
-    bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    return bindingDescription;
-}
-
-std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions_hud() {
-    std::vector<VkVertexInputAttributeDescription> attributeDescriptions(3);
-
-    // Position (location = 0).
-    attributeDescriptions[0].binding = 0;
-    attributeDescriptions[0].location = 0;
-    attributeDescriptions[0].format = VK_FORMAT_R32G32_SFLOAT;
-    attributeDescriptions[0].offset = offsetof(Vertex_hud, pos);
-
-    // UV (location = 1, packed hvec2 half-float).
-    attributeDescriptions[1].binding = 0;
-    attributeDescriptions[1].location = 1;
-    attributeDescriptions[1].format = VK_FORMAT_R16G16_SFLOAT;
-    attributeDescriptions[1].offset = offsetof(Vertex_hud, uv);
-
-    // Color (location = 2).
-    attributeDescriptions[2].binding = 0;
-    attributeDescriptions[2].location = 2;
-    attributeDescriptions[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    attributeDescriptions[2].offset = offsetof(Vertex_hud, color);
-
-    return attributeDescriptions;
-}
-
 void destroyobjectsbuffers(VkDevice device, ObjectBuffers& objbuffers) {
-    if (objbuffers.vertexBuffers[0] != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, objbuffers.vertexBuffers[0], nullptr);
-        objbuffers.vertexBuffers[0] = VK_NULL_HANDLE;
+    if(objbuffers.stagingMap)vkUnmapMemory(device,objbuffers.stagingMemory);
+    if(objbuffers.staging)vkDestroyBuffer(device,objbuffers.staging,nullptr);
+    if(objbuffers.stagingMemory)vkFreeMemory(device,objbuffers.stagingMemory,nullptr);
+    for(uint32_t i=0;i<ObjectBuffers::FrameSlots;++i){
+        if(objbuffers.hudVertices[i])vkUnmapMemory(device,objbuffers.vertexBuffersMemory[1+i]);
+        if(objbuffers.hudIndices[i])vkUnmapMemory(device,objbuffers.indexBuffersMemory[1+i]);
     }
-    if (objbuffers.vertexBuffersMemory[0] != VK_NULL_HANDLE) {
-        vkFreeMemory(device, objbuffers.vertexBuffersMemory[0], nullptr);
-        objbuffers.vertexBuffersMemory[0] = VK_NULL_HANDLE;
-    }
-    if (objbuffers.indexBuffers[0] != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, objbuffers.indexBuffers[0], nullptr);
-        objbuffers.indexBuffers[0] = VK_NULL_HANDLE;
-    }
-    if (objbuffers.indexBuffersMemory[0] != VK_NULL_HANDLE) {
-        vkFreeMemory(device, objbuffers.indexBuffersMemory[0], nullptr);
-        objbuffers.indexBuffersMemory[0] = VK_NULL_HANDLE;
+    if(objbuffers.objectMap)vkUnmapMemory(device,objbuffers.ObjectDataBufferMemory);
+    for (size_t i = 0; i < objbuffers.vertexBuffers.size(); ++i) {
+        if (objbuffers.vertexBuffers[i]) vkDestroyBuffer(device, objbuffers.vertexBuffers[i], nullptr);
+        if (objbuffers.vertexBuffersMemory[i]) vkFreeMemory(device, objbuffers.vertexBuffersMemory[i], nullptr);
+        if (objbuffers.indexBuffers[i]) vkDestroyBuffer(device, objbuffers.indexBuffers[i], nullptr);
+        if (objbuffers.indexBuffersMemory[i]) vkFreeMemory(device, objbuffers.indexBuffersMemory[i], nullptr);
+        objbuffers.vertexBuffers[i] = VK_NULL_HANDLE;
+        objbuffers.vertexBuffersMemory[i] = VK_NULL_HANDLE;
+        objbuffers.indexBuffers[i] = VK_NULL_HANDLE;
+        objbuffers.indexBuffersMemory[i] = VK_NULL_HANDLE;
     }
     if (objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(device, objbuffers.ObjectDataBuffer, nullptr);
@@ -125,41 +99,7 @@ void destroyobjectsbuffers(VkDevice device, ObjectBuffers& objbuffers) {
         vkFreeMemory(device, objbuffers.ObjectDataBufferMemory, nullptr);
         objbuffers.ObjectDataBufferMemory = VK_NULL_HANDLE;
     }
-}
-
-void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size, VkDevice device, VkCommandPool transferCommandPool, VkQueue transferQueue) {
-    VkCommandBufferAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandPool = transferCommandPool;
-    allocInfo.commandBufferCount = 1;
-
-    VkCommandBuffer commandBuffer;
-    vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer);
-
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-    vkBeginCommandBuffer(commandBuffer, &beginInfo);
-
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = 0;
-    copyRegion.size = size;
-    vkCmdCopyBuffer(commandBuffer, srcBuffer, dstBuffer, 1, &copyRegion);
-
-    vkEndCommandBuffer(commandBuffer);
-
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &commandBuffer;
-
-    vkQueueSubmit(transferQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(transferQueue);
-
-    vkFreeCommandBuffers(device, transferCommandPool, 1, &commandBuffer);
+    objbuffers={};
 }
 
 uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory, VkDevice device, VkPhysicalDevice pshydevice) {
@@ -233,79 +173,89 @@ uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPrope
     return BUFFOR_SUCES_PASS;
 }
 
-static void createIndexBufferStay(
-    VkDevice device,
-    VkPhysicalDevice pshydevice,
-    ObjectBuffers& objbuffers,
-    const std::vector<uint16_t>& combinedIndices,
-    VkCommandPool transferCommandPool,
-    VkQueue transferQueue)
-{
-    const VkDeviceSize totalIndexBytes = sizeof(uint16_t) * combinedIndices.size();
-    if (totalIndexBytes > 0) {
-        VkBuffer stagingBuffer;
-        VkDeviceMemory stagingBufferMemory;
-        createBuffer(totalIndexBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuffer, stagingBufferMemory, device, pshydevice);
-
-        void* data;
-        vkMapMemory(device, stagingBufferMemory, 0, totalIndexBytes, 0, &data);
-        memcpy(data, combinedIndices.data(), (size_t)totalIndexBytes);
-        vkUnmapMemory(device, stagingBufferMemory);
-
-        createBuffer(totalIndexBytes,
-                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                     objbuffers.indexBuffers[0], objbuffers.indexBuffersMemory[0], device, pshydevice);
-
-        copyBuffer(stagingBuffer, objbuffers.indexBuffers[0], totalIndexBytes, device, transferCommandPool, transferQueue);
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingBufferMemory, nullptr);
+/** @brief Grow only after the previous submission has completed. Keep the old allocation on failure. */
+static void reserveBuffer(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes,VkBufferUsageFlags usage,
+                          VkBuffer& buffer,VkDeviceMemory& memory,VkDeviceSize& capacity,void** mapping=nullptr){
+    if(bytes<=capacity)return;
+    const auto size=std::max<VkDeviceSize>(bytes,std::max<VkDeviceSize>(4096,capacity+capacity/2));
+    VkBuffer next{};
+    VkDeviceMemory allocation{};
+    const auto flags=mapping?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                            :VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if(createBuffer(size,usage,flags,next,allocation,device,physical)!=BUFFOR_SUCES_PASS)
+        throw std::runtime_error("GPU buffer allocation failed");
+    if(mapping){
+        void* ptr=nullptr;
+        if(vkMapMemory(device,allocation,0,size,0,&ptr)!=VK_SUCCESS){
+            vkDestroyBuffer(device,next,nullptr);
+            vkFreeMemory(device,allocation,nullptr);
+            throw std::runtime_error("GPU buffer mapping failed");
+        }
+        if(*mapping)vkUnmapMemory(device,memory);
+        *mapping=ptr;
     }
+    if(buffer)vkDestroyBuffer(device,buffer,nullptr);
+    if(memory)vkFreeMemory(device,memory,nullptr);
+    buffer=next;memory=allocation;capacity=size;
 }
 
-static void createVertexBufferStay(
-    VkDevice device,
-    VkPhysicalDevice pshydevice,
-    ObjectBuffers& objbuffers,
-    const std::vector<Vertex>& vertices,
-    VkCommandPool transferCommandPool,
-    VkQueue transferQueue)
-{
-    const VkDeviceSize worldVertexBytes = sizeof(Vertex) * vertices.size();
-    const VkDeviceSize hudVertexBytes   = BPP::PWidgetRenderer::GetVertexDataSizeBytes();
-    const VkDeviceSize totalVertexBytes = worldVertexBytes + hudVertexBytes;
+void ObjectBuffers::reserveStaging(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes){
+    reserveBuffer(device,physical,bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,staging,stagingMemory,stagingCapacity,&stagingMap);
+}
 
-    if (totalVertexBytes > 0) {
-        VkBuffer stagingBuffer;
-        VkDeviceMemory stagingBufferMemory;
-        createBuffer(totalVertexBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuffer, stagingBufferMemory, device, pshydevice);
+void ObjectBuffers::Flush(VkDevice device,VkPhysicalDevice physical,uint32_t frame){
+    if(frame>=FrameSlots)return;
+    if(objectsPending[frame]&&objectMap&&!objectData.empty())
+        std::memcpy(static_cast<char*>(objectMap)+objectStride*frame+objectDataOffset,objectData.data(),sizeof(ObjectData)*objectData.size());
+    objectsPending[frame]=false;
+    if(!hudPending[frame])return;
+    hudPending[frame]=false;
+    hudIndexCounts[frame]=uint32_t(hudIndexData.size());
+    if(hudIndexData.empty())return;
+    reserveBuffer(device,physical,sizeof(Vertex_hud)*hudVertexData.size(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        vertexBuffers[1+frame],vertexBuffersMemory[1+frame],hudVertexCapacity[frame],&hudVertices[frame]);
+    reserveBuffer(device,physical,sizeof(uint16_t)*hudIndexData.size(),VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        indexBuffers[1+frame],indexBuffersMemory[1+frame],hudIndexCapacity[frame],&hudIndices[frame]);
+    std::memcpy(hudVertices[frame],hudVertexData.data(),sizeof(Vertex_hud)*hudVertexData.size());
+    std::memcpy(hudIndices[frame],hudIndexData.data(),sizeof(uint16_t)*hudIndexData.size());
+}
 
-        void* data;
-        vkMapMemory(device, stagingBufferMemory, 0, totalVertexBytes, 0, &data);
-        char* dst = static_cast<char*>(data);
-
-        if (worldVertexBytes > 0) {
-            memcpy(dst, vertices.data(), (size_t)worldVertexBytes);
+// Interface geometry is kept in memory and copied to the buffers of a frame when it begins.
+// Nothing waits for the GPU here, except when a texture has to be replaced.
+void uploadHudBuffers(BppEngine& engine, const BPP::HudDraw& hud, FVector2D screenSize) {
+    using namespace BPP::Slate;
+    auto& buffers = engine.objbuffers;
+    RenderTargets targets;
+    targets.frame=engine.frameCounter;
+    targets.alpha=[](float u,float v,void* context){
+        auto& atlas=static_cast<BppEngine*>(context)->hudFontAtlas;
+        if(atlas.pixels.empty())return 0.f;
+        size_t x=size_t(std::clamp(u,0.f,1.f)*(atlas.width-1));
+        size_t y=size_t(std::clamp(v,0.f,1.f)*(atlas.height-1));
+        return std::pow(atlas.pixels[y*atlas.width+x]/255.f,.78f);
+    };
+    targets.upload=[](const uint32_t* data,uint32_t w,uint32_t h,uint32_t id,void* context){
+        return static_cast<BppEngine*>(context)->uploadHudTexture(data,w,h,id,true);
+    };
+    BuildHudGeometry(hud,screenSize,EngineTextRenderBridge,&engine,&targets);
+    engine.nextHudRefresh=UINT64_MAX;
+    std::vector<uint32_t> images;
+    for(auto* layer:hud.slateLayers)
+        for(auto& child:layer->nodes)if(auto* box=child.As<BPP::RetainerBox>()){
+            if(box->TextureId!=UINT32_MAX)images.push_back(box->TextureId);
+            if(box->LastFrame==UINT64_MAX)continue;
+            const auto deadline=box->LastFrame+std::max(1u,box->PhaseCount);
+            if(deadline>engine.frameCounter)engine.nextHudRefresh=std::min(engine.nextHudRefresh,deadline);
         }
-        if (hudVertexBytes > 0) {
-            memcpy(dst + worldVertexBytes, BPP::PWidgetRenderer::GetVertexData(), (size_t)hudVertexBytes);
-        }
-        vkUnmapMemory(device, stagingBufferMemory);
-
-        createBuffer(totalVertexBytes,
-                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                     objbuffers.vertexBuffers[0], objbuffers.vertexBuffersMemory[0], device, pshydevice);
-
-        copyBuffer(stagingBuffer, objbuffers.vertexBuffers[0], totalVertexBytes, device, transferCommandPool, transferQueue);
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingBufferMemory, nullptr);
-    }
+    for(auto id:engine.retainedImages)if(std::find(images.begin(),images.end(),id)==images.end())engine.unloadTextureFromGPU(id);
+    engine.retainedImages=std::move(images);
+    const auto* vertices=reinterpret_cast<const Vertex_hud*>(GetVertexData());
+    const auto* indices=reinterpret_cast<const uint16_t*>(GetIndexData());
+    buffers.hudVertexData.assign(vertices,vertices+GetVertexDataSizeBytes()/sizeof(Vertex_hud));
+    buffers.hudIndexData.assign(indices,indices+GetIndexCount());
+    buffers.hudPending.fill(true);
+    hudIndexCount=uint32_t(buffers.hudIndexData.size());
+    ClearCpuBuffers();
 }
 
 void Object::AddCube(glm::vec3 position, float size) {
@@ -314,34 +264,30 @@ void Object::AddCube(glm::vec3 position, float size) {
     }
 
     const size_t baseVertex = vertices.size();
-    if (baseVertex > static_cast<size_t>(std::numeric_limits<uint16_t>::max() - 7)) {
+    if (baseVertex > static_cast<size_t>(std::numeric_limits<uint16_t>::max() - 23)) {
         throw std::overflow_error("16-bit vertex index limit exceeded");
     }
 
-    const std::array<Vertex, 8> cubeVertices{{
-        { glm::vec3( size,  size,  size), 0, PackHalf2x16Bits({1.0f, 1.0f}) },
-        { glm::vec3(-size,  size,  size), 0, PackHalf2x16Bits({0.0f, 1.0f}) },
-        { glm::vec3(-size, -size,  size), 0, PackHalf2x16Bits({0.0f, 0.0f}) },
-        { glm::vec3( size, -size,  size), 0, PackHalf2x16Bits({1.0f, 0.0f}) },
-        { glm::vec3( size,  size, -size), 0, PackHalf2x16Bits({1.0f, 1.0f}) },
-        { glm::vec3(-size,  size, -size), 0, PackHalf2x16Bits({0.0f, 1.0f}) },
-        { glm::vec3(-size, -size, -size), 0, PackHalf2x16Bits({0.0f, 0.0f}) },
-        { glm::vec3( size, -size, -size), 0, PackHalf2x16Bits({1.0f, 0.0f}) }
+    // Each face needs independent UVs: sharing 8 corners makes several faces
+    // sample only a line of the texture. Keep the existing winding order.
+    const std::array<glm::vec3, 8> corners{{
+        {size,size,size}, {-size,size,size}, {-size,-size,size}, {size,-size,size},
+        {size,size,-size}, {-size,size,-size}, {-size,-size,-size}, {size,-size,-size}
     }};
-    const std::array<uint16_t, 36> cubeIndices{{
-        0, 1, 2,  0, 2, 3, // Front.
-        4, 6, 5,  4, 7, 6, // Back.
-        1, 5, 6,  1, 6, 2, // Left.
-        0, 3, 7,  0, 7, 4, // Right.
-        0, 4, 5,  0, 5, 1, // Top.
-        3, 2, 6,  3, 6, 7  // Bottom.
+    const std::array<std::array<uint16_t,4>,6> faces{{
+        {{0,1,2,3}}, {{4,7,6,5}}, {{1,5,6,2}}, {{0,3,7,4}}, {{0,4,5,1}}, {{3,2,6,7}}
     }};
-
-    vertices.insert(vertices.end(), cubeVertices.begin(), cubeVertices.end());
-    for (const uint16_t index : cubeIndices) {
-        indices.push_back(static_cast<uint16_t>(baseVertex + index));
+    const std::array<glm::vec2,4> uv{{{1,0},{0,0},{0,1},{1,1}}};
+    vertices.reserve(vertices.size()+24);
+    indices.reserve(indices.size()+36);
+    for (const auto& face : faces) {
+        const uint16_t start = static_cast<uint16_t>(vertices.size());
+        const glm::vec3 normal = glm::normalize(glm::cross(corners[face[1]]-corners[face[0]],corners[face[2]]-corners[face[0]]));
+        const auto pack=[](float v){return uint32_t(std::clamp((v*.5f+.5f)*1023.f,0.f,1023.f));};
+        const uint32_t packed = pack(normal.x)|(pack(normal.y)<<10)|(pack(normal.z)<<20)|(3u<<30);
+        for (size_t i=0; i<4; ++i) vertices.push_back({corners[face[i]], packed, PackHalf2x16Bits(uv[i])});
+        for (const uint16_t i : {0,1,2,0,2,3}) indices.push_back(static_cast<uint16_t>(start+i));
     }
-
     // Keep the CPU-side offsets in sync with the actual vectors. createbuffers()
     // uses these values when it packs multiple objects into one GPU buffer.
     offsetofverites = static_cast<uint32_t>(vertices.size());
@@ -353,7 +299,7 @@ void Object::AddCube(glm::vec3 position, float size) {
     infocommand.firstInstance = 0;
 
     data.position = position;
-    data.scale = 1.0f;
+    data.scale = glm::vec3(1.0f);
     data.radius = size * 1.73205080757f;
 }
 
@@ -369,8 +315,7 @@ void createbuffers(
     VkQueue transferQueue,
     BppEngine& engine)
 {
-    std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+
 
     uint32_t offsetverticies = 0;
     uint32_t offsetindices = 0;
@@ -386,83 +331,79 @@ void createbuffers(
 
     commandsToUpload.reserve(objectscount);
     dataToUpload.reserve(objectscount);
+    // Equal meshes are uploaded once. Each one brings its levels of detail.
+    const auto meshes=engine.meshLibrary.Prepare(objects,objectscount);
+    struct Place{uint32_t vertex,index;};
+    std::unordered_map<const BPP::Mesh::Cooked*,Place> places;
+    std::vector<std::pair<const BPP::Mesh::Cooked*,Place>> uploads;
+    std::vector<MeshLod> lods;
+    lods.reserve(size_t(objectscount)*MaxMeshLods);
     for (uint32_t i = 0; i < objectscount; ++i) {
         Object& object = objects[i];
-        object.infocommand.indexCount = static_cast<uint32_t>(object.indices.size());
+        const auto* mesh=meshes[i].get();
+        const auto [place,isNew]=places.try_emplace(mesh,Place{offsetverticies,offsetindices});
+        if(isNew){
+            uploads.emplace_back(mesh,place->second);
+            offsetverticies+=uint32_t(mesh->vertices.size());
+            offsetindices+=uint32_t(mesh->indices.size());
+        }
+        object.infocommand.indexCount = mesh->lods[0].indexCount;
         object.infocommand.instanceCount = 1;
-        object.infocommand.vertexOffset = offsetverticies;
-        object.infocommand.firstIndex = offsetindices;
-
-        vertices.insert(vertices.end(), object.vertices.begin(), object.vertices.end());
-        indices.insert(indices.end(), object.indices.begin(), object.indices.end());
-
-        offsetverticies = static_cast<uint32_t>(vertices.size());
-        offsetindices = static_cast<uint32_t>(indices.size());
+        object.infocommand.vertexOffset = place->second.vertex;
+        object.infocommand.firstIndex = place->second.index;
+        for(auto lod:mesh->lods){lod.firstIndex+=place->second.index;lods.push_back(lod);}
         commandsToUpload.push_back(object.infocommand);
         dataToUpload.push_back(object.data);
     }
 
-    worldVertexCount = static_cast<uint32_t>(vertices.size());
-    worldIndexCount  = static_cast<uint32_t>(indices.size());
-
-    // 1. Generate HUD geometry through PWidgetRenderer.dll.
-    BPP::PWidgetRenderer::BuildHudGeometry(hud, screenSize, EngineTextRenderBridge, &engine);
-
-    const bool hasHud = BPP::PWidgetRenderer::HasData();
-    hudIndexCount = hasHud ? static_cast<uint32_t>(BPP::PWidgetRenderer::GetIndexCount()) : 0;
-
-    // 2. Combine world and HUD indices.
-    std::vector<uint16_t> combinedIndices;
-    combinedIndices.reserve(indices.size() + (hasHud ? BPP::PWidgetRenderer::GetIndexCount() : 0));
-    combinedIndices.insert(combinedIndices.end(), indices.begin(), indices.end());
-
-    if (hasHud) {
-        const uint16_t* hudIdxPtr = BPP::PWidgetRenderer::GetIndexData();
-        const size_t hudIdxCount = BPP::PWidgetRenderer::GetIndexCount();
-        combinedIndices.insert(combinedIndices.end(), hudIdxPtr, hudIdxPtr + hudIdxCount);
+    worldVertexCount=offsetverticies;
+    worldIndexCount=offsetindices;
+    const VkDeviceSize vb=sizeof(Vertex)*VkDeviceSize(worldVertexCount);
+    const VkDeviceSize ib=(sizeof(uint16_t)*VkDeviceSize(worldIndexCount)+3)&~VkDeviceSize(3);
+    auto& b=objbuffers;
+    if(vb||ib){
+        b.reserveStaging(device,pshydevice,vb+ib);
+        reserveBuffer(device,pshydevice,vb,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+            b.vertexBuffers[0],b.vertexBuffersMemory[0],b.vertexCapacity);
+        reserveBuffer(device,pshydevice,ib,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            b.indexBuffers[0],b.indexBuffersMemory[0],b.indexCapacity);
+        auto* dst=static_cast<char*>(b.stagingMap);
+        if(worldIndexCount%2)std::memset(dst+vb+ib-2,0,2);
+        for(const auto& [mesh,place]:uploads){
+            if(!mesh->vertices.empty())std::memcpy(dst+sizeof(Vertex)*place.vertex,mesh->vertices.data(),sizeof(Vertex)*mesh->vertices.size());
+            if(!mesh->indices.empty())std::memcpy(dst+vb+sizeof(uint16_t)*place.index,mesh->indices.data(),sizeof(uint16_t)*mesh->indices.size());
+        }
+        engine.submitGeometry(vb,ib);
     }
+    uploadHudBuffers(engine, hud, screenSize);
 
-    // 3. Create one GPU vertex buffer and one GPU index buffer.
-    createVertexBufferStay(device, pshydevice, objbuffers, vertices, transferCommandPool, transferQueue);
-    createIndexBufferStay(device, pshydevice, objbuffers, combinedIndices, transferCommandPool, transferQueue);
-
-    // 4. Release the CPU buffers owned by PWidgetRenderer.dll. Keep their
-    // capacity between frames instead of shrinking and reallocating every time.
-    BPP::PWidgetRenderer::ClearCpuBuffers();
-
+    objbuffers.objectData=dataToUpload;
+    objbuffers.objectsPending.fill(false);
     if (objectscount == 0) {
-        objbuffers.ObjectDataBuffer = VK_NULL_HANDLE;
-        objbuffers.ObjectDataBufferMemory = VK_NULL_HANDLE;
-        objbuffers.objectDataOffset = 0;
+        objbuffers.objectDataOffset = objbuffers.objectStride = objbuffers.lodOffset = 0;
         return;
     }
 
-    // 5. Allocate the indirect-command and ObjectData buffer.
-    VkBuffer stagingBuffer;
-    VkDeviceMemory stagingBufferMemory;
-
+    // The editor updates object transforms frequently. Keep this small shared
+    // indirect/SSBO allocation host-visible so edits do not stage or submit copies.
     VkDeviceSize indirectSize = sizeof(DrawIndexedIndirectCommand) * objectscount;
-    objbuffers.objectDataOffset = (indirectSize + 15) & ~VkDeviceSize(15);
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(pshydevice, &props);
+    const VkDeviceSize alignment = (std::max)(VkDeviceSize(16), props.limits.minStorageBufferOffsetAlignment);
+    objbuffers.objectDataOffset = (indirectSize + alignment - 1) & ~(alignment - 1);
     VkDeviceSize dataSize = sizeof(ObjectData) * objectscount;
-    VkDeviceSize ObjectDataBufferSize = objbuffers.objectDataOffset + dataSize;
+    objbuffers.objectStride = (objbuffers.objectDataOffset + dataSize + alignment - 1) & ~(alignment - 1);
+    objbuffers.lodOffset = objbuffers.objectStride * ObjectBuffers::FrameSlots;
+    VkDeviceSize bufferSize = objbuffers.lodOffset + sizeof(MeshLod) * lods.size();
+    reserveBuffer(device,pshydevice,bufferSize,VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        b.ObjectDataBuffer,b.ObjectDataBufferMemory,b.objectCapacity,&b.objectMap);
+    auto* data=static_cast<char*>(b.objectMap);
+    for(uint32_t frame=0;frame<ObjectBuffers::FrameSlots;++frame){
+        auto* region=data+b.objectStride*frame;
+        std::memcpy(region,commandsToUpload.data(),static_cast<size_t>(indirectSize));
+        std::memcpy(region+b.objectDataOffset,dataToUpload.data(),static_cast<size_t>(dataSize));
+    }
+    std::memcpy(data+b.lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
 
-    createBuffer(ObjectDataBufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                 stagingBuffer, stagingBufferMemory, device, pshydevice);
-
-    void* datamap;
-    vkMapMemory(device, stagingBufferMemory, 0, ObjectDataBufferSize, 0, &datamap);
-    char* dst = static_cast<char*>(datamap);
-    memcpy(dst, commandsToUpload.data(), (size_t)indirectSize);
-    memcpy(dst + objbuffers.objectDataOffset, dataToUpload.data(), (size_t)dataSize);
-    vkUnmapMemory(device, stagingBufferMemory);
-
-    createBuffer(ObjectDataBufferSize,
-                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, objbuffers.ObjectDataBuffer, objbuffers.ObjectDataBufferMemory, device, pshydevice);
-
-    copyBuffer(stagingBuffer, objbuffers.ObjectDataBuffer, ObjectDataBufferSize, device, transferCommandPool, transferQueue);
-
-    vkDestroyBuffer(device, stagingBuffer, nullptr);
-    vkFreeMemory(device, stagingBufferMemory, nullptr);
 }

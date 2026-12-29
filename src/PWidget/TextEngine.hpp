@@ -3,11 +3,11 @@
 #include <windows.h>
 #include <string>
 #include <vector>
-#include <map>
+#include <unordered_map>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include "PWidget/Pannels.hpp"
-#include "PWidgetRenderer/Types.hpp"
+#include "Slate/Types.hpp"
 #include "Core/Core.h"
 
 #ifdef _WIN32
@@ -66,11 +66,15 @@ struct FontAtlas {
     uint32_t cursorX = 2;
     uint32_t cursorY = 2;
     uint32_t rowHeight = 0;
-    const uint32_t padding = 2;
+    uint32_t padding = 2;
 
     uint32_t textureID = 0xFFFFFFFFu;
 
-    std::map<std::pair<uint32_t, uint32_t>, DynamicGlyph> glyphs;
+    struct KeyHash {
+        size_t operator()(const std::pair<uint32_t, uint32_t>& key) const { return (size_t(key.second) << 21 ^ key.first) * 0x9E3779B97F4A7C15ull >> 7; }
+    };
+    /** Character and size (in tenths of a pixel) of every rasterized glyph. */
+    std::unordered_map<std::pair<uint32_t, uint32_t>, DynamicGlyph, KeyHash> glyphs;
     // Keep the optional GDI family at the end to preserve existing field offsets.
     std::wstring fontFamily;
 };
@@ -105,6 +109,9 @@ TEXT_ENGINE_API void ProcessTextAndGenerateHUD(
     std::vector<Vertex_hud>& outVertices,
     std::vector<uint16_t>& outIndices
 );
+
+/** @brief Width of the longest line in pixels, using the same advances as ProcessTextAndGenerateHUD. */
+TEXT_ENGINE_API float MeasureAtlasText(ITextEngine& engine, FontAtlas& atlas, const char* text, size_t length, const FSlateFontInfo& font);
 
 TEXT_ENGINE_API void DestroyFontAtlas(FontAtlas& atlas);
 

@@ -1,0 +1,56 @@
+#pragma once
+#include <map>
+#include <string>
+#include <vector>
+
+namespace ubt {
+/** @brief One [Section] of a .project or .build file. Keys keep their source line for error messages. */
+struct Section {
+    std::string name, file;
+    int line = 0;
+    struct Entry { std::string value; int line = 0; };
+    std::map<std::string, Entry> entries;
+
+    bool Has(const std::string& key) const { return entries.count(key) != 0; }
+    std::string Get(const std::string& key, const std::string& fallback = {}) const;
+    std::vector<std::string> List(const std::string& key) const;
+    bool Flag(const std::string& key, bool fallback = false) const;
+    /** @brief Reject misspelled keys instead of silently ignoring them. */
+    void AllowOnly(const std::vector<std::string>& keys) const;
+};
+/**
+ * @brief Read an ini-style file.
+ * "Key += value" appends to a list, a trailing backslash continues the line and
+ * $(NAME) is replaced with an environment variable.
+ */
+std::vector<Section> ReadConfig(const std::string& file);
+
+enum class Kind { SharedLibrary, Program, Test };
+struct Target {
+    std::string name, folder, file;
+    Kind kind = Kind::Program;
+    std::vector<std::string> sources;       ///< Project-relative, sorted and unique.
+    std::vector<std::string> depends;       ///< Targets linked into this one.
+    std::vector<std::string> requires_;     ///< Targets built first but not linked.
+    std::vector<std::string> defines, publicDefines, includes, libraries, compilerFlags, linkerFlags;
+    std::vector<std::string> reflect;       ///< Folders read by BppHeaderTool.
+    std::vector<std::string> runArguments;
+    std::string category;
+    bool scripts = false, staticRuntime = false, windowed = false, optimizeAlways = false;
+    bool freshDirectory = false, needsGpu = false;
+    std::string Output() const { return name + (kind == Kind::SharedLibrary ? ".dll" : ".exe"); }
+    std::string ImportLibrary() const { return "lib" + name + ".a"; }
+};
+struct Profile { std::string name; std::vector<std::string> compilerFlags, linkerFlags, defines; };
+struct Project {
+    std::string name, standard = "c++17", intermediate = "build/obj", manifest = "build/Reflection.json";
+    std::string compiler = "g++", assembler = "nasm", resourceCompiler = "windres";
+    std::vector<std::string> includes, libraryPaths, defines, compilerFlags, linkerFlags, defaultTargets;
+    std::map<std::string, Profile> profiles;
+    std::map<std::string, Target> targets;
+    const Target& Find(const std::string& name) const;
+    /** @brief Targets in dependency order. Throws when dependencies form a cycle. */
+    std::vector<const Target*> Closure(const std::vector<std::string>& names) const;
+};
+Project LoadProject(const std::string& file);
+}

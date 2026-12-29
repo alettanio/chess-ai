@@ -5,6 +5,7 @@
 #include <type_traits>
 #include <limits>
 #include <cstdint>
+#include <functional>
 
 using int32 = int32_t;
 using uint32 = uint32_t;
@@ -460,4 +461,272 @@ public:
 
     uint32_t Size() const { return count; }
     uint32_t Capacity() const { return capacity; }
+};
+
+/**
+ * @brief Custom open-addressing hash map (replacement for std::unordered_map)
+ *        backed by NwxAlocateHeap / NwxFreeHeap.
+ */
+template<typename KeyType, typename ValueType, typename Hasher = std::hash<KeyType>>
+class Keymapfinder
+{
+public:
+    struct Pair {
+        KeyType Key;
+        ValueType Value;
+    };
+
+private:
+    enum class SlotState : uint8_t {
+        Empty = 0,
+        Occupied = 1,
+        Tombstone = 2
+    };
+
+    struct Slot {
+        SlotState State = SlotState::Empty;
+        alignas(Pair) unsigned char Storage[sizeof(Pair)];
+
+        Pair* Ptr() noexcept { return reinterpret_cast<Pair*>(Storage); }
+        const Pair* Ptr() const noexcept { return reinterpret_cast<const Pair*>(Storage); }
+    };
+
+    Slot* Slots = nullptr;
+    int32 BucketCount = 0;
+    int32 ElementCount = 0;
+    int32 TombstoneCount = 0;
+
+    void DestroySlots(Slot* Target, int32 Count) {
+        if (!Target) return;
+        for (int32 i = 0; i < Count; ++i) {
+            if (Target[i].State == SlotState::Occupied) {
+                Target[i].Ptr()->~Pair();
+            }
+        }
+        NwxFreeHeap(Target);
+    }
+
+    bool Rehash(int32 NewBucketCount) {
+        if (NewBucketCount < 8) NewBucketCount = 8;
+        Slot* NewSlots = static_cast<Slot*>(
+            NwxAlocateHeap(static_cast<size_t>(NewBucketCount) * sizeof(Slot)));
+        if (!NewSlots) return false;
+
+        for (int32 i = 0; i < NewBucketCount; ++i) {
+            NewSlots[i].State = SlotState::Empty;
+        }
+
+        const size_t Mask = static_cast<size_t>(NewBucketCount - 1);
+        Hasher HashFn{};
+
+        if (Slots) {
+            for (int32 i = 0; i < BucketCount; ++i) {
+                if (Slots[i].State != SlotState::Occupied) continue;
+                Pair* OldPair = Slots[i].Ptr();
+                size_t Idx = HashFn(OldPair->Key) & Mask;
+                while (NewSlots[Idx].State == SlotState::Occupied) {
+                    Idx = (Idx + 1) & Mask;
+                }
+                new (NewSlots[Idx].Storage) Pair{std::move(OldPair->Key), std::move(OldPair->Value)};
+                NewSlots[Idx].State = SlotState::Occupied;
+                OldPair->~Pair();
+            }
+            NwxFreeHeap(Slots);
+        }
+
+        Slots = NewSlots;
+        BucketCount = NewBucketCount;
+        TombstoneCount = 0;
+        return true;
+    }
+
+    bool EnsureCapacity() {
+        if (BucketCount == 0) return Rehash(16);
+        if ((ElementCount + TombstoneCount + 1) * 10 >= BucketCount * 7) {
+            const int32 NextSize = (ElementCount * 2 >= BucketCount) ? (BucketCount * 2) : BucketCount;
+            return Rehash(NextSize);
+        }
+        return true;
+    }
+
+    int32 FindSlotIndex(const KeyType& Key) const {
+        if (BucketCount == 0 || ElementCount == 0) return -1;
+        const size_t Mask = static_cast<size_t>(BucketCount - 1);
+        size_t Idx = Hasher{}(Key) & Mask;
+        for (int32 Probe = 0; Probe < BucketCount; ++Probe) {
+            const Slot& S = Slots[Idx];
+            if (S.State == SlotState::Empty) return -1;
+            if (S.State == SlotState::Occupied && S.Ptr()->Key == Key) {
+                return static_cast<int32>(Idx);
+            }
+            Idx = (Idx + 1) & Mask;
+        }
+        return -1;
+    }
+
+public:
+    class Iterator {
+        Slot* SlotsPtr = nullptr;
+        int32 Index = 0;
+        int32 Limit = 0;
+
+        void AdvanceToOccupied() {
+            while (Index < Limit && SlotsPtr[Index].State != SlotState::Occupied) ++Index;
+        }
+    public:
+        Iterator(Slot* InSlots, int32 InIdx, int32 InLimit)
+            : SlotsPtr(InSlots), Index(InIdx), Limit(InLimit) { AdvanceToOccupied(); }
+        Pair& operator*() const { return *SlotsPtr[Index].Ptr(); }
+        Pair* operator->() const { return SlotsPtr[Index].Ptr(); }
+        Iterator& operator++() { ++Index; AdvanceToOccupied(); return *this; }
+        bool operator==(const Iterator& Other) const { return Index == Other.Index; }
+        bool operator!=(const Iterator& Other) const { return Index != Other.Index; }
+    };
+
+    class ConstIterator {
+        const Slot* SlotsPtr = nullptr;
+        int32 Index = 0;
+        int32 Limit = 0;
+
+        void AdvanceToOccupied() {
+            while (Index < Limit && SlotsPtr[Index].State != SlotState::Occupied) ++Index;
+        }
+    public:
+        ConstIterator(const Slot* InSlots, int32 InIdx, int32 InLimit)
+            : SlotsPtr(InSlots), Index(InIdx), Limit(InLimit) { AdvanceToOccupied(); }
+        const Pair& operator*() const { return *SlotsPtr[Index].Ptr(); }
+        const Pair* operator->() const { return SlotsPtr[Index].Ptr(); }
+        ConstIterator& operator++() { ++Index; AdvanceToOccupied(); return *this; }
+        bool operator==(const ConstIterator& Other) const { return Index == Other.Index; }
+        bool operator!=(const ConstIterator& Other) const { return Index != Other.Index; }
+    };
+
+    Keymapfinder() = default;
+
+    ~Keymapfinder() { Empty(); }
+
+    Keymapfinder(const Keymapfinder& Other) {
+        if (Other.ElementCount > 0 && Rehash(Other.BucketCount)) {
+            for (const Pair& P : Other) Insert(P.Key, P.Value);
+        }
+    }
+
+    Keymapfinder(Keymapfinder&& Other) noexcept
+        : Slots(Other.Slots), BucketCount(Other.BucketCount),
+          ElementCount(Other.ElementCount), TombstoneCount(Other.TombstoneCount) {
+        Other.Slots = nullptr;
+        Other.BucketCount = 0;
+        Other.ElementCount = 0;
+        Other.TombstoneCount = 0;
+    }
+
+    Keymapfinder& operator=(const Keymapfinder& Other) {
+        if (this != &Other) {
+            Empty();
+            if (Other.ElementCount > 0 && Rehash(Other.BucketCount)) {
+                for (const Pair& P : Other) Insert(P.Key, P.Value);
+            }
+        }
+        return *this;
+    }
+
+    Keymapfinder& operator=(Keymapfinder&& Other) noexcept {
+        if (this != &Other) {
+            Empty();
+            Slots = Other.Slots;
+            BucketCount = Other.BucketCount;
+            ElementCount = Other.ElementCount;
+            TombstoneCount = Other.TombstoneCount;
+            Other.Slots = nullptr;
+            Other.BucketCount = 0;
+            Other.ElementCount = 0;
+            Other.TombstoneCount = 0;
+        }
+        return *this;
+    }
+
+    template<typename ValArg>
+    ValueType* Insert(const KeyType& Key, ValArg&& Value) {
+        if (!EnsureCapacity()) return nullptr;
+        const size_t Mask = static_cast<size_t>(BucketCount - 1);
+        size_t Idx = Hasher{}(Key) & Mask;
+        int32 FirstTombstone = -1;
+
+        for (int32 Probe = 0; Probe < BucketCount; ++Probe) {
+            Slot& S = Slots[Idx];
+            if (S.State == SlotState::Empty) {
+                const int32 TargetIdx = (FirstTombstone != -1) ? FirstTombstone : static_cast<int32>(Idx);
+                if (FirstTombstone != -1) --TombstoneCount;
+                new (Slots[TargetIdx].Storage) Pair{Key, std::forward<ValArg>(Value)};
+                Slots[TargetIdx].State = SlotState::Occupied;
+                ++ElementCount;
+                return &Slots[TargetIdx].Ptr()->Value;
+            }
+            if (S.State == SlotState::Tombstone) {
+                if (FirstTombstone == -1) FirstTombstone = static_cast<int32>(Idx);
+            } else if (S.Ptr()->Key == Key) {
+                S.Ptr()->Value = std::forward<ValArg>(Value);
+                return &S.Ptr()->Value;
+            }
+            Idx = (Idx + 1) & Mask;
+        }
+        return nullptr;
+    }
+
+    ValueType& operator[](const KeyType& Key) {
+        if (ValueType* Existing = Find(Key)) return *Existing;
+        return *Insert(Key, ValueType{});
+    }
+
+    ValueType* Find(const KeyType& Key) {
+        const int32 Idx = FindSlotIndex(Key);
+        return (Idx >= 0) ? &Slots[Idx].Ptr()->Value : nullptr;
+    }
+
+    const ValueType* Find(const KeyType& Key) const {
+        const int32 Idx = FindSlotIndex(Key);
+        return (Idx >= 0) ? &Slots[Idx].Ptr()->Value : nullptr;
+    }
+
+    bool Contains(const KeyType& Key) const {
+        return FindSlotIndex(Key) >= 0;
+    }
+
+    bool Remove(const KeyType& Key) {
+        const int32 Idx = FindSlotIndex(Key);
+        if (Idx < 0) return false;
+        Slots[Idx].Ptr()->~Pair();
+        Slots[Idx].State = SlotState::Tombstone;
+        --ElementCount;
+        ++TombstoneCount;
+        return true;
+    }
+
+    void Clear() {
+        if (!Slots) return;
+        for (int32 i = 0; i < BucketCount; ++i) {
+            if (Slots[i].State == SlotState::Occupied) {
+                Slots[i].Ptr()->~Pair();
+            }
+            Slots[i].State = SlotState::Empty;
+        }
+        ElementCount = 0;
+        TombstoneCount = 0;
+    }
+
+    void Empty() {
+        DestroySlots(Slots, BucketCount);
+        Slots = nullptr;
+        BucketCount = 0;
+        ElementCount = 0;
+        TombstoneCount = 0;
+    }
+
+    int32 Num() const { return ElementCount; }
+    bool IsEmpty() const { return ElementCount == 0; }
+
+    Iterator begin() { return Iterator(Slots, 0, BucketCount); }
+    Iterator end() { return Iterator(Slots, BucketCount, BucketCount); }
+    ConstIterator begin() const { return ConstIterator(Slots, 0, BucketCount); }
+    ConstIterator end() const { return ConstIterator(Slots, BucketCount, BucketCount); }
 };

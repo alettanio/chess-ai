@@ -1,6 +1,8 @@
 #include "Shajdercompilation.hpp"
 
 #include "Core/Core.h"
+#include "Engine/Renderer/CacheFiles.hpp"
+#include <cstring>
 
 #include <iostream>
 
@@ -16,6 +18,16 @@ std::vector<uint32_t> Shejdercompile(
     shaderc_shader_kind kind,
     const std::string& filename
 ) {
+    // The source and the stage decide the result, so an unchanged shader is read from disk.
+    const uint64_t key = BPP::Cache::Hash(source, BPP::Cache::Hash("vulkan1.2-performance-" + std::to_string(int(kind))));
+    std::string cacheName = filename;
+    for (auto& c : cacheName) if (c == '/' || c == '\\' || c == ':') c = '_';
+    cacheName += ".spv";
+    if (std::vector<char> cached; BPP::Cache::Load(cacheName, key, cached) && !cached.empty() && cached.size() % 4 == 0) {
+        std::vector<uint32_t> words(cached.size() / 4);
+        std::memcpy(words.data(), cached.data(), cached.size());
+        return words;
+    }
     // Compile GLSL to SPIR-V for the requested Vulkan stage and target version.
     shaderc::Compiler compiler;
     shaderc::CompileOptions options;
@@ -42,7 +54,9 @@ std::vector<uint32_t> Shejdercompile(
                   << result.GetErrorMessage() << std::endl;
     }
 
-    return { result.cbegin(), result.cend() };
+    std::vector<uint32_t> words(result.cbegin(), result.cend());
+    if (result.GetCompilationStatus() == shaderc_compilation_status_success) BPP::Cache::Save(cacheName, key, words.data(), words.size() * 4);
+    return words;
 }
 
 /**

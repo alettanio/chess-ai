@@ -1,0 +1,136 @@
+#pragma once
+#include <glm/glm.hpp>
+#include <cstddef>
+#include <cstdint>
+
+#ifdef BPP_PHYSICHS_EXPORTS
+#define BPP_PHYSICHS __declspec(dllexport)
+#else
+#define BPP_PHYSICHS __declspec(dllimport)
+#endif
+
+// Rigid-body physics: oriented boxes and spheres, rotation, friction,
+// restitution, sleeping, sweep-and-prune broadphase and raycasts.
+namespace BPP::Physics {
+// Kinematic bodies move with their velocity and push dynamic bodies, but ignore forces.
+enum class Motion { Disabled, Static, Dynamic, Kinematic };
+// A capsule stands along its local Y axis. half.y is half of the straight part.
+enum class Shape { Box, Sphere, Capsule };
+
+struct Body {
+    Motion motion = Motion::Disabled;
+    glm::vec3 velocity{0};
+    glm::vec3 angularVelocity{0};          // radians per second, world space
+    float mass = 1.f, bounce = .35f, friction = .5f;
+    float gravityScale = 1.f, linearDamping = .02f, angularDamping = .08f;
+    bool grounded = false;                 // touching a surface whose normal points up
+    bool sleeping = false;                 // resting bodies skip integration until woken
+    bool lockRotation = false;             // keeps orientation fixed (characters, crates)
+    bool trigger = false;                  // reports contacts without a collision response
+    float sleepTimer = 0.f;
+};
+
+struct Collider {
+    Body* body = nullptr;
+    glm::vec3* position = nullptr;
+    glm::vec3* rotation = nullptr;         // Euler XYZ in degrees, updated for rotating bodies
+    glm::vec3 half{.5f};                   // box half extents in local space (already scaled)
+    Shape shape = Shape::Box;
+    float radius = .5f;                    // sphere or capsule radius (already scaled)
+    uint32_t id = UINT32_MAX;              // stays the same between steps, needed by World
+};
+
+struct Contact {
+    uint32_t a = 0, b = 0;                 // collider indices, normal points from b to a
+    glm::vec3 point{0}, normal{0, 1, 0};
+    float depth = 0.f, impulse = 0.f;
+    bool trigger = false;
+};
+
+struct RayHit {
+    int index = -1;                        // collider index or -1
+    glm::vec3 point{0}, normal{0};
+    float distance = 0.f;
+};
+
+struct Settings {
+    int iterations = 12;                   // velocity solver passes per substep
+    int maxSubsteps = 8;                   // fast bodies are split into smaller steps
+    float slop = .0005f;                   // allowed penetration before correction
+    float correction = .8f;                // fraction of penetration removed per substep
+    float restitutionThreshold = .5f;      // slower impacts do not bounce
+    float sleepVelocity = .05f, sleepTime = .5f;
+};
+
+// Advances all colliders. Contacts from the last substep are written to `contacts`
+// when it is not null (at most `capacity`); `written` receives their number.
+BPP_PHYSICHS void Step(Collider* colliders, size_t count, glm::vec3 gravity, float dt,
+                       Contact* contacts = nullptr, size_t capacity = 0, size_t* written = nullptr,
+                       const Settings* settings = nullptr);
+// Nearest hit along a normalized direction. Triggers are ignored when `solidOnly` is true.
+BPP_PHYSICHS bool Raycast(const Collider* colliders, size_t count, glm::vec3 origin, glm::vec3 direction,
+                          float maxDistance, RayHit& hit, bool solidOnly = true);
+// Fills `out` with collider indices overlapping a sphere. Returns their number.
+BPP_PHYSICHS size_t OverlapSphere(const Collider* colliders, size_t count, glm::vec3 center, float radius,
+                                  uint32_t* out, size_t capacity);
+
+enum class JointType {
+    Ball,       // keeps two anchors together
+    Hinge,      // ball that turns only around the axis
+    Fixed,      // keeps the relative position and rotation
+    Distance    // keeps the distance between anchors inside a range, as a rod, rope or spring
+};
+struct Joint {
+    JointType type = JointType::Ball;
+    uint32_t a = UINT32_MAX, b = UINT32_MAX;   // Collider::id. UINT32_MAX in b connects to the world
+    glm::vec3 anchorA{0}, anchorB{0};          // local to each body without its scale, or a world position
+    glm::vec3 axisA{0, 1, 0}, axisB{0, 1, 0};  // local hinge axis
+    glm::vec4 reference{0, 0, 0, 1};           // rotation of a relative to b as x y z w, for Fixed
+    float minDistance = 0, maxDistance = 1;
+    float stiffness = 0, damping = 0;          // a distance joint with stiffness is a spring
+    float motorSpeed = 0, motorTorque = 0;     // hinge motor in radians per second, off without torque
+    float breakImpulse = 0;                    // the joint is removed above this impulse, 0 never breaks
+    bool collide = false;                      // connected bodies may touch
+    uint32_t handle = 0;                       // set by World::AddJoint
+    glm::vec3 linearImpulse{0}, angularImpulse{0};
+};
+struct WorldStats {
+    uint32_t bodies = 0, awake = 0, pairs = 0, contacts = 0, warmStarted = 0, treeMoves = 0, joints = 0;
+    int treeHeight = 0, substeps = 0;
+};
+
+/**
+ * Physics that remembers data between steps.
+ *
+ * Collisions are found with a bounding volume tree instead of comparing all bodies, contacts start with the
+ * impulses of the previous step, and bodies can be connected with joints. Every collider needs a unique id.
+ */
+class BPP_PHYSICHS World {
+public:
+    World();
+    ~World();
+    World(const World&);
+    World& operator=(const World&);
+    void Step(Collider* colliders, size_t count, glm::vec3 gravity, float dt,
+              Contact* contacts = nullptr, size_t capacity = 0, size_t* written = nullptr, const Settings* settings = nullptr);
+    // Update the tree after objects were moved, added or removed outside Step. Queries use this state.
+    void Sync(const Collider* colliders, size_t count);
+    // Queries return indices into the collider array of the last Step or Sync.
+    bool Raycast(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit,
+                 bool solidOnly = true, int ignore = -1) const;
+    size_t OverlapSphere(const Collider* colliders, glm::vec3 center, float radius, uint32_t* out, size_t capacity) const;
+    size_t OverlapBox(glm::vec3 low, glm::vec3 high, uint32_t* out, size_t capacity) const;  // bounding boxes only
+
+    uint32_t AddJoint(const Joint& joint);     // returns a handle, never 0
+    bool RemoveJoint(uint32_t handle);
+    Joint* FindJoint(uint32_t handle);
+    size_t JointCount() const;
+    const Joint* JointAt(size_t index) const;
+    size_t BrokenJoints(uint32_t* handles, size_t capacity) const;  // joints removed by the last Step
+    const WorldStats& Stats() const;
+    void Clear();
+private:
+    struct Data;
+    Data* data;
+};
+}

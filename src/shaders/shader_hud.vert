@@ -8,8 +8,9 @@ layout(location = 2) in vec4 inColor;
 layout(location = 0) out vec2 fragUV;
 layout(location = 1) out vec4 fragColor;
 
-layout(push_constant) uniform ScreenSize {
-    vec2 size; // Rozmiar ekranu przekazywany z CPU
+layout(push_constant) uniform HudPush {
+    vec2 size;      // Rozmiar ekranu przekazywany z CPU
+    uint fontTexId; uint iconTexId; // ID atlasu fontu w bindless textures[]
 } screen;
 
 void main() {

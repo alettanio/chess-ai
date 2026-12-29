@@ -1,12 +1,9 @@
 #version 450
 
 struct ObjectData {
-    vec3 position;
-    int  rotation;
-    float scale;
-    uint texturePair;
-    float radius;
-    uint padding;
+    vec3 position; float radius;
+    vec3 rotation; uint texturePair;
+    vec3 scale; uint selected;
 };
 
 struct DrawIndexedIndirectCommand {
@@ -25,9 +22,26 @@ layout(std430, set = 0, binding = 1) buffer IndirectBuffer {
     DrawIndexedIndirectCommand commands[];
 };
 
+struct MeshLod {
+    uint firstIndex;
+    uint indexCount;
+    float error;        // in local units
+    uint padding;
+};
+const uint MaxLods = 4;
+
+// Four levels per object, from the full to the simplest mesh.
+layout(std430, set = 0, binding = 2) readonly buffer LodBuffer {
+    MeshLod lods[];
+};
+
 layout(push_constant) uniform CameraData {
     vec4 frustumPlanes[6];
     uint totalObjects;
+    float pixelsPerUnit;
+    float lodPixels;
+    float minPixels;
+    vec4 position;      // w = 1 for a perspective projection
 } camera;
 
 layout(local_size_x = 256) in;
@@ -40,11 +54,12 @@ void main() {
     }
 
     vec3 center = objects[gID].position;
-    
-    // Convert the object's local-space radius to world space using its scale.
-    float radius = objects[gID].radius * objects[gID].scale;
 
-    uint visible = 1u;
+    // Convert the object's local-space radius to world space using its scale.
+    vec3 scale = abs(objects[gID].scale);
+    float size = max(scale.x, max(scale.y, scale.z)), radius = objects[gID].radius * size;
+
+    uint visible = objects[gID].radius < 0.0 ? 0u : 1u;
 
     for (int i = 0; i < 6; i++) {
         if (dot(camera.frustumPlanes[i].xyz, center) + camera.frustumPlanes[i].w < -radius) {
@@ -53,5 +68,19 @@ void main() {
         }
     }
 
+    // Pixels covered by one unit at the nearest point of the object.
+    float near = camera.position.w > 0.5 ? max(distance(camera.position.xyz, center) - radius, 0.01) : 1.0;
+    float pixels = camera.pixelsPerUnit / near;
+    if (objects[gID].selected == 0u && radius * 2.0 * pixels < camera.minPixels) visible = 0u;
+
+    // Use the simplest mesh whose error cannot be seen.
+    uint level = 0u;
+    for (uint i = 1u; i < MaxLods; i++) {
+        if (lods[gID * MaxLods + i].error * size * pixels > camera.lodPixels) break;
+        level = i;
+    }
+    if (camera.lodPixels <= 0.0) level = 0u;
+    commands[gID].firstIndex = lods[gID * MaxLods + level].firstIndex;
+    commands[gID].indexCount = lods[gID * MaxLods + level].indexCount;
     commands[gID].instanceCount = visible;
 }

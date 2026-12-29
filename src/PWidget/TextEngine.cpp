@@ -38,7 +38,7 @@ static HFONT CreateAtlasFont(const FontAtlas& atlas, float fontSize) {
     lf.lfHeight = -static_cast<int>(fontSize);
     lf.lfWeight = FW_NORMAL;
     lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfQuality = CLEARTYPE_QUALITY;
+    lf.lfQuality = ANTIALIASED_QUALITY;
     if (!atlas.fontFamily.empty()) {
         std::wcsncpy(lf.lfFaceName, atlas.fontFamily.c_str(), LF_FACESIZE - 1);
     }
@@ -251,6 +251,50 @@ FontAtlas LoadFontAtlas(
     return LoadFontAtlasWithFamily(engine, fontPath, requiredSizes, initialChars, L"");
 }
 
+/** @brief Rasterize characters that are used for the first time and refresh the GPU texture once. */
+static void EnsureGlyphs(ITextEngine& engine, FontAtlas& atlas, const char* ptr, const char* end, float fontSize) {
+    const uint32_t sizeKey = MakeSizeKey(fontSize);
+    std::vector<uint32_t> missing;
+    while (ptr < end) {
+        const uint32_t cp = DecodeNextUTF8(ptr, end);
+        if (cp == 0) break;
+        if (cp != '\n' && atlas.glyphs.find({ cp, sizeKey }) == atlas.glyphs.end() &&
+            std::find(missing.begin(), missing.end(), cp) == missing.end()) missing.push_back(cp);
+    }
+    if (missing.empty()) return;
+    HDC hdc = CreateCompatibleDC(NULL);
+    HFONT hFont = CreateAtlasFont(atlas, fontSize);
+    HGDIOBJ oldFont = SelectObject(hdc, hFont);
+    bool changed = false;
+    for (const uint32_t cp : missing) {
+        // A full atlas gets an empty glyph so that the same character is not rasterized every frame.
+        if (RasterizeGlyphToAtlas(atlas, hdc, cp, fontSize)) changed = true;
+        else atlas.glyphs[{ cp, sizeKey }].xadvance = fontSize * 0.5f;
+    }
+    SelectObject(hdc, oldFont);
+    DeleteObject(hFont);
+    DeleteDC(hdc);
+    // Update the existing GPU texture using its current texture ID.
+    if (changed) atlas.textureID = engine.uploadFontTexture(atlas.pixels.data(), atlas.width, atlas.height, atlas.textureID);
+}
+
+float MeasureAtlasText(ITextEngine& engine, FontAtlas& atlas, const char* text, size_t length, const FSlateFontInfo& font) {
+    const float size = font.Size > 0.0f ? font.Size : 12.0f;
+    if (!atlas.fontMemResource) return size * 0.5f * static_cast<float>(length);
+    const char *ptr = text, *end = text + length;
+    EnsureGlyphs(engine, atlas, ptr, end, size);
+    const uint32_t sizeKey = MakeSizeKey(size);
+    float width = 0.0f, widest = 0.0f;
+    while (ptr < end) {
+        const uint32_t cp = DecodeNextUTF8(ptr, end);
+        if (cp == 0) break;
+        if (cp == '\n') { widest = std::max(widest, width); width = 0.0f; continue; }
+        const auto it = atlas.glyphs.find({ cp, sizeKey });
+        if (it != atlas.glyphs.end()) width += it->second.xadvance + static_cast<float>(font.LetterSpacing);
+    }
+    return std::max(widest, width);
+}
+
 // Rasterize missing glyphs and generate HUD vertices.
 void ProcessTextAndGenerateHUD(
     ITextEngine& engine,
@@ -267,43 +311,11 @@ void ProcessTextAndGenerateHUD(
     float fontSize = fontInfo.Size > 0.0f ? fontInfo.Size : 12.0f;
     uint32_t sizeKey = MakeSizeKey(fontSize);
 
-    // 1. Find codepoints that are missing from the atlas.
-    std::vector<uint32_t> missingCodepoints;
     const char* ptr = textUtf8.c_str();
     const char* end = ptr + textUtf8.size();
+    EnsureGlyphs(engine, atlas, ptr, end, fontSize);
 
-    while (ptr < end) {
-        uint32_t cp = DecodeNextUTF8(ptr, end);
-        if (cp == 0) break;
-        if (atlas.glyphs.find({ cp, sizeKey }) == atlas.glyphs.end()) {
-            missingCodepoints.push_back(cp);
-        }
-    }
-
-    // 2. Rasterize missing glyphs and update the GPU texture.
-    if (!missingCodepoints.empty()) {
-        HDC hdc = CreateCompatibleDC(NULL);
-        HFONT hFont = CreateAtlasFont(atlas, fontSize);
-        HGDIOBJ oldFont = SelectObject(hdc, hFont);
-
-        for (uint32_t cp : missingCodepoints) {
-            RasterizeGlyphToAtlas(atlas, hdc, cp, fontSize);
-        }
-
-        SelectObject(hdc, oldFont);
-        DeleteObject(hFont);
-        DeleteDC(hdc);
-
-        // Update the existing GPU texture using its current texture ID.
-        atlas.textureID = engine.uploadFontTexture(
-            atlas.pixels.data(),
-            atlas.width,
-            atlas.height,
-            atlas.textureID
-        );
-    }
-
-    // 3. Generate Vertex_hud vertices and indices.
+    // Generate Vertex_hud vertices and indices.
     float penX = pos.x;
     float penY = pos.y + fontSize;
 
@@ -324,8 +336,9 @@ void ProcessTextAndGenerateHUD(
         const DynamicGlyph& g = it->second;
 
         if (g.width > 0.0f && g.height > 0.0f) {
-            float x0 = penX + g.xoffset;
-            float y0 = penY + g.yoffset;
+            // Pixel-snap glyph origins so text renders razor-sharp without subpixel blur.
+            float x0 = std::round(penX + g.xoffset);
+            float y0 = std::round(penY + g.yoffset);
             float x1 = x0 + g.width;
             float y1 = y0 + g.height;
 

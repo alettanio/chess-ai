@@ -1,0 +1,59 @@
+# Started by: BppBuildTool test
+[hud-history-tests]
+Type = Test
+Sources = HudHistoryTests.cpp
+Depends = Engine, TextureEngine, Slate, PWidget, Core
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
+
+[scene-editor-tests]
+Type = Test
+Sources = SceneEditorTests.cpp
+Depends = SceneEditor, Engine, Physichs, Core
+Libraries = user32, kernel32, gdi32, winmm
+
+[script-tests]
+Type = Test
+Sources = ScriptFilesTests.cpp, ../App/ScriptFiles.cpp
+Depends = Core
+FreshDirectory = true
+Libraries = shell32
+
+[slate-gpu-tests]
+Type = Test
+Sources = SlateGpuTests.cpp
+Depends = SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+NeedsGpu = true
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
+
+[workspace-tests]
+Type = Test
+Sources = WorkspaceTests.cpp
+Depends = TextureEngine, Core
+Libraries = user32, kernel32, gdi32, winmm
+
+[reflection-tests]
+Type = Test
+Sources = Reflection/ReflectionTests.cpp
+Depends = Core
+Reflect = src/Tests/Reflection
+
+[physics-tests]
+Type = Test
+Sources = Systems/PhysicsTests.cpp
+Depends = Physichs
+
+[core-tests]
+Type = Test
+Sources = Systems/CoreTests.cpp
+Depends = Core
+
+[mesh-tests]
+Type = Test
+Sources = Systems/MeshTests.cpp
+Depends = Engine, SceneEditor, Physichs, Core
+
+[slate-tests]
+Type = Test
+Sources = Systems/SlateTests.cpp
+Depends = Slate, PWidget, Core
+Libraries = user32, kernel32, gdi32, winmm

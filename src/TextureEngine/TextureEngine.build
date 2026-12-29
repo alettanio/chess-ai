@@ -1,0 +1,8 @@
+[TextureEngine]
+Type = SharedLibrary
+Sources = *.cpp, BC7/*.cpp, BC7/*.c
+Depends = Core
+Defines = BPP_TEXTURE_API_EXPORTS
+# Texture compression is unusable without optimisation, also in Debug.
+OptimizeAlways = true
+Libraries = user32, kernel32, gdi32, winmm

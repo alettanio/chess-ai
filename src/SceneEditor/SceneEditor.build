@@ -1,0 +1,6 @@
+[SceneEditor]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = Physichs, Engine, Core
+Defines = BPP_SCENE_EDITOR_EXPORTS
+Libraries = user32, kernel32, gdi32, winmm

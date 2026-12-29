@@ -132,6 +132,7 @@ enum EventType : uint8_t {
     MouseDOWN = 3,
     MouseUP = 4,
     MouseMove = 5,
+    MouseWheel = 6,
     WindowClose = 16,
     WindowSize = 17,
     WindowEnterResize = 20,
@@ -287,6 +288,119 @@ extern "C" {
     INPUTS_API void BroadcastMouseFunc(FMouseFUNC* func, int32_t x, int32_t y);
     INPUTS_API void BroadcastWindowFunc(FWindowFUNC* func, uint64_t data);
 }
+
+// ============================================================================
+//  Hierarchical 4-Quadrant UI Hit-Test Tree (shared directly with event.asm)
+// ============================================================================
+
+enum class EUiHitKind : uint8_t {
+    Panel  = 0, ///< Pruning container panel (holds interactive descendants).
+    Widget = 1, ///< Interactive leaf/control (Button, CheckBox, Slider, etc.).
+};
+
+namespace EUiHitFlags {
+    constexpr uint8_t None       = 0;
+    constexpr uint8_t Enabled    = 1 << 0;
+    constexpr uint8_t LeftClick  = 1 << 1;
+    constexpr uint8_t RightClick = 1 << 2;
+    constexpr uint8_t Hover      = 1 << 3;
+}
+
+/**
+ * 32-byte cache-aligned node read directly by HitTestUiTree in event.asm.
+ * Only panels with interactive descendants and interactive widgets are stored
+ * (never empty/decorative elements).
+ */
+struct alignas(8) FUiHitNode {
+    int16_t  Left = 0;         // +0
+    int16_t  Top = 0;          // +2
+    int16_t  Right = 0;        // +4
+    int16_t  Bottom = 0;       // +6
+    uint8_t  QuadMask = 0;     // +8  bit 0=TL, 1=TR, 2=BL, 3=BR
+    uint8_t  Kind = 0;         // +9  0=Panel, 1=Interactive Widget
+    uint8_t  Flags = 0;        // +10 EUiHitFlags bitmask
+    uint8_t  Reserved = 0;     // +11
+    int16_t  FirstChild = -1;  // +12 index of first child (-1 if none)
+    int16_t  NextSibling = -1; // +14 index of next sibling (-1 if none)
+    void*    Target = nullptr; // +16 optional BPP::Widget* / user pointer
+    uint32_t ZOrder = 0;       // +24 higher ZOrder wins on overlap
+    uint32_t CallbackIdx = 0xFFFFFFFFu; // +28 index into C++ callback table
+};
+
+static_assert(sizeof(FUiHitNode) == 32, "FUiHitNode must remain 32 bytes for event.asm");
+static_assert(offsetof(FUiHitNode, QuadMask) == 8, "Invalid QuadMask offset");
+static_assert(offsetof(FUiHitNode, FirstChild) == 12, "Invalid FirstChild offset");
+static_assert(offsetof(FUiHitNode, Target) == 16, "Invalid Target offset");
+static_assert(offsetof(FUiHitNode, ZOrder) == 24, "Invalid ZOrder offset");
+
+/** Global 32-byte header read by HitTestUiTree in event.asm. */
+struct alignas(8) FUiHitTree {
+    FUiHitNode* Nodes = nullptr; // +0
+    uint32_t    NodeCount = 0;   // +8
+    int16_t     HalfWidth = 0;   // +12 windowWidth / 2
+    int16_t     HalfHeight = 0;  // +14 windowHeight / 2
+    int16_t     RootHead = -1;   // +16 index of first root node (-1 if empty)
+    uint16_t    Pad0 = 0;        // +18
+    uint32_t    Pad1 = 0;        // +20
+    uint64_t    Pad2 = 0;        // +24
+};
+
+static_assert(sizeof(FUiHitTree) == 32, "FUiHitTree must remain 32 bytes for event.asm");
+static_assert(offsetof(FUiHitTree, NodeCount) == 8, "Invalid NodeCount offset");
+static_assert(offsetof(FUiHitTree, HalfWidth) == 12, "Invalid HalfWidth offset");
+static_assert(offsetof(FUiHitTree, RootHead) == 16, "Invalid RootHead offset");
+
+extern "C" {
+    extern INPUTS_API FUiHitTree UiHitTree;
+
+    /** Implemented in event.asm: 4-quadrant + Parent->Child AABB hit test. */
+    INPUTS_API FUiHitNode* HitTestUiTree(int32_t x, int32_t y, uint8_t requiredFlag);
+
+    /** Called by event.asm inside DefultEvent when HitTestUiTree matches a widget.
+     *  Returns 1 if the UI consumed the mouse event, 0 otherwise. */
+    INPUTS_API uint32_t DispatchUiHit(FUiHitNode* hit, uint32_t eventType,
+                                      uint32_t button, int32_t x, int32_t y);
+}
+
+/** Callback signature invoked by DispatchUiHit for interactive UI widgets.
+ *  Return true to consume the click (blocks click-through to canvas/world). */
+using FUiHitCallback = std::function<bool(uint32_t eventType, uint32_t button, int32_t x, int32_t y)>;
+
+/**
+ * Builds and publishes a pruned 4-quadrant hierarchical FUiHitTree for DefultEvent.
+ * Empty panels (panels with no interactive descendants) are automatically omitted.
+ */
+class INPUTS_API FUiHitTreeBuilder {
+public:
+    void Reset(uint32_t windowWidth, uint32_t windowHeight);
+
+    /** Adds a pruning container panel (omitted on Commit if no interactive child is added). */
+    int16_t AddPanel(int16_t parentIdx, int16_t left, int16_t top,
+                     int16_t right, int16_t bottom, uint32_t zOrder = 0);
+
+    /** Adds an interactive widget (e.g. Button, invisible right-click Button, CheckBox). */
+    int16_t AddWidget(int16_t parentIdx, int16_t left, int16_t top,
+                      int16_t right, int16_t bottom, uint32_t zOrder,
+                      uint8_t flags, void* target, FUiHitCallback callback);
+
+    /** Prunes empty panels, computes 4-quadrant masks, and publishes UiHitTree to event.asm. */
+    void Commit();
+
+    /** Clears the published UiHitTree so DefultEvent skips UI hit-testing. */
+    static void ClearPublishedTree();
+
+private:
+    struct PendingNode {
+        int16_t ParentIdx = -1;
+        FUiHitNode Node{};
+        bool HasInteractive = false;
+    };
+
+    uint32_t WindowW = 0;
+    uint32_t WindowH = 0;
+    std::vector<PendingNode> Pending;
+    std::vector<FUiHitCallback> Callbacks;
+};
 
 /** Pops every queued event and dispatches it; called by NwxPollEvents. */
 INPUTS_API void DispatchPendingEvents();
@@ -490,15 +604,26 @@ public:
     FInputComponent(const FInputComponent&) = delete;
     FInputComponent& operator=(const FInputComponent&) = delete;
 
-    // ---- keys (keyboard or mouse button), callback: void() -------------------
+    // ---- keys (keyboard or mouse button), callback: void() or void(int32 x, int32 y)
     template<typename UserClass, typename MethodPtr>
     FInputBindingHandle BindKey(const FInputChord& Chord, EInputEvent Event,
                                 UserClass* Object, MethodPtr Method) {
-        return BindKeyImpl(Chord, Event, Object, [Object, Method] { (Object->*Method)(); });
+        if constexpr (std::is_invocable_v<MethodPtr, UserClass*, int32_t, int32_t>) {
+            return BindKeyWithMouseImpl(Chord, Event, Object,
+                [Object, Method](int32_t X, int32_t Y) { (Object->*Method)(X, Y); });
+        } else {
+            return BindKeyImpl(Chord, Event, Object, [Object, Method] { (Object->*Method)(); });
+        }
     }
-    FInputBindingHandle BindKey(const FInputChord& Chord, EInputEvent Event,
-                                std::function<void()> Func) {
-        return BindKeyImpl(Chord, Event, nullptr, std::move(Func));
+    template<typename FuncType>
+    FInputBindingHandle BindKey(const FInputChord& Chord, EInputEvent Event, FuncType&& Func) {
+        if constexpr (std::is_invocable_v<FuncType, int32_t, int32_t>) {
+            return BindKeyWithMouseImpl(Chord, Event, nullptr,
+                std::function<void(int32_t, int32_t)>(std::forward<FuncType>(Func)));
+        } else {
+            return BindKeyImpl(Chord, Event, nullptr,
+                std::function<void()>(std::forward<FuncType>(Func)));
+        }
     }
 
     // ---- mouse buttons with cursor position, callback: void(int32 x, int32 y) -
@@ -523,6 +648,16 @@ public:
         return BindMouseMoveImpl(nullptr, std::move(Func));
     }
 
+    // ---- mouse wheel, callback: void(int32 delta) -----------------------------
+    template<typename UserClass, typename MethodPtr>
+    FInputBindingHandle BindMouseWheel(UserClass* Object, MethodPtr Method) {
+        return BindMouseWheelImpl(Object,
+            [Object, Method](int32_t Delta) { (Object->*Method)(Delta); });
+    }
+    FInputBindingHandle BindMouseWheel(std::function<void(int32_t)> Func) {
+        return BindMouseWheelImpl(nullptr, std::move(Func));
+    }
+
     // ---- window events, callback: void(uint64 data) ---------------------------
     template<typename UserClass, typename MethodPtr>
     FInputBindingHandle BindWindowEvent(EWindowEvent Event, UserClass* Object, MethodPtr Method) {
@@ -533,15 +668,27 @@ public:
         return BindWindowEventImpl(Event, nullptr, std::move(Func));
     }
 
-    // ---- named actions (see FInputSettings::AddActionMapping), void() ---------
+    // ---- named actions (see FInputSettings::AddActionMapping), void() or void(int32 x, int32 y)
     template<typename UserClass, typename MethodPtr>
     FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event,
                                    UserClass* Object, MethodPtr Method) {
-        return BindActionImpl(ActionName, Event, Object, [Object, Method] { (Object->*Method)(); });
+        if constexpr (std::is_invocable_v<MethodPtr, UserClass*, int32_t, int32_t>) {
+            return BindActionWithMouseImpl(ActionName, Event, Object,
+                [Object, Method](int32_t X, int32_t Y) { (Object->*Method)(X, Y); });
+        } else {
+            return BindActionImpl(ActionName, Event, Object, [Object, Method] { (Object->*Method)(); });
+        }
     }
+    template<typename FuncType>
     FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event,
-                                   std::function<void()> Func) {
-        return BindActionImpl(ActionName, Event, nullptr, std::move(Func));
+                                   FuncType&& Func) {
+        if constexpr (std::is_invocable_v<FuncType, int32_t, int32_t>) {
+            return BindActionWithMouseImpl(ActionName, Event, nullptr,
+                std::function<void(int32_t, int32_t)>(std::forward<FuncType>(Func)));
+        } else {
+            return BindActionImpl(ActionName, Event, nullptr,
+                std::function<void()>(std::forward<FuncType>(Func)));
+        }
     }
 
     // ---- named axes (see FInputSettings::AddAxisMapping), void(float) every frame
@@ -564,14 +711,22 @@ public:
 private:
     FInputBindingHandle BindKeyImpl(const FInputChord& Chord, EInputEvent Event,
                                     const void* Object, std::function<void()> Func);
+    FInputBindingHandle BindKeyWithMouseImpl(const FInputChord& Chord, EInputEvent Event,
+                                             const void* Object,
+                                             std::function<void(int32_t, int32_t)> Func);
     FInputBindingHandle BindMouseButtonImpl(FKey Button, EInputEvent Event, const void* Object,
                                             std::function<void(int32_t, int32_t)> Func);
     FInputBindingHandle BindMouseMoveImpl(const void* Object,
                                           std::function<void(int32_t, int32_t)> Func);
+    FInputBindingHandle BindMouseWheelImpl(const void* Object,
+                                           std::function<void(int32_t)> Func);
     FInputBindingHandle BindWindowEventImpl(EWindowEvent Event, const void* Object,
                                             std::function<void(uint64_t)> Func);
     FInputBindingHandle BindActionImpl(const std::string& ActionName, EInputEvent Event,
                                        const void* Object, std::function<void()> Func);
+    FInputBindingHandle BindActionWithMouseImpl(const std::string& ActionName, EInputEvent Event,
+                                                const void* Object,
+                                                std::function<void(int32_t, int32_t)> Func);
     FInputBindingHandle BindAxisImpl(const std::string& AxisName, const void* Object,
                                      std::function<void(float)> Func);
     FInputBindingHandle Register(std::unique_ptr<FInputBinding> Binding);
@@ -597,7 +752,9 @@ INPUTS_API bool IsInputKeyDown(FKey Key);
 INPUTS_API bool WasInputKeyJustPressed(FKey Key);
 /** True when the key went up during the last NwxPollEvents. */
 INPUTS_API bool WasInputKeyJustReleased(FKey Key);
-INPUTS_API void GetMousePosition(int32_t& X, int32_t& Y);
+struct FMousePosition { int32_t x, y; };
+/** @brief Return client coordinates from the last mouse event on this input thread. */
+INPUTS_API FMousePosition GetMousePosition();
 INPUTS_API float GetInputAxisValue(const std::string& AxisName);
 /** Sets windowshuldclose; the default action for an unbound EWindowEvent::Close. */
 INPUTS_API void RequestExit();

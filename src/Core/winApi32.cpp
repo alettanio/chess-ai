@@ -38,10 +38,24 @@ void Nwxinit(WinResult* result) {
 }
 
     void NwxDestroy(){
+        NwxSetWorkers(0);
         timeEndPeriod(1);
     }
 
 #ifndef BPP_HUD_EDITOR_STANDALONE
+    // Each borderless companion has its own procedure and receives context in WM_NCCREATE.
+    // It never reinitializes the main window's input ring or posts WM_QUIT on close.
+    HWND NwxCreateToolWindow(HWND owner,int width,int height,WNDPROC proc,void* context){
+        if(!proc||width<=0||height<=0)return nullptr;
+        std::wstring name=L"BppTool"+std::to_wstring(reinterpret_cast<uintptr_t>(proc));
+        WNDCLASSW cls{};
+        cls.lpfnWndProc=proc;cls.hInstance=hInstance;cls.lpszClassName=name.c_str();
+        cls.hCursor=LoadCursor(nullptr,IDC_ARROW);
+        if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return nullptr;
+        RECT r{};GetWindowRect(owner,&r);
+        return CreateWindowExW(WS_EX_TOOLWINDOW,name.c_str(),L"",WS_POPUP|WS_VISIBLE,
+            r.left+60,r.top+60,width,height,owner,nullptr,hInstance,context);
+    }
     // Accept a wide-character title for the Win32 window.
     HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title) {
         Nwxinit();
@@ -350,9 +364,19 @@ void Nwxinit(WinResult* result) {
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     void iboxImpl(Rect* rect, int8_t type);
+    void iboxClearImpl();
+    void setMinWindowSizeImpl(uint32_t width, uint32_t height);
 
     void ibox(Rect* rect, int8_t type) {
         iboxImpl(rect, type);
+    }
+
+    void iboxClear() {
+        iboxClearImpl();
+    }
+
+    void NwxSetMinWindowSize(uint32_t width, uint32_t height) {
+        setMinWindowSizeImpl(width, height);
     }
 }
 

@@ -7,13 +7,18 @@
 #include "PWidget/TextEngine.hpp"
 #include <optional> 
 #include <unordered_map>
-#include "Engine/fxaa.hpp"
-#include "Engine/Image.hpp" 
+#include "Engine/AntiAliasing.hpp"
+#include "Engine/Image.hpp"
+#include "Engine/Renderer/GpuProfiler.hpp"
+#include "Engine/Renderer/MeshOptimizer.hpp"
 #include "Core/Core.h"
 
 struct UniformBufferObject {
     glm::mat4 view;
     glm::mat4 proj;
+    glm::vec4 lightPositionRange[8]{};
+    glm::vec4 lightColorPower[8]{};
+    glm::ivec4 sceneInfo{0, -1, 0, 0}; // light count, preview camera index, 1 + index of an object to hide
 };
 
 /** Result codes returned by engine initialization. */
@@ -26,15 +31,37 @@ namespace BPP{
 }
 
 
+/** Camera values used to skip hidden objects and to choose their level of detail. */
+struct CullingView {
+    std::array<glm::vec4, 6> planes{};  ///< Normalized frustum planes.
+    uint32_t objects = 0;
+    float pixelsPerUnit = 0;            ///< Height in pixels of one unit at distance 1.
+    float lodPixels = 1;                ///< Largest visible error of a simplified mesh. 0 always draws the full mesh.
+    float minPixels = .5f;              ///< Smaller objects are not drawn. 0 draws everything.
+    glm::vec4 camera{0};                ///< Position; w is 1 for a perspective and 0 for a parallel projection.
+};
+static_assert(sizeof(CullingView) == 128, "Every Vulkan device accepts 128 bytes of push constants");
+
+/** What culling left of the scene, a few frames ago. */
+struct SceneStats {
+    uint32_t objects = 0, visible = 0;
+    uint64_t triangles = 0, fullTriangles = 0;
+    std::array<uint32_t, MaxMeshLods> lods{};
+};
+
 /** Owns the Vulkan device, swapchain, pipelines, and HUD resources. */
 class BPP_ENGINE BppEngine : public ITextEngine {
 public:
     FEventFlags flags;
     ObjectBuffers objbuffers;
+    void submitGeometry(VkDeviceSize vertices,VkDeviceSize indices);
     uint32_t objectscount;
     HWND window;
 
     uint64_t frameCounter = 0;
+    uint64_t nextHudRefresh = UINT64_MAX;
+    std::vector<uint32_t> retainedImages;
+    uint32_t uploadHudTexture(const void*,uint32_t,uint32_t,uint32_t,bool rgba);
     VkInstance instance;
     VkSurfaceKHR surface;
     VkPhysicalDevice phyDevice;
@@ -55,14 +82,22 @@ public:
     VkPipeline hudPipeline = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> computeCmdBuffers;
     VkDescriptorSetLayout computeDescriptorSetLayout;
-    VkDescriptorSet computeDescriptorSet;
+    std::vector<VkDescriptorSet> computeDescriptorSets; // one per frame
     VkPipelineLayout computePipelineLayout;
     VkPipeline computePipeline;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    BPP::Mesh::Library meshLibrary;
+    FGpuProfiler gpuProfiler;
+    /** Counting reads the results of the GPU, so it is only done on request. */
+    bool collectSceneStats = false;
+    SceneStats sceneStats;
     VkCommandPool commandPool;
     std::vector<VkCommandBuffer> commandBuffers;
     VkDescriptorPool descriptorPool;
     std::vector<VkDescriptorSet> descriptorSets;
+    EAntiAliasingMode aaMode = EAntiAliasingMode::FXAA;
     FxaaPass fxaa;
+    MsaaPass msaa;
 
     std::vector<VkBuffer> uniformBuffers;
     std::vector<VkDeviceMemory> uniformBuffersMemory;
@@ -90,11 +125,16 @@ public:
 
     uint32_t maxTextureCount = 3000;
     BPP::FontAtlas hudFontAtlas;
+    uint32_t windowIcons = UINT32_MAX;
+    /** GPU index of every file used by Image widgets. Failed files stay as UINT32_MAX. */
+    std::unordered_map<std::string, uint32_t> hudTextures;
 
     /** Initializes Vulkan resources and uploads scene and HUD geometry. */
     uint32_t initEngine(std::vector<Object>& objects, const BPP::HudDraw& hud);
     /** Records scene, HUD, and FXAA commands for one swapchain image. */
     void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t currentFrame);
+    /** Records the compute pass that fills the indirect draw commands of a frame. Submit it before the scene. */
+    VkCommandBuffer recordCulling(uint32_t frame, const CullingView& view);
     /** Recreates swapchain-dependent resources after a resize. */
     void recswapchain();
     /** Loads a cached BC7 texture and returns its ID, or UINT32_MAX on failure. */
@@ -107,6 +147,13 @@ public:
                                    uint32_t existingTextureID) override;
     /** Uploads object records and their indirect draw commands. */
     void updateObjects(const std::vector<Object>& objects);
+    // Replace scene mesh buffers and rebind existing descriptors without losing textures.
+    void rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud);
+    VkRect2D editorViewport{}; // zero extent = entire swapchain
+    /** Rebuilds and uploads HUD geometry for the current swapchain extent. */
+    void updateHud(const BPP::HudDraw& hud);
+    /** Compiles changed shaders and replaces the pipelines. The old ones stay when a shader has an error. */
+    bool reloadShaders();
     /** Releases the engine's GPU resources in dependency order. */
     void cleanup();
 private:
@@ -132,7 +179,7 @@ private:
     void createGraphicsPipeline();
     void createHudPipeline();
     void recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentFrame);
-    void recordHudPass(VkCommandBuffer commandBuffer);
+    void recordHudPass(VkCommandBuffer commandBuffer, uint32_t currentFrame);
     void createComputePipeline();
     void createCommandPool();
     void createDepthResources();
@@ -140,14 +187,18 @@ private:
     void createUniformBuffers();
     void createDescriptorPool();
     void createDescriptorSets();
+    /** Points every frame at its region of the object buffer. */
+    void bindSceneData();
+    /** Takes over changes and results of a frame that the GPU has finished. */
+    void beginFrame(uint32_t frame);
     void createFramebuffers();
     void createSwapChainSemaphores();
     void createSyncObjects();
     void createTextureSampler();
     VkCommandBuffer beginSingleTimeCommands();
     void endSingleTimeCommands(VkCommandBuffer commandBuffer);
-    void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
-    void copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
+    void transitionImageLayout(VkCommandBuffer commandBuffer,VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
+    void copyBufferToImage(VkCommandBuffer commandBuffer,VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
 
     void cleanupSwapChain();
     /** Creates a Vulkan image and allocates its backing memory. */

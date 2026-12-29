@@ -1,0 +1,6 @@
+[Engine]
+Type = SharedLibrary
+Sources = *.cpp, Hud/*.cpp, Objects/*.cpp, Renderer/*.cpp
+Depends = Slate, PWidget, TextureEngine, Core
+Defines = BPP_ENGINE_EXPORTS
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm

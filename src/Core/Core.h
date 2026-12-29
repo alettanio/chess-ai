@@ -58,6 +58,7 @@ extern "C" {
 }
 
 #include "Containers/array.hpp"
+#include "Reflection.hpp"
 #include "Logger/Logger.hpp"
 #include "DelegateCombinations.h"
 #include "Math.hpp"
@@ -66,6 +67,8 @@ extern "C" {
 #ifndef BPP_HUD_EDITOR_STANDALONE
 extern "C" {
     BPP_CORE void ibox(Rect* rect, int8_t type);
+    BPP_CORE void iboxClear();
+    BPP_CORE void NwxSetMinWindowSize(uint32_t width, uint32_t height);
 }
 #endif
 
@@ -105,6 +108,14 @@ inline HINSTANCE hInstance = GetModuleHandle(NULL);
     BPP_CORE HWND NwxCreateWindow(uint32_t width, uint32_t height, const WCHAR* title);
 #endif
 
+BPP_CORE HWND NwxCreateToolWindow(HWND owner, int width, int height, WNDPROC proc, void* context);
+BPP_CORE unsigned NwxWorkerLimit();
+BPP_CORE unsigned NwxWorkers();
+BPP_CORE void NwxSetWorkers(unsigned n);
+BPP_CORE void NwxParallel(unsigned count,void (*run)(void*,unsigned),void* data);
+template<class F> void NwxFor(unsigned count,F fn){
+    NwxParallel(count,[](void* p,unsigned i){(*static_cast<F*>(p))(i);},&fn);
+}
 BPP_CORE void GetWindowSize(HWND window, uint32_t* width, uint32_t* height);
 BPP_CORE void NwxDestroyWindow(HWND hwnd);
 
@@ -134,6 +145,7 @@ namespace nwx {
     using ::NwxDestroy;
 #ifndef BPP_HUD_EDITOR_STANDALONE
     using ::NwxCreateWindow;
+    using ::NwxSetMinWindowSize;
 #endif
     using ::GetWindowSize;
     using ::NwxDestroyWindow;

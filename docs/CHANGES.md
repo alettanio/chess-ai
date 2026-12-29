@@ -68,3 +68,15 @@
   odczytu `.events`. Testy natywne kolejki inputów, otwierania `ComboBoxString`
   i renderowania CPU HUD dotyczą wcześniejszego stanu kodu. Interaktywne testy
   okna wymagają uruchomienia na Windows.
+
+## HudEditor, UBT/UHT i systemy silnika
+
+- `BppHeaderTool.exe` (UHT) i `BppBuildTool.exe` (UBT) zastępują polecenia g++ z `bat.bat`.
+- Przyciski HUD wywołują funkcje po nazwie klasy i metody. Numery akcji i sprawdzanie `WidgetId`
+  zostały usunięte, a starsze pliki są zamieniane przy wczytaniu.
+- Slate: animacje, style, komendy ze skrótami, powiadomienia, konsola i nakładka profilera.
+- Renderer: bufory na klatkę, cztery poziomy szczegółowości, pomijanie bardzo małych obiektów,
+  pamięć podręczna shaderów i pomiar czasu GPU.
+- Fizyka: drzewo AABB, usypianie, kapsuły i złącza.
+- Rdzeń: profiler, graf zadań, alokatory, konsola, timery i obserwator plików.
+- Nowa kamera nie zasłania już widoku własną ikoną od środka.

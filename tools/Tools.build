@@ -1,0 +1,16 @@
+# Both tools are linked statically: they must start before any engine DLL exists.
+[BppBuildTool]
+Type = Program
+Category = Tools
+Sources = BuildTool/*.cpp
+Includes = tools
+CompilerFlags = -O1
+LinkerFlags = -static
+
+[BppHeaderTool]
+Type = Program
+Category = Tools
+Sources = HeaderTool/*.cpp
+Includes = tools
+CompilerFlags = -O1
+LinkerFlags = -static

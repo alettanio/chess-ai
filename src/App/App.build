@@ -1,0 +1,16 @@
+[app]
+Type = Program
+Sources = *.cpp, *.rc, ../../Engine/Content/**/*.cpp, !GenerateHud.cpp
+Depends = SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+# Marked classes become available in HudEditor and to scripts.
+Reflect = src/App, Engine/Content
+Scripts = true
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm, shell32
+
+# Writes the default editor layout. It replaces Engine/assets/hud/hud.hud when started.
+[build_hud]
+Type = Program
+Category = Tools
+Sources = GenerateHud.cpp
+Depends = Engine, PWidget, Core
+Libraries = user32, kernel32, gdi32, winmm

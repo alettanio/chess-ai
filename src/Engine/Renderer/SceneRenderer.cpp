@@ -14,6 +14,12 @@ void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentF
         return;
     }
 
+    gpuProfiler.Begin(commandBuffer, currentFrame, FGpuProfiler::Scene);
+    if (editorViewport.extent.width && editorViewport.extent.height) {
+        VkViewport view{float(editorViewport.offset.x),float(editorViewport.offset.y),float(editorViewport.extent.width),float(editorViewport.extent.height),0.f,1.f};
+        vkCmdSetViewport(commandBuffer,0,1,&view);
+        vkCmdSetScissor(commandBuffer,0,1,&editorViewport);
+    }
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline);
 
     const VkDeviceSize worldVertexOffset = 0;
@@ -35,11 +41,12 @@ void BppEngine::recordScenePass(VkCommandBuffer commandBuffer, uint32_t currentF
         vkCmdDrawIndexedIndirect(
             commandBuffer,
             objbuffers.ObjectDataBuffer,
-            0,
+            objbuffers.objectStride * currentFrame,
             objectscount,
             sizeof(DrawIndexedIndirectCommand)
         );
     }
+    gpuProfiler.End(commandBuffer, currentFrame, FGpuProfiler::Scene);
 }
 
 /**
@@ -128,7 +135,8 @@ void BppEngine::createGraphicsPipeline() {
     VkPipelineMultisampleStateCreateInfo multisampling{};
     multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisampling.sampleShadingEnable = VK_FALSE;
-    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    multisampling.rasterizationSamples =
+        (aaMode == EAntiAliasingMode::MSAA) ? msaa.sampleCount : VK_SAMPLE_COUNT_1_BIT;
     multisampling.minSampleShading = 1.0f; // Optional
     multisampling.pSampleMask = nullptr; // Optional
     multisampling.alphaToCoverageEnable = VK_FALSE; // Optional
@@ -197,12 +205,13 @@ void BppEngine::createGraphicsPipeline() {
     pipelineInfo.pColorBlendState = &colorBlending;
     pipelineInfo.pDynamicState = &dynamicState;
     pipelineInfo.layout = graphicspipelineLayout;
-    pipelineInfo.renderPass = fxaa.sceneRenderPass;
+    pipelineInfo.renderPass =
+        (aaMode == EAntiAliasingMode::MSAA) ? msaa.renderPass : fxaa.sceneRenderPass;
     pipelineInfo.subpass = 0;
     pipelineInfo.basePipelineHandle = VK_NULL_HANDLE; // Optional
     pipelineInfo.basePipelineIndex = -1; // Optional
 
-    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS) {
+    if (vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS) {
         LOG_ERR("failed to create graphics pipeline!");
     }
 
@@ -220,7 +229,7 @@ void BppEngine::createComputePipeline() {
 
     VkShaderModule computeShaderModule = createShaderModule(computeshader, device);
 
-    VkDescriptorSetLayoutBinding bindings[2]{};
+    VkDescriptorSetLayoutBinding bindings[3]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -231,9 +240,12 @@ void BppEngine::createComputePipeline() {
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+    bindings[2] = bindings[1];
+    bindings[2].binding = 2;
+
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 2;
+    layoutInfo.bindingCount = 3;
     layoutInfo.pBindings = bindings;
 
     if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &computeDescriptorSetLayout) != VK_SUCCESS) {
@@ -243,7 +255,7 @@ void BppEngine::createComputePipeline() {
     VkPushConstantRange pushConstantRange{};
     pushConstantRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pushConstantRange.offset = 0;
-    pushConstantRange.size = 4*25; // Six vec4 frustum planes plus the object count.
+    pushConstantRange.size = sizeof(CullingView);
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -265,7 +277,7 @@ void BppEngine::createComputePipeline() {
     computePipelineCreateInfo.stage.pName = "main";
 
     // Store the created handle in the engine so frame recording can bind it.
-    if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &computePipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
+    if (vkCreateComputePipelines(device, pipelineCache, 1, &computePipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
         LOG_ERR("Failed to create compute pipeline!");
     }
 

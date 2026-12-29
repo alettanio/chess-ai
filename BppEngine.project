@@ -1,0 +1,25 @@
+# Project settings read by BppBuildTool.exe. Modules are described in *.build files.
+[Project]
+Name = BppEngine
+Standard = c++17
+Compiler = g++
+Assembler = nasm
+ResourceCompiler = windres
+ModuleFolders = src, tools
+Includes = src, include, C:/glfw-3.4/include, $(VULKAN_SDK)/Include, third_party/glm
+LibraryPaths = $(VULKAN_SDK)/Lib, C:/glfw-3.4/lib-mingw-w64
+Intermediate = build/obj
+Manifest = build/Reflection.json
+DefaultTargets = app, hudeditor
+
+[Configuration.Release]
+CompilerFlags = -O3
+
+[Configuration.Debug]
+CompilerFlags = -O0, -g
+Defines = BPP_DEBUG=1
+
+[Configuration.Shipping]
+CompilerFlags = -O3
+LinkerFlags = -s
+Defines = BPP_SHIPPING=1
