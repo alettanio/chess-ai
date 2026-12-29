@@ -113,7 +113,7 @@ void UpdateResize(float x, float y) {
 void UpdateDrag(float x, float y) {
     guides.clear();
     float dx = std::round((x - dragStartMouseX) / camZoom), dy = std::round((y - dragStartMouseY) / camZoom);
-    if (auto* first = FindNode(dragNodeId); first && !moveWindow) {
+    if (auto* first = FindNode(dragNodeId); first) {
         if (!UsesCanvasSlot(*first)) { ReorderAt(*first, x, y); return; }
         const FRect moved{dragStartRect.X + dx, dragStartRect.Y + dy, dragStartRect.Width, dragStartRect.Height};
         // Stretched edges already follow the parent, so there is nothing to align.

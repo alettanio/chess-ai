@@ -5,47 +5,15 @@
 
 namespace BPP::Slate {
 namespace {
-struct KeyName { const char* name; uint32_t key; };
-constexpr KeyName KeyNames[]{
-    {"Escape", VK_ESCAPE}, {"Enter", VK_RETURN}, {"Tab", VK_TAB}, {"Space", VK_SPACE}, {"Backspace", VK_BACK}, {"Delete", VK_DELETE}, {"Insert", VK_INSERT},
-    {"Home", VK_HOME}, {"End", VK_END}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT}, {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN},
-    {"Plus", VK_OEM_PLUS}, {"Minus", VK_OEM_MINUS}, {"Comma", VK_OEM_COMMA}, {"Period", VK_OEM_PERIOD}, {"Tilde", VK_OEM_3}};
 std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
 }
-std::string FKeyChord::ToString() const {
-    if (!Key) return {};
-    std::string text = std::string(Ctrl ? "Ctrl+" : "") + (Shift ? "Shift+" : "") + (Alt ? "Alt+" : "");
-    if ((Key >= 'A' && Key <= 'Z') || (Key >= '0' && Key <= '9')) return text + char(Key);
-    if (Key >= VK_F1 && Key <= VK_F24) return text + "F" + std::to_string(Key - VK_F1 + 1);
-    for (const auto& k : KeyNames) if (k.key == Key) return text + k.name;
-    return text + "Key" + std::to_string(Key);
-}
-FKeyChord FKeyChord::Parse(const std::string& text) {
-    FKeyChord chord;
-    for (size_t begin = 0; begin <= text.size();) {
-        const auto end = std::min(text.find('+', begin), text.size());
-        const auto part = Lower(text.substr(begin, end - begin));
-        begin = end + 1;
-        if (part == "ctrl") { chord.Ctrl = true; continue; }
-        if (part == "shift") { chord.Shift = true; continue; }
-        if (part == "alt") { chord.Alt = true; continue; }
-        if (chord.Key || part.empty()) return {};
-        const auto number = [&](size_t from) { return part.size() > from && part.size() < from + 4 && part.find_first_not_of("0123456789", from) == std::string::npos ? std::stoi(part.substr(from)) : -1; };
-        if (part.size() == 1 && std::isalnum(static_cast<unsigned char>(part[0]))) chord.Key = uint32_t(std::toupper(static_cast<unsigned char>(part[0])));
-        else if (part[0] == 'f' && number(1) >= 1 && number(1) <= 24) chord.Key = uint32_t(VK_F1 + number(1) - 1);
-        else if (part.rfind("key", 0) == 0 && number(3) > 0 && number(3) < 256) chord.Key = uint32_t(number(3));
-        else for (const auto& k : KeyNames) if (Lower(k.name) == part) chord.Key = k.key;
-        if (!chord.Key) return {};
-    }
-    return chord.Key ? chord : FKeyChord{};
-}
-
 FUICommand& FUICommandList::Map(FUICommand command) {
     command.DefaultChord = command.Chord;
     if (command.Label.empty()) command.Label = command.Name;
     const auto name = command.Name;
+    if (!commands.count(name)) order.push_back(name);
     auto& entry = commands[name] = std::move(command);
-    if (const auto it = saved.find(name); it != saved.end()) Rebind(name, it->second);
+    if (const auto it = saved.find(name); it != saved.end()) entry.Chord = it->second;
     return entry;
 }
 FUICommand* FUICommandList::Find(const std::string& name) { const auto it = commands.find(name); return it == commands.end() ? nullptr : &it->second; }
@@ -61,8 +29,10 @@ bool FUICommandList::Execute(const std::string& name) {
     return true;
 }
 bool FUICommandList::ProcessKey(const FKeyEvent& event) {
-    for (const auto& [name, command] : commands) {
-        if (!command.Chord.Matches(event)) continue;
+    // Several contexts may use the key. The first one that is active now wins.
+    for (const auto& name : order) {
+        const auto& command = commands.at(name);
+        if (!command.Chord.Matches(event) || !CanExecute(name)) continue;
         if (event.Repeat && !command.Repeatable) return true;
         return Execute(name);
     }
@@ -80,13 +50,31 @@ std::vector<const FUICommand*> FUICommandList::Search(const std::string& text) c
     for (const auto& [at, command] : found) result.push_back(command);
     return result;
 }
+const FUICommand* FUICommandList::FindConflict(const std::string& name, FKeyChord chord) const {
+    const auto own = commands.find(name);
+    if (own == commands.end() || !chord.IsValid()) return nullptr;
+    for (const auto& [other, entry] : commands) if (other != name && entry.Chord == chord && entry.Context == own->second.Context) return &entry;
+    return nullptr;
+}
 std::string FUICommandList::Rebind(const std::string& name, FKeyChord chord) {
     auto* command = Find(name);
     if (!command) return {};
     std::string previous;
-    if (chord.IsValid()) for (auto& [other, entry] : commands) if (other != name && entry.Chord == chord) { entry.Chord = {}; previous = other; }
+    while (const auto* conflict = FindConflict(name, chord)) { previous = conflict->Name; commands.at(previous).Chord = {}; }
     command->Chord = chord;
+    if (OnChordsChanged) OnChordsChanged();
     return previous;
+}
+void FUICommandList::ResetChord(const std::string& name) { if (const auto* command = Find(name)) Rebind(name, command->DefaultChord); }
+void FUICommandList::ResetAllChords() {
+    saved.clear();
+    for (auto& [name, command] : commands) command.Chord = command.DefaultChord;
+    if (OnChordsChanged) OnChordsChanged();
+}
+std::vector<const FUICommand*> FUICommandList::Ordered() const {
+    std::vector<const FUICommand*> result;
+    for (const auto& name : order) result.push_back(&commands.at(name));
+    return result;
 }
 FJson FUICommandList::SaveChords() const {
     FJson json = FJson::Object();
@@ -98,7 +86,7 @@ void FUICommandList::LoadChords(const FJson& json) {
     saved.clear();
     for (const auto& [name, value] : json.Items()) saved[name] = FKeyChord::Parse(value.AsString());
     for (auto& [name, command] : commands) command.Chord = command.DefaultChord;
-    for (const auto& [name, chord] : saved) Rebind(name, chord);
+    for (const auto& [name, chord] : saved) if (auto* command = Find(name)) command->Chord = chord;
 }
 void FUICommandList::AddToConsole() const {
     for (const auto& [name, command] : commands) {

@@ -80,3 +80,29 @@
 - Fizyka: drzewo AABB, usypianie, kapsuły i złącza.
 - Rdzeń: profiler, graf zadań, alokatory, konsola, timery i obserwator plików.
 - Nowa kamera nie zasłania już widoku własną ikoną od środka.
+
+## Klasy UserWidget, nowy wygląd i klawisze
+
+- Każda zakładka HudEditora jest klasą dziedziczącą po `UserWidget`. Nowa zakładka dostaje pliki C++
+  w `Engine/Content/UI`, a zmiana jej nazwy zmienia klasę, pliki i akcje.
+- `InitHud` czyta `hud.hud` raz do pamięci. `CreateWidget<T>()` i `CreateWidget("Klasa")` tworzą z niej
+  obiekt dokładnej klasy i łączą pola `BppProperty(BindWidget)`.
+- Format v1707 przechowuje klasy widgetów. Nazwy dla edytora są w pliku `.names` obok.
+- Nowy wygląd całego edytora: pasek narzędzi, outliner ze szczegółami, przeglądarka plików, menu i okna.
+- Settings: siedem stron z wyszukiwarką, zapis do `Engine/Config/Studio.json`.
+- Key Bindings: zmiana każdego skrótu, wykrywanie konfliktów, zapis do `Engine/Config/KeyBindings.json`.
+- Programy testowe są w `Binaries/Tests`, DLL w `Binaries`, a biblioteki importowe w `Binaries/Lib`.
+- Widok sceny: tryby Lit, Unlit i Normals, ekspozycja, światło otoczenia, wyłączane FXAA i wybór VSync.
+
+## LOD, Edit Mode, ikony i pliki HUD
+
+- Siatki: do 8 poziomów szczegółowości z nowymi wierzchołkami, przygotowanie w tle i pamięć podręczna na dysku.
+- Tekstury: plik `.bc7` w wersji 2 ma wszystkie mniejsze rozmiary, a na karcie są tylko potrzebne. Stare pliki nadal działają.
+- Occlusion culling, dokładniejsze pomijanie obiektów poza widokiem i wysyłanie tylko zmienionych siatek.
+- Tab włącza Edit Mode: wierzchołki, krawędzie, ściany i ponad 20 narzędzi. Zmienione siatki zapisują się w scenie
+  (`BPP_SCENE_2`), a starsze sceny nadal się otwierają.
+- Obiekty: łączenie, kopie w rzędzie, lustro, środek obiektu, opuszczanie na podłogę i wpisywanie wartości podczas ruchu.
+- Ikony to pliki PNG w `Engine/assets/icons`. Znaki z czcionki Windows usunięto.
+- HudEditor zapisuje dwa pliki: `.hud` dla silnika i `.names` z nazwami. Dodano zapis pod dowolną nazwą, ostatnie pliki,
+  zapis jednej zakładki i dodawanie zakładek z innego pliku. Silnik wczytuje wszystkie `.hud` z folderu.
+- Ścieżki plików w Core są w UTF-8, więc działają polskie znaki w nazwach.

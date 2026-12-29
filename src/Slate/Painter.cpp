@@ -1,4 +1,5 @@
 #include "Slate/Painter.hpp"
+#include "Slate/Icons.hpp"
 #include "PWidget/TextEdit.hpp"
 #include <chrono>
 #include <cmath>
@@ -183,6 +184,13 @@ void FPainter::Circle(glm::vec2 center, float radius, glm::vec4 color) {
     FilledShape(RoundedPath({center.x - radius, center.y - radius, radius * 2, radius * 2}, radius), color);
 }
 void FPainter::Chevron(glm::vec2 c, float size, int direction, glm::vec4 color) {
+    static const std::string names[] = {"chevron_right", "chevron_down", "chevron_left", "chevron_up"};
+    if (const auto& name = names[direction & 3]; FIconAtlas::Get().Has(name)) {
+        // The arrow takes a little more than half of its picture.
+        const float side = std::round(size * 2);
+        Icon({c.x - side * .5f, c.y - side * .5f, side, side}, name, color);
+        return;
+    }
     const float h = size * 0.5f, q = size * 0.28f;
     if (direction == 0) Polyline({{c.x - q, c.y - h}, {c.x + q, c.y}, {c.x - q, c.y + h}}, 1.6f, color);
     else if (direction == 1) Polyline({{c.x - h, c.y - q}, {c.x, c.y + q}, {c.x + h, c.y - q}}, 1.6f, color);

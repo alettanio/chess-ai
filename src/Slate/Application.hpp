@@ -34,8 +34,8 @@ public:
     /** Keys that no widget used, for example shortcuts of a command list. */
     std::function<bool(const FKeyEvent&)> OnUnhandledKey;
 
-    /** @brief Only widgets with IDs in this range react. Used for modal windows. */
-    void SetInputRange(uint32_t first, uint32_t last);
+    /** @brief Only layers with at least this Z order react. A modal window passes its own order. */
+    void SetInputLayer(int32_t lowest = INT32_MIN);
     void SetFocus(Widget* widget, bool fromKeyboard = false);
     void ClearFocus() { SetFocus(nullptr); }
     bool FocusNext(bool backwards);
@@ -62,8 +62,8 @@ private:
     Viewport& viewport;
     HWND window;
     std::unordered_map<Widget*, Location> locations;
-    uint64_t revision = UINT64_MAX;
-    uint32_t firstId = 0, lastId = UINT32_MAX;
+    uint64_t revision = UINT64_MAX, iconRevision = 0;
+    int32_t lowestLayer = INT32_MIN;
     Widget *hovered = nullptr, *captured = nullptr, *focused = nullptr, *dragSource = nullptr, *dropTarget = nullptr;
     FVector2D mouse, dragStart, clickPosition;
     double clickTime = -1, hoverTime = 0;
@@ -77,7 +77,8 @@ private:
     void Synchronize();
     bool RouteKey(const FKeyEvent& event);
     SWidget* Node(Widget* widget) const;
-    bool Accepts(const SWidget& node) const;
+    bool Accepts(const SLayer& layer, const SWidget& node) const;
+    bool Accepts(Widget* widget) const;
     Widget* Hit(const SLayer& layer, size_t index, FVector2D position) const;
     FPointerEvent PointerFor(const SWidget& node, FVector2D position, int button, float wheel = 0) const;
     Widget* Parent(Widget* widget) const;

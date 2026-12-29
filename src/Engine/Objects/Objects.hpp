@@ -37,6 +37,13 @@ struct alignas(16) ObjectData {
 };
 static_assert(sizeof(ObjectData) == 48, "ObjectData must match std430 shader layout");
 
+/** Box around the mesh of an object in local units, read by the culling passes. */
+struct ObjectBounds {
+    glm::vec3 low{0.f}; uint32_t turnsToCamera = 0;   ///< Icons turn to the camera, so only their radius is used.
+    glm::vec3 high{0.f}; uint32_t padding = 0;
+};
+static_assert(sizeof(ObjectBounds) == 32, "ObjectBounds must match std430 shader layout");
+
 /** GPU buffers used for vertices, indices, and indirect object data. */
 struct BPP_ENGINE ObjectBuffers {
     /** Vertex buffers owned by this set. */
@@ -47,7 +54,7 @@ struct BPP_ENGINE ObjectBuffers {
     std::array<VkDeviceMemory, 4> vertexBuffersMemory{};
     /** Device memory backing the index buffers. */
     std::array<VkDeviceMemory, 4> indexBuffersMemory{};
-    /** Buffer containing indirect draw commands and object data. */
+    /** Buffer containing object data and levels of detail. */
     VkBuffer ObjectDataBuffer = VK_NULL_HANDLE;
     /** Device memory backing ObjectDataBuffer. */
     VkDeviceMemory ObjectDataBufferMemory = VK_NULL_HANDLE;
@@ -61,6 +68,9 @@ struct BPP_ENGINE ObjectBuffers {
     VkDeviceSize lodOffset = 0;
     /** Current object data. Copied to the region of a frame when the frame begins. */
     std::vector<ObjectData> objectData;
+    /** One box per object, copied together with the object data. */
+    std::vector<ObjectBounds> bounds;
+    VkDeviceSize boundsOffset = 0;
     std::vector<Vertex_hud> hudVertexData;
     std::vector<uint16_t> hudIndexData;
     std::array<uint32_t, FrameSlots> hudIndexCounts{};
@@ -70,6 +80,24 @@ struct BPP_ENGINE ObjectBuffers {
     VkDeviceMemory stagingMemory{};
     VkDeviceSize stagingCapacity{},vertexCapacity{},indexCapacity{},objectCapacity{};
     void *stagingMap{}, *objectMap{};
+    /** Written by the GPU: three draw commands per object, then one state value per object. See compute.comp. */
+    VkBuffer drawBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory drawMemory = VK_NULL_HANDLE;
+    VkDeviceSize drawCapacity = 0, stateOffset = 0;
+    /** The state belongs to other objects and has to be cleared. */
+    bool stateChanged = false;
+    /** Counters of the culling pass, one block of StatsStride bytes per frame. */
+    VkBuffer statsBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory statsMemory = VK_NULL_HANDLE;
+    VkDeviceSize statsCapacity = 0;
+    void* statsMap = nullptr;
+    static constexpr VkDeviceSize StatsStride = 256;
+    /** Where the mesh of every object lies in the vertex and index buffer. */
+    struct FPlace { uint32_t vertex = 0, index = 0, vertices = 0, indices = 0; bool own = false; };
+    std::vector<FPlace> places;
+    /** Texture repeats per local unit of every object. */
+    std::vector<float> textureDensity;
+    uint64_t fullTriangles = 0;
     /** Interface buffers use the slots 1 to FrameSlots of vertexBuffers and indexBuffers. */
     std::array<void*, FrameSlots> hudVertices{}, hudIndices{};
     /** @brief Reserve coherent upload storage on the render thread. */
@@ -105,6 +133,8 @@ public:
     DrawIndexedIndirectCommand infocommand{};
     uint32_t offsetofverites = 0;
     uint32_t offsetofindices = 0;
+    /** The mesh changes every frame at the moment (Edit Mode). It is drawn as it is, without levels of detail. */
+    bool editing = false;
 
     BPP_ENGINE void AddCube(glm::vec3 position, float size = 0.5f);
 };

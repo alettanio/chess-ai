@@ -5,7 +5,6 @@ std::function<void(const std::string&)> editCommit;
 BPP::FTextCursor editCursor{};
 BPP::FTextEditor textEditor;
 
-std::string filePath = kDefaultHudSavePath;
 std::vector<EditorNode> savedNodes;           ///< Document as stored on disk.
 std::unordered_map<std::string, bool> sections;
 std::string propFilter, treeFilter, expandedColor;
@@ -46,9 +45,11 @@ void CommitInlineEdit() {
     if (commit) commit(text);
     else if (key == "newTab") AddWindow(SanitizeWidgetName(text));
     else if (key == "renameTab") {
-        if (auto* root = FindNode(PopupLayouts::Base(namingPage)); root && !text.empty()) { root->name = SanitizeWidgetName(text); revealTab = true; }
-    } else if (key == "nodeName") { if (auto* n = FindNode(selectedNodeId)) n->name = SanitizeWidgetName(text); }
-    else if (key == "saveAs" && !text.empty()) SaveAs(text);
+        RenamePage(namingPage, text);
+    } else if (key == "nodeName") {
+        if (IsPageRoot(selectedNodeId)) RenamePage(PageOfRoot(selectedNodeId), text);
+        else if (auto* n = FindNode(selectedNodeId)) n->name = UniqueName(SanitizeWidgetName(text), n->id);
+    }
     hudDirty = true;
 }
 /** @brief Text with a visible caret, cut so that the caret stays inside the field. */
@@ -175,6 +176,19 @@ void PickFont() {
         for (const auto id : selection) if (auto* n = FindNode(id)) n->fontPath = file;
     }, false);
 }
+/** @brief Files of Engine/assets/icons. */
+void PickIcon() {
+    std::vector<PickerItem> items;
+    const auto choose = [this](const std::string& name) {
+        for (const auto id : selection) if (auto* n = FindNode(id)) {
+            const auto* type = BPP::FindWidgetClass(WidgetTypeToMarker(n->type));
+            if (type && type->FindProperty("Icon")) SetProperty(*n, "Icon", BppValue(name));
+        }
+    };
+    items.push_back({"<none>", "", [choose] { choose(""); }});
+    for (const auto& name : BPP::Slate::FIconAtlas::Get().Names()) items.push_back({name, "Engine/assets/icons/" + name + ".png", [choose, name] { choose(name); }});
+    OpenPicker("Icon", std::move(items));
+}
 void PickTexture() {
     PickFiles("Texture", "Engine/assets/texture", {".bc7"}, [this](const std::string& file) {
         for (const auto id : selection) if (auto* n = FindNode(id); n && n->type == WidgetType::Image) n->resourceName = file.empty() ? "" : "Engine/assets/texture/" + file;
@@ -182,26 +196,13 @@ void PickTexture() {
 }
 
 // ---- Documents -------------------------------------------------------------
-bool IsModified() const { return !std::equal(nodes.begin(), nodes.end(), savedNodes.begin(), savedNodes.end(), Same); }
+bool IsModified() const { return !SamePages(pages, savedPages) || !std::equal(nodes.begin(), nodes.end(), savedNodes.begin(), savedNodes.end(), Same); }
 /** @brief Ask before unsaved work is lost. Returns false when the user cancels. */
 bool ConfirmDiscard() {
     CommitInlineEdit();
     if (!IsModified() || !GController.EnginePtr) return true;
     const int answer = MessageBoxW(GController.EnginePtr->window, L"Save changes to the current HUD?", L"BPP HUD Editor", MB_YESNOCANCEL | MB_ICONQUESTION);
     return answer == IDNO || (answer == IDYES && SaveToFile(filePath));
-}
-void PickFile() {
-    PickFiles("Open HUD", std::filesystem::path(kDefaultHudSavePath).parent_path(), {".hud"}, [this](const std::string& file) {
-        const auto path = (std::filesystem::path(kDefaultHudSavePath).parent_path() / file).generic_string();
-        if (LoadFromFile(path)) filePath = path;
-        else statusMessage = "Cannot open " + file;
-    }, false);
-}
-void SaveAs(std::string name) {
-    if (name.find_first_of("\\/:*?\"<>|") != std::string::npos) { statusMessage = "Invalid file name"; return; }
-    const auto path = (std::filesystem::path(kDefaultHudSavePath).parent_path() / (name + ".hud")).generic_string();
-    if (path != filePath && std::filesystem::exists(path)) { statusMessage = name + ".hud already exists"; return; }
-    if (SaveToFile(path)) filePath = path;
 }
 void NewDocument() {
     nodes.clear();
@@ -210,13 +211,21 @@ void NewDocument() {
     SelectAll({});
     collapsed.clear();
     page = 0;
+    pages.clear();
+    savedClasses.clear();
     nextNodeId = 2;
+    // A HUD starts with one class and a canvas for its widgets.
+    AddWindow("HUD");
+    CreateWidget(WidgetType::CanvasPanel, 0, 0, 0);
+    Select(0, false);
+    past.clear();
     // The name of the next save must not replace the file that was open.
-    filePath = (std::filesystem::path(kDefaultHudSavePath).parent_path() / "untitled.hud").generic_string();
-    for (int i = 2; std::filesystem::exists(filePath); ++i) filePath = (std::filesystem::path(kDefaultHudSavePath).parent_path() / ("untitled" + std::to_string(i) + ".hud")).generic_string();
+    filePath = (HudFolder() / "untitled.hud").generic_string();
+    for (int i = 2; std::filesystem::exists(filePath); ++i) filePath = (HudFolder() / ("untitled" + std::to_string(i) + ".hud")).generic_string();
     ComputeAllNodeRects();
     baseline = Current();
-    savedNodes.clear();
+    savedNodes = nodes;
+    savedPages = pages;
     ZoomToFit();
     statusMessage = "New HUD";
 }
@@ -250,7 +259,9 @@ void HandleKey(const BPP::FKeyEvent& event) {
     }
     if (event.Ctrl && !event.Alt) {
         switch (event.Key) {
-            case 'S': if (!event.Repeat) SaveToFile(filePath); return;
+            case 'S': if (event.Repeat) return; if (event.Shift) AskSaveAs(); else SaveToFile(filePath); return;
+            case 'O': if (!event.Repeat) AskOpen(); return;
+            case 'N': if (!event.Repeat && ConfirmDiscard()) NewDocument(); return;
             case 'Z': History(event.Shift); return;
             case 'Y': History(true); return;
             case 'C': Copy(); return;

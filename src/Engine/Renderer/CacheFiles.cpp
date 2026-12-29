@@ -1,4 +1,5 @@
 #include "Engine/Renderer/CacheFiles.hpp"
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,11 @@ namespace {
 constexpr char Folder[] = "build/Cache";
 struct Header { uint32_t magic = 0x43505042, version = 1; uint64_t key = 0, bytes = 0, check = 0; };
 
+uint64_t Check(const char* data, size_t bytes) {
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < bytes; ++i) hash = (hash ^ static_cast<unsigned char>(data[i])) * 0x100000001B3ull;
+    return hash;
+}
 // The driver, its version and the device decide whether compiled pipelines can be used.
 uint64_t DeviceKey(VkPhysicalDevice physical) {
     VkPhysicalDeviceProperties p{};
@@ -31,14 +37,14 @@ bool Load(const std::string& name, uint64_t key, std::vector<char>& data) {
     if (size < sizeof header || !file.read(reinterpret_cast<char*>(&header), sizeof header)) return false;
     if (header.magic != Header{}.magic || header.version != Header{}.version || header.key != key || header.bytes != size - sizeof header) return false;
     std::vector<char> content(size_t(header.bytes));
-    if (!file.read(content.data(), std::streamsize(content.size())) || Hash({content.begin(), content.end()}) != header.check) return false;
+    if (!file.read(content.data(), std::streamsize(content.size())) || Check(content.data(), content.size()) != header.check) return false;
     data = std::move(content);
     return true;
 }
 bool Save(const std::string& name, uint64_t key, const void* data, size_t bytes) {
     std::error_code ec;
-    fs::create_directories(Folder, ec);
     const auto target = fs::path(Folder) / name;
+    fs::create_directories(target.parent_path(), ec);
     auto temporary = target;
     temporary += ".tmp";
     {
@@ -46,7 +52,7 @@ bool Save(const std::string& name, uint64_t key, const void* data, size_t bytes)
         Header header;
         header.key = key;
         header.bytes = bytes;
-        header.check = Hash({static_cast<const char*>(data), bytes});
+        header.check = Check(static_cast<const char*>(data), bytes);
         file.write(reinterpret_cast<const char*>(&header), sizeof header);
         file.write(static_cast<const char*>(data), std::streamsize(bytes));
         if (!file) return false;
@@ -54,6 +60,25 @@ bool Save(const std::string& name, uint64_t key, const void* data, size_t bytes)
     fs::rename(temporary, target, ec);
     if (ec) { std::error_code ignored; fs::remove(temporary, ignored); }
     return !ec;
+}
+void Trim(const std::string& folder, uint64_t bytes) {
+    struct Entry { fs::path path; fs::file_time_type time; uint64_t size; };
+    std::vector<Entry> files;
+    uint64_t sum = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::path(Folder) / folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code ignored;
+        if (!it->is_regular_file(ignored)) continue;
+        files.push_back({it->path(), it->last_write_time(ignored), it->file_size(ignored)});
+        sum += files.back().size;
+    }
+    if (sum <= bytes) return;
+    std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.time < b.time; });
+    for (const auto& file : files) {
+        if (sum <= bytes * 3 / 4) break;
+        std::error_code ignored;
+        if (fs::remove(file.path, ignored)) sum -= file.size;
+    }
 }
 VkPipelineCache LoadPipelines(VkDevice device, VkPhysicalDevice physical) {
     std::vector<char> data;

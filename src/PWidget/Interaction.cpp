@@ -10,6 +10,7 @@ bool Widget::Broadcast(EHudEventSlot slot) {
 }
 
 // ---- Button ----------------------------------------------------------------
+static constexpr float IconGap = 8.0f;
 FMulticastDelegate* Button::FindEvent(EHudEventSlot slot) {
     switch (slot) {
         case EHudEventSlot::OnClicked: return &OnClicked;
@@ -21,11 +22,24 @@ FMulticastDelegate* Button::FindEvent(EHudEventSlot slot) {
     }
 }
 FVector2D Button::ComputeDesiredSize() const {
-    if (const auto* child = GetContent()) {
-        const auto size = child->ComputeDesiredSize();
-        return {size.X + 16.0f, size.Y + 8.0f};
-    }
-    return {100.0f, 32.0f};
+    const auto* child = GetContent();
+    if (!child && Icon.empty()) return {100.0f, 32.0f};
+    auto size = child ? child->ComputeDesiredSize() : FVector2D{};
+    if (!Icon.empty()) size = {size.X + IconSize + (child ? IconGap : 0.0f), std::max(size.Y, IconSize)};
+    return {size.X + ContentPadding.Left + ContentPadding.Right, size.Y + ContentPadding.Top + ContentPadding.Bottom};
+}
+void Button::ContentRects(FVector2D size, FVector2D desired, FRect& icon, FRect& content) const {
+    const FRect cell{0.0f, 0.0f, size.X, size.Y};
+    icon = {};
+    content = AlignInCell(cell, ContentPadding, ContentHorizontal, ContentVertical, desired);
+    if (Icon.empty()) return;
+    // The icon and the child are aligned together.
+    const bool alone = !GetContent();
+    const float space = IconSize + (alone ? 0.0f : IconGap);
+    const auto both = AlignInCell(cell, ContentPadding, alone && ContentHorizontal == EHorizontalAlignment::HAlign_Fill ? EHorizontalAlignment::HAlign_Center : ContentHorizontal, EVerticalAlignment::VAlign_Fill, {desired.X + space, desired.Y});
+    icon = {both.X, both.Y + (both.Height - IconSize) * 0.5f, IconSize, IconSize};
+    content.X = both.X + space;
+    content.Width = std::max(0.0f, both.Width - space);
 }
 FReply Button::OnMouseButtonDown(const FPointerEvent& event) {
     if (event.Button != 0) return FReply::Unhandled();
@@ -80,6 +94,7 @@ FVector2D ComboBoxString::ComputeDesiredSize() const {
     font.Size = FontSize;
     float width = MeasureTextWidth(Placeholder, font);
     for (int32 i = 0; i < Options.num(); ++i) width = std::max(width, MeasureTextWidth(Options[i], font));
+    if (!OptionIcons.empty()) width += 22.0f;
     return {width + ContentPadding.Left + ContentPadding.Right + (bHasDownArrow ? 24.0f : 0.0f), FontSize + 12.0f};
 }
 FReply ComboBoxString::OnMouseButtonDown(const FPointerEvent& event) {
@@ -128,10 +143,10 @@ std::string EditableTextBox::DisplayText() const { return bIsPassword ? std::str
 FVector2D EditableTextBox::ComputeDesiredSize() const {
     const auto font = TextFont();
     const float width = MeasureTextWidth(Text.empty() ? HintText : DisplayText(), font);
-    return {std::max({MinimumDesiredWidth, 100.0f, width + Padding.Left + Padding.Right + 4.0f}), font.Size * 1.35f + Padding.Top + Padding.Bottom};
+    return {std::max({MinimumDesiredWidth, 100.0f, width + TextLeft() + Padding.Right + 4.0f}), font.Size * 1.35f + Padding.Top + Padding.Bottom};
 }
 size_t EditableTextBox::TextPositionAt(const FPointerEvent& event) const {
-    const auto position = PositionAt(DisplayText(), TextFont(), event.Local().X - Padding.Left + TextScroll);
+    const auto position = PositionAt(DisplayText(), TextFont(), event.Local().X - TextLeft() + TextScroll);
     if (!bIsPassword) return position;
     // One star stands for one character, which may use several bytes.
     size_t byte = 0;

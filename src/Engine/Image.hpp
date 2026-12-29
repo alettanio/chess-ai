@@ -42,6 +42,7 @@ struct ImageRecord {
     uint32      width  = 0;
     uint32      height = 0;
     VkFormat    format = VK_FORMAT_UNDEFINED;
+    uint32      mips   = 1;
 };
 
 /// Image waiting for deferred destruction (frames in flight may still use it).
@@ -65,7 +66,7 @@ public:
         blockBytes  = blockSize;
         vkGetPhysicalDeviceMemoryProperties(phys, &memProps);
 
-        // Image template: only extent and format change later.
+        // Image template: only extent, format and mip levels change later.
         imageInfo = {};
         imageInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType     = VK_IMAGE_TYPE_2D;
@@ -92,9 +93,9 @@ public:
     }
 
     // Creates an image and returns a stable handle (= index = bindless texture ID).
-    uint32 create(uint32 w, uint32 h, VkFormat fmt) {
+    uint32 create(uint32 w, uint32 h, VkFormat fmt, uint32 mips = 1) {
         ImageRecord rec;
-        if (!make(w, h, fmt, rec)) return INVALID_IMAGE;
+        if (!make(w, h, fmt, rec, mips)) return INVALID_IMAGE;
         const uint32 handle = takeSlot();
         if (handle == INVALID_IMAGE) {
             destroyResources(rec.image, rec.view, rec.alloc);
@@ -105,10 +106,10 @@ public:
     }
 
     // Replaces the image under the same handle. The old one is destroyed with a delay.
-    bool recreate(uint32 handle, uint32 w, uint32 h, VkFormat fmt, uint64_t frame) {
+    bool recreate(uint32 handle, uint32 w, uint32 h, VkFormat fmt, uint64_t frame, uint32 mips = 1) {
         if (!isValid(handle)) return false;
         ImageRecord nr;
-        if (!make(w, h, fmt, nr)) return false;
+        if (!make(w, h, fmt, nr, mips)) return false;
         ImageRecord& old = records[I(handle)];
         pushRetired(old, INVALID_IMAGE, frame);   // slot stays alive
         old = nr;
@@ -249,7 +250,9 @@ private:
         release(a);
     }
 
-    bool make(uint32 w, uint32 h, VkFormat fmt, ImageRecord& out) {
+    bool make(uint32 w, uint32 h, VkFormat fmt, ImageRecord& out, uint32 mips) {
+        imageInfo.mipLevels     = mips;
+        viewInfo.subresourceRange.levelCount = mips;
         imageInfo.extent.width  = w;
         imageInfo.extent.height = h;
         imageInfo.format        = fmt;
@@ -284,7 +287,7 @@ private:
             return false;
         }
         out.image = img; out.view = v; out.alloc = a;
-        out.width = w; out.height = h; out.format = fmt;
+        out.width = w; out.height = h; out.format = fmt; out.mips = mips;
         return true;
     }
 

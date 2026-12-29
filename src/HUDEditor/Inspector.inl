@@ -195,6 +195,22 @@ void Inspector::Identity() {
                 editing ? UiCol(30, 58, 96) : field, z + 2, [current = node.name] { GEditor.StartInlineEdit("nodeName", current, false); }, 11, false, editing ? &active : &line);
         }
         y += 26;
+        if (!GEditor.IsPageRoot(id)) {
+            // As in Unreal: a variable can be used by C++ code, any other name exists only in this editor.
+            const bool bound = GEditor.IsBoundName(node), variable = bound || node.data.bIsVariable;
+            if (Visible()) {
+                Caption("Is Variable");
+                b.UiButton({x + LabelWidth(), y, width - LabelWidth(), rowHeight}, bound ? "Yes, bound by the C++ class" : variable ? "Yes, C++ can find it by name" : "No, name only for the editor", variable ? UiCol(32, 90, 96) : control, z + 2, [] {
+                    GEditor.CommitInlineEdit();
+                    const auto* first = GEditor.FindNode(GEditor.selectedNodeId);
+                    const bool next = first && !first->data.bIsVariable;
+                    for (const auto selected : GEditor.selection) if (auto* n = GEditor.FindNode(selected)) n->data.bIsVariable = next;
+                    GEditor.Track();
+                    GEditor.hudDirty = true;
+                }, 11, false, &line);
+            }
+            y += 26;
+        }
         if (Visible()) {
             const float half = std::floor(width / 2);
             b.UiButton({x, y, half - 2, rowHeight}, node.locked ? "Locked" : "Unlocked", node.locked ? UiCol(150, 96, 34) : control, z + 2, [] { GEditor.ToggleSelected(&EditorNode::locked); }, 11, true, &line);
@@ -253,8 +269,8 @@ void Inspector::Slot() {
 }
 void Inspector::CanvasLayout() {
     if (!GEditor.UsesCanvasSlot(node) || !Section("Layout")) return;
-    Number("Position X", "posX", node.pos.X, 10, [](EditorNode& n, float v) { GEditor.SetOffset(n, v, n.pos.Y); }, true, 1);
-    Number("Position Y", "posY", node.pos.Y, 10, [](EditorNode& n, float v) { GEditor.SetOffset(n, n.pos.X, v); }, true, 1);
+    Number("Position X", "posX", node.pos.X, 10, [](EditorNode& n, float v) { n.pos.X = v; }, true, 1);
+    Number("Position Y", "posY", node.pos.Y, 10, [](EditorNode& n, float v) { n.pos.Y = v; }, true, 1);
     if (!node.data.bAutoSize) {
         Number("Width", "sizeW", node.designRect.Width, 10, [](EditorNode& n, float v) { GEditor.SetWidgetSize(n, v, n.designRect.Height); }, true, 1);
         Number("Height", "sizeH", node.designRect.Height, 10, [](EditorNode& n, float v) { GEditor.SetWidgetSize(n, n.designRect.Width, v); }, true, 1);
@@ -449,7 +465,10 @@ void Inspector::ClassProperties() {
                     if (p.Kind == K::List) Note("Separate items with \\n");
                     break;
                 }
-                default: Text(p.Name, key, value.AsString(), asText); break;
+                default:
+                    Text(p.Name, key, value.AsString(), asText);
+                    if (p.Name == "Icon") Wide("Choose icon...", control, [] { GEditor.CommitInlineEdit(); GEditor.PickIcon(); });
+                    break;
             }
         }
         if (GEditor.propFilter.empty() && open) {

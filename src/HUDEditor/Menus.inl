@@ -55,8 +55,12 @@ void PickFunction(uint32_t nodeId, uint8_t slot) {
     for (const auto& fn : GFunctions.All()) {
         std::string signature;
         for (const auto& p : fn.params) signature += (signature.empty() ? "" : ", ") + std::string(BppTypeName(p.type)) + " " + p.name;
-        if (fn.opens == "Custom") for (const auto index : Pages()) if (index >= PopupLayouts::Tabs)
-            items.push_back({"Open window: " + Title(index), fn.cls + "." + fn.name, [=] { bind(fn.cls, fn.name, {BppValue(int32_t(index - PopupLayouts::Tabs))}); }});
+        if (fn.opens == "Custom") {
+            for (size_t index = 1; index < pages.size(); ++index)
+                items.push_back({"Open window: " + pages[index].Name, fn.cls + "." + fn.name, [=, target = pages[index].ClassName] { bind(fn.cls, fn.name, {BppValue(target)}); }});
+            for (const auto& target : ClassesOfOtherFiles())
+                items.push_back({"Open window: " + target, fn.cls + "." + fn.name + "  (in another .hud file)", [=] { bind(fn.cls, fn.name, {BppValue(target)}); }});
+        }
         const auto detail = (fn.category.empty() ? "" : "[" + fn.category + "]  ") + fn.tooltip;
         items.push_back({fn.cls + "." + fn.name + "(" + signature + ")", detail, [=] {
             std::vector<BppValue> args;
@@ -115,10 +119,14 @@ std::vector<ContextMenuItem> AlignmentMenu() {
 std::vector<ContextMenuItem> FileMenu() {
     std::vector<ContextMenuItem> items;
     items.push_back(Command("Save", "Ctrl+S", [this] { SaveToFile(filePath); }));
-    items.push_back(Command("Save as...", "", [this] { StartInlineEdit("saveAs", std::filesystem::path(filePath).stem().string(), false); }));
-    items.push_back(Command("Open...", "", [this] { if (ConfirmDiscard()) PickFile(); }));
-    items.push_back(Command("New", "", [this] { if (ConfirmDiscard()) NewDocument(); }));
+    items.push_back(Command("Save as...", "Ctrl+Shift+S", [this] { AskSaveAs(); }));
+    items.push_back(Command("Save a copy...", "", [this] { SaveCopy(AskForFile(true, L"Save a copy", L"copy.hud")); }));
+    items.push_back(Command("Open...", "Ctrl+O", [this] { AskOpen(); }));
+    items.push_back(Command("New", "Ctrl+N", [this] { if (ConfirmDiscard()) NewDocument(); }));
     items.push_back(Command("Reload from disk", "", [this] { if (ConfirmDiscard()) LoadFromFile(filePath); }));
+    items.push_back(Command("Save this tab as a file...", "", [this] { ExportPage(page, AskForFile(true, L"Save this tab as a file", std::filesystem::path(pages.at(page).ClassName + ".hud").wstring())); }));
+    items.push_back(Command("Add tabs from a file...", "", [this] { ImportPages(AskForFile(false, L"Add tabs from a file")); }));
+    for (const auto& file : recentFiles) if (file != filePath) items.push_back(Command("Recent: " + file, "", [this, file] { if (ConfirmDiscard()) Open(file); }));
     return items;
 }
 

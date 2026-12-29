@@ -1,225 +1,421 @@
+// Window, pages and input of the scene editor.
 #include "App/StudioUI.hpp"
+#include "App/EditorHud.hpp"
+#include "App/UI/MainHud.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
+#include "SceneEditor/MeshEdit.hpp"
 #include "Slate/Animation.hpp"
-#include "Slate/Notifications.hpp"
-#include "App/SceneFile.hpp"
-#include "App/EditorHud.hpp"
-#include "App/PopupLayouts.hpp"
 #include <algorithm>
+#include <stdexcept>
 #include <thread>
-#include <cmath>
-#include <iomanip>
-#include <sstream>
-#include <system_error>
 using namespace EditorHud;
 using namespace BPP::SceneEditor;
+using BPP::UserWidget;
+
 namespace {
-std::string number(float v){std::ostringstream s;s<<std::fixed<<std::setprecision(2)<<v;return s.str();}
-std::string shortText(std::string s,size_t max){if(s.size()>max)s=s.substr(0,max-3)+"...";return s;}
-float linear(float s){return s<=.04045f?s/12.92f:std::pow((s+.055f)/1.055f,2.4f);}
-BPP::FLinearColor rgb(int r,int g,int b){return {linear(r/255.f),linear(g/255.f),linear(b/255.f),1.f};}
-BPP::FLinearColor back(bool active){return active?rgb(38,93,95):rgb(42,49,59);}
-Transform fieldKind(int i){return i<3?Transform::Move:i<6?Transform::Rotate:Transform::Scale;}
-float fieldValue(const ObjectData& d,int n){return n<3?d.position[n]:n<6?d.rotation[n-3]:d.scale[n-6];}
+constexpr const char* SettingsFile = "Engine/Config/Studio.json";
+constexpr const char* KeysFile = "Engine/Config/KeyBindings.json";
 }
-StudioUI::StudioUI(BppEngine& e,BPP::HudDraw& h,Scene& s):engine(e),hud(h),scene(s),slate(BPP::Viewport::Get(),e.window),console(slate){
-    for(size_t i=0;i<hud.widgetIds.size()&&i<hud.allWidgets.size();++i)widgets[hud.widgetIds[i]]=hud.allWidgets[i].get();
-    if(!scene.objects.empty())textures["@default"]=scene.objects.front().data.texturePair;
-    assetRoot=std::filesystem::absolute("Engine/Content").lexically_normal();assetPath=assetRoot;ReloadAssets();
-    FUiHitTreeBuilder::ClearPublishedTree();
+StudioUI* StudioUI::current = nullptr;
+
+StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), edit(s), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
+    current = this;
+    if (!scene.objects.empty()) textures["@default"] = scene.objects.front().data.texturePair;
+    assetRoot = std::filesystem::absolute("Engine/Content").lexically_normal();
+    assetPath = assetRoot;
     // From now on buttons loaded from hud.hud call the methods of this object.
-    BPP::FHudReflection::BindInstance("StudioUI",this);
-    input.BindMouseButton(EKeys::LeftMouseButton,IE_Pressed,this,&StudioUI::LeftClick);
-    input.BindMouseButton(EKeys::RightMouseButton,IE_Pressed,this,&StudioUI::RightClick);
-    input.BindMouseButton(EKeys::MiddleMouseButton,IE_Pressed,[this](int32_t x,int32_t y){if(tool==Tool::None&&scene.preview<0&&InViewport({x,y})&&menu==Menu::None&&scene.mode==Transform::None){middle=true;lastMouse={x,y};SetCapture(engine.window);}});
-    input.BindMouseButton(EKeys::MiddleMouseButton,IE_Released,[this](int32_t,int32_t){if(middle){middle=false;if(GetCapture()==engine.window)ReleaseCapture();}});
-    input.BindMouseButton(EKeys::LeftMouseButton,IE_Released,[this](int32_t x,int32_t y){LeftRelease(x,y);});
-    input.BindMouseMove(this,&StudioUI::MouseMove);input.BindMouseWheel(this,&StudioUI::Wheel);
+    BPP::FHudReflection::BindInstance("StudioUI", this);
     MapCommands();
-    Resize();Refresh();
-}
-StudioUI::~StudioUI(){for(const auto& name:consoleCommands)FConsole::Get().RemoveCommand(name);for(auto& [id,widget]:widgets)BPP::Slate::FWidgetAnimator::Get().StopAll(widget);BPP::FHudReflection::UnbindInstance("StudioUI");FUiHitTreeBuilder::ClearPublishedTree();if(GetCapture()==engine.window)ReleaseCapture();}
-void StudioUI::Resize(){
-    auto e=engine.swapChainExtent;engine.editorViewport={{dockLeft?PanelWidth:0,TitleHeight},{std::max(1u,e.width>PanelWidth?e.width-PanelWidth:1u),std::max(1u,e.height>TitleHeight+StatusHeight+(drawer?DrawerHeight:0)?e.height-TitleHeight-StatusHeight-(drawer?DrawerHeight:0):1u)}};
-    // Docking changes the viewport and all associated HUD hit boxes together.
-    for(auto& [id,widget]:widgets){
-        bool inspector=(id>=16&&id<=18)||id==SceneCount||id==TransformName||id==ObjectPage||
-            (id>=50&&id<=72)||(id>=130&&id<=152)||(id>=ObjectRowBase&&id<ObjectRowBase+2*ObjectRows)||
-            (id>=FieldRowBase&&id<FieldRowBase+18);
-        bool inView=id==14||id==15||id==Path||id==Page||(id>=DrawerFirst&&id<=DrawerLast)||
-            (id>=EntryRowBase&&id<EntryRowBase+2*EntryRows);
-        if(inspector)widget->RenderTransform.Translation.X=dockLeft?float(PanelWidth)-float(e.width):0.f;
-        if(inView)widget->RenderTransform.Translation.X=float(engine.editorViewport.offset.x);
+    MapSettings();
+    if (persistent) {
+        FJson keys;
+        if (FJson::Load(KeysFile, keys)) commands.LoadChords(keys);
+        settings.Load(SettingsFile);
     }
-    iboxClear();Rect caption{{int16_t(286),0},{0,0},{int16_t(std::min(e.width,32767u)),0},{0,int16_t(TitleHeight)}};ibox(&caption,2);dirty=true;
+    commands.OnChordsChanged = [this] { chordsDirty = dirty = true; };
+    ReloadAssets();
+    if (!CreatePages()) {
+        current = nullptr;
+        BPP::FHudReflection::UnbindInstance("StudioUI");
+        throw std::runtime_error("Engine/assets/hud/hud.hud has no complete MainHud page. Run Binaries/build_hud.exe to create the default interface");
+    }
+
+    FUiHitTreeBuilder::ClearPublishedTree();
+    input.BindMouseButton(EKeys::LeftMouseButton, IE_Pressed, this, &StudioUI::LeftClick);
+    input.BindMouseButton(EKeys::LeftMouseButton, IE_Released, [this](int32_t x, int32_t y) { LeftRelease(x, y); });
+    input.BindMouseButton(EKeys::RightMouseButton, IE_Pressed, this, &StudioUI::RightClick);
+    input.BindMouseButton(EKeys::RightMouseButton, IE_Released, [this](int32_t, int32_t) { OrbitReleased(1); });
+    input.BindMouseButton(EKeys::MiddleMouseButton, IE_Pressed, [this](int32_t x, int32_t y) { OrbitPressed(0, x, y); });
+    input.BindMouseButton(EKeys::MiddleMouseButton, IE_Released, [this](int32_t, int32_t) { OrbitReleased(0); });
+    input.BindMouseMove(this, &StudioUI::MouseMove);
+    input.BindMouseWheel(this, &StudioUI::Wheel);
 }
-bool StudioUI::InViewport(glm::vec2 p) const{auto r=engine.editorViewport;return p.x>=r.offset.x&&p.y>=r.offset.y&&p.x<r.offset.x+r.extent.width&&p.y<r.offset.y+r.extent.height;}
-glm::vec2 StudioUI::Local(glm::vec2 p) const{return p-glm::vec2(engine.editorViewport.offset.x,engine.editorViewport.offset.y);}
-void StudioUI::SetText(uint32_t id,const std::string& text){auto it=widgets.find(id);if(it!=widgets.end())if(auto* w=dynamic_cast<BPP::TextBlock*>(it->second))w->SetText(text);}
-void StudioUI::SetVisible(uint32_t id,bool visible){auto it=widgets.find(id);if(it!=widgets.end())it->second->VisibilityState=!visible?BPP::Visibility::Hidden:dynamic_cast<BPP::Button*>(it->second)?BPP::Visibility::Visible:dynamic_cast<BPP::Panel*>(it->second)?BPP::Visibility::SelfHitTestInvisible:BPP::Visibility::HitTestInvisible;}
-void StudioUI::Group(uint32_t first,uint32_t last,bool visible){for(uint32_t id=first;id<=last;++id)SetVisible(static_cast<uint32_t>(id),visible);}
-void StudioUI::SetButton(uint32_t id,bool enabled,bool active){auto it=widgets.find(id);if(it!=widgets.end())if(auto* b=dynamic_cast<BPP::Button*>(it->second)){b->bIsEnabled=enabled;b->BackgroundColor=back(active); } auto label=widgets.find(static_cast<uint32_t>(id+1));if(label!=widgets.end())if(auto* t=dynamic_cast<BPP::TextBlock*>(label->second))t->ColorAndOpacity=enabled?rgb(223,230,238):rgb(94,103,114); }
-void StudioUI::CloseMenus(){menu=Menu::None;category=Category::None;dirty=true;}
-void StudioUI::BeginEdit(int f){if(scene.active<0)return;scene.Finish(false);edit=f;editText=number(fieldValue(scene.objects[scene.active].data,f));replaceEdit=true;dirty=true;}
-void StudioUI::FinishEdit(bool commit){if(edit<0)return;if(commit&&!replaceEdit){try{size_t count=0;float value=std::stof(editText,&count);if(count==editText.size()){scene.Checkpoint();scene.SetComponent(fieldKind(edit),edit%3,value);}}catch(const std::exception&){status="Invalid transform value";}}edit=-1;dirty=true;}
-void StudioUI::LeftClick(int32_t x,int32_t y){glm::vec2 p{x,y};if(scene.mode!=Transform::None){scene.Finish(false);dirty=true;return;}if(edit>=0)FinishEdit(true);
-    if(tool!=Tool::None && !(tool==Tool::Custom&&dynamic_cast<BPP::UserWidget*>(widgets.at(toolBase))) && p.y>=toolPos.y && p.y<toolPos.y+34 && p.x>=toolPos.x && p.x<toolPos.x+600){
-        dragTool=true;grab=p-toolPos;SetCapture(engine.window);return;
+StudioUI::~StudioUI() {
+    SaveSettings();
+    for (const auto& name : consoleCommands) FConsole::Get().RemoveCommand(name);
+    slate.Reset();
+    windows.clear();
+    menus.clear();
+    closed.clear();
+    main.reset();
+    BPP::FHudReflection::UnbindInstance("StudioUI");
+    FUiHitTreeBuilder::ClearPublishedTree();
+    if (GetCapture() == engine.window) ReleaseCapture();
+    current = nullptr;
+}
+void StudioUI::SaveSettings() {
+    if (persistent && settingsDirty) settings.Save(SettingsFile);
+    if (persistent && chordsDirty) {
+        std::error_code ignored;
+        std::filesystem::create_directories("Engine/Config", ignored);
+        commands.SaveChords().Save(KeysFile);
+    }
+    settingsDirty = chordsDirty = false;
+}
+
+// ---- Pages -----------------------------------------------------------------
+bool StudioUI::CreatePages() {
+    // The classes come from memory. The file was read once by InitHud.
+    auto next = BPP::CreateWidget<MainHud>();
+    if (!next || !next->MissingWidgets.empty()) return false;
+    slate.Reset();
+    windows.clear();
+    menus.clear();
+    if (main) BPP::Slate::FWidgetAnimator::Get().StopAll(main.get());
+    main = std::move(next);
+    main->AddToViewport(MainLayer);
+    Resize();
+    return true;
+}
+bool StudioUI::ReloadInterface(const char* file) {
+    scene.Finish(true);
+    edit.Cancel();
+    box = EBox::None;
+    if (GetCapture() == engine.window) ReleaseCapture();
+    orbiting = false;
+    auto& library = BPP::FWidgetLibrary::Get();
+    auto previous = library.Documents();
+    if (BPP::InitHudFolder(file) != BPP::HResult::SUCES) return false;
+    if (CreatePages()) return true;
+    // The old pages stay on the screen, so their classes have to stay in memory too.
+    library.Load(std::move(previous));
+    return false;
+}
+UserWidget* StudioUI::FindPage(const std::string& className) const {
+    if (main && main->IsA(className)) return main.get();
+    for (const auto* list : {&menus, &windows}) for (const auto& page : *list) if (page->GetClassName() == className) return page.get();
+    return nullptr;
+}
+UserWidget* StudioUI::ShowPage(const std::string& className) {
+    CloseMenus();
+    dirty = true;
+    if (auto* open = FindPage(className)) return open;
+    scene.Finish(false);
+    edit.Confirm();
+    auto page = BPP::CreateWidget(className);
+    if (!page || !page->MissingWidgets.empty()) { Notify("The page " + className + " is missing or incomplete. See bpp-engine.log", BPP::Slate::ENotification::Error); return nullptr; }
+    auto* result = page.get();
+    windows.push_back(std::move(page));
+    result->AddToViewport(WindowLayer + int(windows.size()));
+    LimitInput();
+    return result;
+}
+void StudioUI::ClosePage(UserWidget* page) {
+    for (auto* list : {&menus, &windows}) {
+        const auto found = std::find_if(list->begin(), list->end(), [&](const auto& item) { return item.get() == page; });
+        if (found == list->end()) continue;
+        page->RemoveFromParent();
+        closed.push_back(std::move(*found));
+        list->erase(found);
     }
     LimitInput();
-    if(slate.OnMouseDown({float(x),float(y)}))return;
-    if(tool!=Tool::None)return;
-    if(menu!=Menu::None){CloseMenus();return;}
-    if(InViewport(p)){auto local=Local(p);int i=scene.Pick(local.x,local.y,float(engine.editorViewport.extent.width),float(engine.editorViewport.extent.height));scene.Select(i,IsInputKeyDown(EKeys::Shift));if(scene.active>=0)objectPage=size_t(scene.active)/ObjectRows;dirty=true;}
+    dirty = true;
 }
-void StudioUI::LeftRelease(int32_t x,int32_t y){
-    if(dragTool){dragTool=false;ReleaseCapture();return;}
-    slate.OnMouseUp({float(x),float(y)});
+void StudioUI::CloseMenus() { while (!menus.empty()) ClosePage(menus.back().get()); }
+void StudioUI::ToggleMenu(const std::string& className, bool submenu) {
+    dirty = true;
+    const bool open = FindPage(className) != nullptr;
+    // A submenu replaces only the menus that opened after its parent.
+    while (menus.size() > (submenu ? 1u : 0u)) ClosePage(menus.back().get());
+    if (open || !windows.empty()) return;
+    scene.Finish(false);
+    auto page = BPP::CreateWidget(className);
+    if (!page || !page->MissingWidgets.empty()) { Notify("The menu " + className + " is missing or incomplete", BPP::Slate::ENotification::Error); return; }
+    page->AddToViewport(MenuLayer + int(menus.size()));
+    menus.push_back(std::move(page));
 }
-/** @brief An open tool window is modal: only its own widgets react. */
-void StudioUI::LimitInput(){
-    if(console.IsOpen()&&tool!=Tool::None){slate.SetInputRange(0,0);return;}
-    slate.SetInputRange(tool==Tool::None?0:toolBase,tool==Tool::None?UINT32_MAX:toolBase+PopupLayouts::Stride-1);
+void StudioUI::Resize() {
+    const auto size = engine.swapChainExtent;
+    const uint32_t side = uint32_t(panelWidth), below = StatusHeight + (drawer ? uint32_t(drawerHeight) : 0u);
+    engine.editorViewport = {{dockLeft ? panelWidth : 0, TopHeight},
+        {size.width > side ? size.width - side : 1u, size.height > TopHeight + below ? size.height - TopHeight - below : 1u}};
+    if (auto* page = dynamic_cast<MainHud*>(main.get())) page->Resize(dockLeft, float(panelWidth), float(drawerHeight));
+    // Windows moves the program by the empty part of the title bar.
+    iboxClear();
+    Rect caption{{int16_t(330), 0}, {0, 0}, {int16_t(std::max(331, int(std::min(size.width, 32767u)) - 142)), 0}, {0, int16_t(TitleHeight)}};
+    ibox(&caption, 2);
+    dirty = true;
 }
-bool StudioUI::TickWidgets(float seconds){
+void StudioUI::Refresh() {
+    const auto update = [](UserWidget* page) {
+        if (auto* widget = dynamic_cast<StudioWidget*>(page)) { widget->RefreshCommands(); widget->OnRefresh(); }
+    };
+    update(main.get());
+    for (const auto& page : menus) update(page.get());
+    for (const auto& page : windows) update(page.get());
+}
+void StudioUI::Notify(const std::string& text, BPP::Slate::ENotification kind) {
+    status = text;
+    dirty = true;
+    if (notifications || kind == BPP::Slate::ENotification::Error) BPP::Slate::FNotificationManager::Get().Add(text, kind);
+}
+std::string StudioUI::ChordOf(const std::string& command) {
+    const auto* entry = commands.Find(command);
+    return entry && entry->Chord.IsValid() ? entry->Chord.ToString() : std::string();
+}
+FRect StudioUI::DrawerRect() const {
+    const auto view = engine.editorViewport;
+    return {float(view.offset.x), float(engine.swapChainExtent.height) - StatusHeight - float(drawerHeight), float(view.extent.width), drawer ? float(drawerHeight) : 0.f};
+}
+void StudioUI::BeginChange() {
+    if (changing) return;
+    changing = true;
+    scene.Finish(false);
+    scene.Checkpoint();
+}
+
+// ---- Frame -----------------------------------------------------------------
+bool StudioUI::TickWidgets(float seconds) {
     BPP_PROFILE_SCOPE("Interface input");
+    closed.clear();
     LimitInput();
     slate.Tick();
+    // One undo step lasts as long as the mouse button or the text field is in use.
+    if (changing && !slate.GetCaptured() && !slate.WantsKeyboard()) changing = false;
     console.Tick();
+    BPP::Viewport::Get().Tick(seconds);
     BPP::Slate::FWidgetAnimator::Get().Tick(seconds);
     BPP::Slate::FNotificationManager::Get().Tick(seconds);
+    if (orbiting && GetCapture() != engine.window) orbiting = false;
+    if ((box == EBox::Pressed || box == EBox::Dragging) && GetCapture() != engine.window) { box = EBox::None; dirty = true; }
+
+    saveDelay = settingsDirty || chordsDirty ? saveDelay + seconds : 0;
+    if (saveDelay > 1) { SaveSettings(); saveDelay = 0; }
+    if (autosave && !scene.playing && !scene.HasPlayState() && !Moving()) {
+        autosaveTime += seconds;
+        if (autosaveTime > autosaveMinutes * 60) { autosaveTime = 0; WriteScene("Engine/Content/Autosave.scene"); }
+    }
     return slate.ConsumeRepaint();
 }
-void StudioUI::RightClick(int32_t x,int32_t y){if(tool!=Tool::None)return;if(scene.mode!=Transform::None){scene.Finish(true);dirty=true;}else if(edit>=0)FinishEdit(false);else if(menu!=Menu::None)CloseMenus();else if(drawer&&x>=engine.editorViewport.offset.x&&x<engine.editorViewport.offset.x+int(engine.editorViewport.extent.width)&&y>=int(engine.swapChainExtent.height)-StatusHeight-DrawerHeight&&y<int(engine.swapChainExtent.height)-StatusHeight)BrowserMenu(x-engine.editorViewport.offset.x,y);}
-void StudioUI::MouseMove(int32_t x,int32_t y){glm::vec2 p{x,y};if(dragTool){toolPos=p-grab;dirty=true;return;}if(middle){auto delta=p-lastMouse;if(IsInputKeyDown(EKeys::Shift))scene.camera.Pan(delta.x,delta.y,float(engine.editorViewport.extent.height));else scene.camera.Orbit(delta.x,delta.y);lastMouse=p;
-        auto viewport=engine.editorViewport;
-        int left=viewport.offset.x,top=viewport.offset.y;
-        int right=left+int(viewport.extent.width)-1,bottom=top+int(viewport.extent.height)-1;
-        if(right-left>8&&bottom-top>8&&GetForegroundWindow()==engine.window){
-            POINT next{x<=left?right-2:x>=right?left+2:x,y<=top?bottom-2:y>=bottom?top+2:y};
-            if(next.x!=x||next.y!=y){
-                glm::vec2 wrapped{next.x,next.y};
-                ClientToScreen(engine.window,&next);
-                if(SetCursorPos(next.x,next.y))lastMouse=wrapped;
-            }
-        }
-    }else if(scene.mode==Transform::None){LimitInput();slate.OnMouseMove({float(x),float(y)});}
-    else{scene.Drag(Local(p),float(engine.editorViewport.extent.width),float(engine.editorViewport.extent.height));dirty=true;}}
-void StudioUI::Wheel(int32_t delta){auto [x,y]=GetMousePosition();LimitInput();if(slate.OnMouseWheel({float(x),float(y)},float(delta)/120.f))return;if(tool==Tool::None&&scene.preview<0&&menu==Menu::None&&InViewport({x,y})&&scene.mode==Transform::None)scene.camera.Zoom(float(delta)/120.f);}
-void StudioUI::Tick(){
-    // Keys typed into a widget must not move objects or switch cameras.
-    if(slate.WantsKeyboard())return;
-    if(tool!=Tool::None){ToolInput();return;}
-    if(middle&&GetCapture()!=engine.window)middle=false;
-    auto pressed=[](FKey k){return WasInputKeyJustPressed(k);};
-    if(edit>=0){if(pressed(EKeys::Escape)){FinishEdit(false);return;}if(pressed(EKeys::Enter)){FinishEdit(true);return;}auto add=[&](char c){if(replaceEdit){editText.clear();replaceEdit=false;}if(editText.size()<14)editText+=c;dirty=true;};
-        for(int i=0;i<10;++i)if(pressed(FKey{static_cast<InputValue>(48+i)})||pressed(FKey{static_cast<InputValue>(96+i)}))add(char('0'+i));
-        if(pressed(EKeys::Period)||pressed(EKeys::Comma)||pressed(FKey{static_cast<InputValue>(VK_DECIMAL)}))add('.');if(pressed(EKeys::Hyphen)||pressed(FKey{static_cast<InputValue>(VK_SUBTRACT)}))add('-');if(pressed(EKeys::BackSpace)){if(replaceEdit){editText.clear();replaceEdit=false;}else if(!editText.empty())editText.pop_back();dirty=true;}return;}
-    if(browserActions&&pressed(EKeys::Escape)){browserActions=false;dirty=true;return;}
-    if(pressed(EKeys::Escape)){if(scene.mode!=Transform::None){scene.Finish(true);dirty=true;}else CloseMenus();return;}
-    if(menu!=Menu::None||middle)return;auto [x,y]=GetMousePosition();auto p=Local({x,y});
-    if(scene.mode!=Transform::None){if(pressed(EKeys::Enter)){scene.Finish(false);dirty=true;return;}for(int axis=0;axis<3;++axis)if(pressed(axis==0?EKeys::X:axis==1?EKeys::Y:EKeys::Z)){scene.Constrain(axis+(IsInputKeyDown(EKeys::Shift)?3:0));scene.Drag(p,float(engine.editorViewport.extent.width),float(engine.editorViewport.extent.height));dirty=true;}return;}
-    if(pressed(EKeys::F1)){OpenTool(Tool::Help);return;}
-    if(pressed(EKeys::Home)&&IsInputKeyDown(EKeys::Shift)){scene.FrameAll();dirty=true;return;}
-    if(pressed(EKeys::Home)){
-        scene.preview=-1;
-        float sensitivity=scene.camera.sensitivity;
-        scene.camera=Camera{};
-        scene.camera.sensitivity=sensitivity;
-        status="Editor view reset";dirty=true;return;
+void StudioUI::FramePresented() {
+    if (frameLimit > 0) std::this_thread::sleep_until(presented + std::chrono::microseconds(1000000 / frameLimit));
+    presented = std::chrono::steady_clock::now();
+    ++frameCount;
+    const float elapsed = std::chrono::duration<float>(presented - fpsStart).count();
+    if (elapsed < .5f) return;
+    fps = uint32_t(float(frameCount) / elapsed + .5f);
+    frameCount = 0;
+    fpsStart = presented;
+    dirty = true;
+}
+
+// ---- Keyboard --------------------------------------------------------------
+bool StudioUI::Idle() const { return windows.empty() && menus.empty() && !Moving() && !orbiting && box == EBox::None; }
+bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
+    if (console.OnKey(event) || HandleEditKey(event)) return true;
+    if (event.Key == VK_ESCAPE) {
+        if (scene.mode != Transform::None) scene.Finish(true);
+        else if (!menus.empty()) CloseMenus();
+        else if (!windows.empty()) ClosePage(windows.back().get());
+        else return false;
+        return dirty = true;
     }
-    bool ctrl=IsInputKeyDown(EKeys::Control),shift=IsInputKeyDown(EKeys::Shift),alt=IsInputKeyDown(EKeys::Alt);
-    if(ctrl&&(pressed(EKeys::S)||pressed(EKeys::O))){
-        if(pressed(EKeys::S))SaveScene();else LoadScene();
+    if (event.Key == VK_RETURN && scene.mode != Transform::None) { scene.Finish(false); return dirty = true; }
+    return commands.ProcessKey(event);
+}
+
+// ---- Mouse -----------------------------------------------------------------
+bool StudioUI::InViewport(glm::vec2 p) const {
+    const auto r = engine.editorViewport;
+    return p.x >= float(r.offset.x) && p.y >= float(r.offset.y) && p.x < float(r.offset.x) + float(r.extent.width) && p.y < float(r.offset.y) + float(r.extent.height);
+}
+glm::vec2 StudioUI::Local(glm::vec2 p) const { return p - glm::vec2(engine.editorViewport.offset.x, engine.editorViewport.offset.y); }
+glm::vec2 StudioUI::LocalMouse() const { const auto [x, y] = GetMousePosition(); return Local({x, y}); }
+/** An open window is modal: only pages at its height or above react. */
+void StudioUI::LimitInput() { slate.SetInputLayer(windows.empty() ? INT32_MIN : WindowLayer + int(windows.size())); }
+
+void StudioUI::LeftClick(int32_t x, int32_t y) {
+    if (scene.mode != Transform::None) { scene.Finish(false); dirty = true; return; }
+    if (edit.Busy()) { edit.Confirm(); dirty = true; return; }
+    LimitInput();
+    if (!menus.empty()) {
+        // Buttons of the title bar switch menus by themselves. Any other place closes them.
+        auto* target = slate.WidgetAt({float(x), float(y)});
+        bool inside = false;
+        for (const auto& menu : menus) for (const auto& widget : menu->Content.allWidgets) inside |= widget.get() == target;
+        if (!inside && !dynamic_cast<BPP::Button*>(target)) { CloseMenus(); if (!target) return; }
+    }
+    if (slate.OnMouseDown({float(x), float(y)}) || !windows.empty() || !InViewport({x, y})) { box = EBox::None; return; }
+    PressViewport({x, y});
+    dirty = true;
+}
+void StudioUI::LeftRelease(int32_t x, int32_t y) { if (!ReleaseViewport({x, y})) slate.OnMouseUp({float(x), float(y)}); }
+void StudioUI::OrbitPressed(int button, int32_t x, int32_t y) {
+    if (button != orbitButton || !Idle() || scene.preview >= 0 || !InViewport({x, y}) || slate.WidgetAt({float(x), float(y)})) return;
+    slate.ClearFocus();
+    orbiting = true;
+    lastMouse = {x, y};
+    SetCapture(engine.window);
+}
+void StudioUI::OrbitReleased(int button) {
+    if (!orbiting || button != orbitButton) return;
+    orbiting = false;
+    if (GetCapture() == engine.window) ReleaseCapture();
+}
+void StudioUI::RightClick(int32_t x, int32_t y) {
+    if (scene.mode != Transform::None) { scene.Finish(true); dirty = true; return; }
+    if (edit.Busy()) {
+        // A cut that exists already returns to the middle of its edges.
+        if (edit.Tool() == ETool::LoopSlide) { while (edit.Type('\b')) {} edit.Type('0'); edit.Confirm(); } else edit.Cancel();
+        dirty = true;
         return;
     }
-    if(ctrl&&pressed(EKeys::Z)){
-        dirty=shift?scene.Redo():scene.Undo();
-        if(dirty)status=shift?"Redo":"Undo";
-        return;
-    }
-    if(shift&&pressed(EKeys::F5)){dirty|=scene.StopPlay();return;}
-    if(pressed(EKeys::F5))TogglePlay();
-    if(pressed(EKeys::C)||pressed(EKeys::NumPadZero))TogglePreview();
-    if(scene.preview>=0||!InViewport({x,y}))return;
-    if(shift&&pressed(EKeys::D)){
-        if(scene.DuplicateSelected()){
-            objectPage=scene.active/ObjectRows;scene.Begin(Transform::Move,p);dirty=true;
-        }
-        return;
-    }
-    if(pressed(EKeys::Delete)){
-        status=scene.DeleteSelected()?"Deleted selection":"Keep at least one object";
-        dirty=true;return;
-    }
-    if(pressed(EKeys::H)){
-        if(alt)scene.UnhideAll();else scene.HideSelected(shift);
-        dirty=true;return;
-    }
-    if(pressed(EKeys::NumPadFive)){scene.camera.ortho=!scene.camera.ortho;dirty=true;}
-    if(pressed(EKeys::NumPadNine)){scene.camera.Turn(3.14159265f,-2*scene.camera.pitch);dirty=true;}
-    if(pressed(EKeys::NumPadTwo))scene.camera.Turn(0,-.26179939f);
-    if(pressed(EKeys::NumPadEight))scene.camera.Turn(0,.26179939f);
-    if(pressed(EKeys::NumPadFour))scene.camera.Turn(-.26179939f,0);
-    if(pressed(EKeys::NumPadSix))scene.camera.Turn(.26179939f,0);
-    if(ctrl&&shift&&pressed(EKeys::Tab)){scene.snap=!scene.snap;status=scene.snap?"Snap on":"Snap off";dirty=true;return;}
-    if(alt&&(pressed(EKeys::G)||pressed(EKeys::R)||pressed(EKeys::S))){
-        scene.ClearTransform(pressed(EKeys::G)?Transform::Move:pressed(EKeys::R)?Transform::Rotate:Transform::Scale);
-        dirty=true;return;
-    }
-    if(pressed(EKeys::G))dirty|=scene.Begin(Transform::Move,p);if(pressed(EKeys::R))dirty|=scene.Begin(Transform::Rotate,p);if(pressed(EKeys::S))dirty|=scene.Begin(Transform::Scale,p);
-    if(pressed(EKeys::NumPadOne))scene.camera.Align(1);if(pressed(EKeys::NumPadThree))scene.camera.Align(3);if(pressed(EKeys::NumPadSeven))scene.camera.Align(7);if(pressed(FKey{static_cast<InputValue>(VK_DECIMAL)})||pressed(EKeys::F))scene.Focus();
-    if(pressed(EKeys::A)){
-        if(IsInputKeyDown(EKeys::Shift)){menu=Menu::Add;category=Category::None;dirty=true;}
-        else if(IsInputKeyDown(EKeys::Alt)){scene.Select(-1,false);dirty=true;}
-        else if(!scene.objects.empty()){scene.Select(0,false);for(int i=1;i<int(scene.objects.size());++i)scene.Select(i,true);dirty=true;}
+    box = EBox::None;
+    if (!windows.empty()) return;
+    if (!menus.empty()) { CloseMenus(); return; }
+    // A tile opens the menu for its own file. Free space below the tiles belongs to the folder.
+    selectedScript.clear();
+    if (slate.OnMouseDown({float(x), float(y)}, 1)) return;
+    if (DrawerRect().Contains({float(x), float(y)})) { OpenContentMenu(); return; }
+    OrbitPressed(1, x, y);
+    if (orbiting || !Idle() || scene.preview >= 0 || !InViewport({x, y}) || slate.WidgetAt({float(x), float(y)})) return;
+    if (edit.Active()) OpenEditMenu();
+    else {
+        const auto p = Local({x, y});
+        const int object = scene.Pick(p.x, p.y, float(engine.editorViewport.extent.width), float(engine.editorViewport.extent.height));
+        if (object < 0) return;
+        if (!scene.objects[size_t(object)].data.selected) scene.Select(object, false);
+        OpenObjectMenu();
     }
 }
-void StudioUI::FramePresented(){
-    static auto last=std::chrono::steady_clock::now();
-    if(frameLimit){
-        auto deadline=last+std::chrono::microseconds(1000000/frameLimit);
-        std::this_thread::sleep_until(deadline);
+void StudioUI::MouseMove(int32_t x, int32_t y) {
+    const glm::vec2 p{x, y};
+    const auto view = engine.editorViewport;
+    if (orbiting) {
+        const auto delta = p - lastMouse;
+        if (IsInputKeyDown(EKeys::Shift)) scene.camera.Pan(delta.x, delta.y, float(view.extent.height));
+        else scene.camera.Orbit(delta.x, delta.y);
+        lastMouse = p;
+        // The cursor continues on the other side, so the view can turn without an end.
+        const int left = view.offset.x, top = view.offset.y, right = left + int(view.extent.width) - 1, bottom = top + int(view.extent.height) - 1;
+        if (!wrapMouse || right - left <= 8 || bottom - top <= 8 || GetForegroundWindow() != engine.window) return;
+        POINT next{x <= left ? right - 2 : x >= right ? left + 2 : x, y <= top ? bottom - 2 : y >= bottom ? top + 2 : y};
+        if (next.x == x && next.y == y) return;
+        const glm::vec2 wrapped{next.x, next.y};
+        ClientToScreen(engine.window, &next);
+        if (SetCursorPos(next.x, next.y)) lastMouse = wrapped;
+    } else if (edit.Busy()) {
+        edit.Drag(Local(p));
+        dirty = true;
+    } else if (box == EBox::Pressed || box == EBox::Dragging) {
+        boxEnd = p;
+        if (glm::length(boxEnd - boxStart) > 5) box = EBox::Dragging;
+        dirty = true;
+    } else if (scene.mode == Transform::None) {
+        LimitInput();
+        slate.OnMouseMove({float(x), float(y)});
+        // Shortcuts belong to the scene while the mouse is above it, except when a text is being written.
+        if (Idle() && InViewport(p) && slate.GetFocused() && !slate.GetCaptured() && !slate.WantsKeyboard() && !slate.WidgetAt({float(x), float(y)})) slate.ClearFocus();
+    } else {
+        scene.Drag(Local(p), float(view.extent.width), float(view.extent.height));
+        dirty = true;
     }
-    last=std::chrono::steady_clock::now();
-    ++frameCount;auto now=std::chrono::steady_clock::now();float elapsed=std::chrono::duration<float>(now-fpsStart).count();if(elapsed>=.6f){fps=uint32_t(frameCount/elapsed+.5f);frameCount=0;fpsStart=now;dirty=true;}}
-void StudioUI::Refresh(){
-    Group(FileFirst,FileLast,menu==Menu::File);Group(AddFirst,AddLast,menu==Menu::Add);Group(MeshFirst,MeshLast,menu==Menu::Add&&category==Category::Mesh);
-    Group(LightFirst,LightLast,menu==Menu::Add&&category==Category::Light);
-    Group(CameraFirst,CameraLast,menu==Menu::Add&&category==Category::Camera);
-    SetButton(AddFirst+2,true,category==Category::Mesh);
-    SetButton(AddFirst+4,true,category==Category::Light);
-    SetButton(AddFirst+6,true,category==Category::Camera);
+}
+void StudioUI::Wheel(int32_t delta) {
+    const auto [x, y] = GetMousePosition();
+    LimitInput();
+    const float notches = float(delta) / 120.f;
+    if (slate.OnMouseWheel({float(x), float(y)}, notches)) return;
+    if (edit.Busy() || scene.ArrayCount()) {
+        if (edit.Busy()) edit.Wheel(notches);
+        else scene.SetArrayCount(std::clamp(scene.ArrayCount() + (notches > 0 ? 1 : -1), 1, 256), LocalMouse(), float(engine.editorViewport.extent.width), float(engine.editorViewport.extent.height));
+        dirty = true;
+        return;
+    }
+    if (Idle() && scene.preview < 0 && InViewport({x, y})) scene.camera.Zoom(notches);
+}
 
-    SetButton(TopFile,true,menu==Menu::File);SetButton(TopAdd,true,menu==Menu::Add);
-    objectPage=std::min(objectPage,scene.objects.empty()?size_t(0):(scene.objects.size()-1)/ObjectRows);
-    SetText(SceneCount,std::to_string(scene.objects.size())+" objects");SetText(ObjectPage,std::to_string(objectPage+1)+"/"+std::to_string(std::max<size_t>(1,(scene.objects.size()+ObjectRows-1)/ObjectRows)));
-    for(int i=0;i<ObjectRows;++i){size_t index=objectPage*ObjectRows+i;uint32_t id=static_cast<uint32_t>(ObjectRowBase+i*2);bool present=index<scene.objects.size();SetVisible(id,present);SetVisible(static_cast<uint32_t>(id+1),present);if(present){SetText(static_cast<uint32_t>(id+1),shortText((scene.components[index].hidden?"[H] ":"")+scene.names[index],23));SetButton(id,true,scene.objects[index].data.selected!=0);}}
-    bool selected=scene.active>=0;SetText(TransformName,selected?shortText(scene.names[scene.active],27):"No selection");for(int f=0;f<9;++f){uint32_t id=static_cast<uint32_t>(FieldRowBase+f*2);SetButton(id,selected,edit==f);SetText(static_cast<uint32_t>(id+1),edit==f?shortText(editText+"|",10):selected?number(fieldValue(scene.objects[scene.active].data,f)):"--");}
-    SetText(131,scene.playing?"Pause  F5":"Play  F5");
-    SetButton(130,true,scene.playing);
-    SetText(133,scene.preview>=0?"Exit view  C":"Camera  C");
-    SetButton(132,true,scene.preview>=0);
-    SetText(14,scene.preview>=0?scene.names[scene.preview]:scene.camera.ortho?"Orthographic":"Perspective");
-    SetText(15,scene.preview>=0?"C  |  Return to editor":"MMB orbit  |  Shift MMB pan  |  G / R / S");
-    SetButton(136,selected,false);SetButton(138,selected,false);
-    bool mesh=false;
-    std::string info="Select object";
-    if(selected){
-        auto& c=scene.components[scene.active];
-        if(c.kind==Primitive::Light)info="Power "+number(c.power);
-        else if(c.kind==Primitive::Camera)info="FOV "+number(c.fov);
-        else {
-            mesh=true;
-            using BPP::Physics::Motion;
-            info=c.body.motion==Motion::Dynamic?"Dynamic":c.body.motion==Motion::Static?"Static":c.body.motion==Motion::Kinematic?"Kinematic":"Body off";
-            info+="  B "+number(c.body.bounce);
+// ---- Test ------------------------------------------------------------------
+void StudioUI::CheckWorkspace(int frame) {
+    const auto require = [](bool ok, const char* text) { if (!ok) throw std::runtime_error(text); };
+    const auto click = [this](int x, int y) { LeftClick(x, y); LeftRelease(x, y); };
+    const auto clickWidget = [&](UserWidget* page, const char* name) {
+        // Uses the painted place, so the test follows changes of the layout.
+        auto* widget = page ? page->GetWidgetFromName(name) : nullptr;
+        require(widget != nullptr, name);
+        const auto size = engine.swapChainExtent;
+        for (int y = 2; y < int(size.height); y += 4) for (int x = 2; x < int(size.width); x += 4)
+            if (slate.WidgetAt({float(x), float(y)}) == widget) { click(x, y); return; }
+        require(false, name);
+    };
+    if (frame == 1) require(FindPage("MainHud") && BPP::StaticClass<MainHud>() == main->Class, "The main page is not a MainHud");
+    if (frame == 2) clickWidget(main.get(), "FileButton");
+    if (frame == 4) { require(FindPage("FileMenu"), "The file menu did not open"); clickWidget(FindPage("FileMenu"), "SettingsButton"); }
+    if (frame == 6) { require(FindPage("SettingsWindow") && menus.empty(), "Settings did not open from the menu"); OpenKeyBindings(); }
+    if (frame == 9) {
+        auto* page = FindPage("SettingsWindow");
+        require(page && page->IsA("UserWidget") && page->GetClassName() == "SettingsWindow", "Settings use a wrong class");
+        clickWidget(page, "CloseButton");
+        require(!FindPage("SettingsWindow"), "Settings did not close");
+        OpenLibrary();
+    }
+    if (frame == 12) {
+        require(FindPage("TextureWindow"), "Textures did not open");
+        const std::filesystem::path texture = "Engine/assets/texture/huj.bc7";
+        if (std::filesystem::exists(texture)) require(ApplyTexture(std::filesystem::absolute(texture)), "Texture assignment failed");
+        CloseWindow();
+        scene.Begin(Transform::Move, {300, 300});
+        scene.Constrain(4);
+        dirty = true;
+    }
+    if (frame == 18) { scene.Finish(true); dirty = true; }
+    if (frame == 20 && drawer && writableFolder) {
+        RightClick(engine.editorViewport.offset.x + int(engine.editorViewport.extent.width) - 40, int(engine.swapChainExtent.height) - StatusHeight - 20);
+        require(FindPage("ContentMenu"), "The content menu did not open");
+    }
+    if (frame == 24) CloseMenus();
+    if (frame == 26) {
+        // Pages made in HudEditor are created from memory as well.
+        for (const auto& name : BPP::FWidgetLibrary::Get().ClassNames()) {
+            const auto* type = BPP::FWidgetLibrary::Get().FindClass(name);
+            if (type && !type->NativeType) { OpenWindow(name); require(FindPage(name), "A custom page did not open"); break; }
         }
     }
-    SetButton(134,mesh,false);SetText(135,info);
-    RefreshBrowser();
-    RefreshWorkspace();
-    if(auto* img=dynamic_cast<BPP::Image*>(widgets[93]))img->Brush.ResourceName=IsZoomed(engine.window)?"window/3":"window/2";
-    std::string msg=status;if(scene.mode!=Transform::None){msg=scene.mode==Transform::Move?(scene.axis<0?"Move / Screen plane":"Move"):scene.mode==Transform::Rotate?"Rotate":"Scale";if(scene.axis>=0){msg+=" / ";for(int i=0;i<3;i++)if(Allowed(i))msg+=char('X'+i);}msg+="  |  LMB confirm / RMB cancel";}else if(edit>=0)msg="Enter value / Enter confirm / Esc cancel";SetText(Status,msg);SetText(Fps,"FPS "+std::to_string(fps));
+    if (frame == 60) {
+        // Edit Mode with its toolbar and the shapes over the scene. Physics has to stop first.
+        for (const auto& entry : commands.All()) require(!entry.second.Chord.IsValid() || !commands.FindConflict(entry.first, entry.second.Chord) || persistent, ("Two commands use the key of " + entry.first).c_str());
+        StopPlay();
+        scene.Select(scene.Find("JumpBall"), false);
+        ToggleEditMode();
+        require(edit.Active(), "Edit Mode did not start");
+        SelectFaces();
+        SelectAll();
+        edit.xray = true;
+    }
+    if (frame == 66) {
+        require(!engine.overlay.shapes.empty(), "Edit Mode shows no vertices");
+        if (main->GetWidgetFromName("Tool_Mesh_Subdivide")) clickWidget(main.get(), "Tool_Mesh_Subdivide"); else SubdivideMesh();
+        BeginTool(ETool::InsetFaces);
+        require(edit.Type('1') && edit.Busy(), "The inset tool did not start");
+        edit.Confirm();
+        dirty = true;
+    }
+    if (frame == 74) {
+        require(edit.Mesh().Closed() && edit.Mesh().faces.size() > 5000, "Edit Mode damaged the mesh");
+        LeaveEditMode();
+        require(scene.CanUndo() && scene.components[size_t(scene.active)].mesh != nullptr, "The edited mesh was not kept");
+    }
+    if (frame == 80) Undo();
+    if (frame == 32) { while (!windows.empty()) CloseWindow(); require(BPP::FWidgetLibrary::Get().FileReads() == 1, "hud.hud was read more than once"); }
 }

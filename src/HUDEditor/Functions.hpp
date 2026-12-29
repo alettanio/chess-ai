@@ -9,12 +9,21 @@
 struct FunctionInfo {
     struct Parameter { std::string name; EBppType type = EBppType::None; };
     std::string cls, name, category, tooltip;
-    std::string opens; ///< Window shown by the function: a tool name, HUD or Custom.
+    std::string opens; ///< Class of the page shown by the function. Custom takes the class from the argument.
     std::vector<Parameter> params;
 };
 
+/** @brief A class with C++ code. */
+struct ClassInfo {
+    std::string name, parent, file;
+    bool widget = false;                 ///< Derives from UserWidget.
+    std::vector<std::string> bindings;   ///< Names of widgets that BindWidget properties need.
+};
+/** New widget classes get their C++ files here. */
+constexpr const char* kWidgetCodeFolder = "Engine/Content/UI";
+
 /**
- * @brief Functions available to the editor.
+ * @brief Functions and classes available to the editor.
  * They come from build/Reflection.json, so the editor lists game code without containing it.
  */
 class FunctionLibrary {
@@ -24,6 +33,17 @@ public:
         std::string error;
         if (!FJson::Parse(text, root, &error)) { LOG_ERR("Reflection.json: " + error); return false; }
         std::vector<FunctionInfo> loaded;
+        std::vector<ClassInfo> found;
+        for (const auto& [unused, cls] : root["classes"].Items()) {
+            ClassInfo info;
+            info.name = cls["name"].AsString();
+            info.parent = cls["super"].AsString();
+            info.file = cls["file"].AsString();
+            info.widget = cls["widget"].AsBool();
+            for (const auto& [unused2, property] : cls["properties"].Items())
+                if (!property["meta"]["BindWidget"].IsNull()) info.bindings.push_back(property["name"].AsString());
+            if (!info.name.empty()) found.push_back(std::move(info));
+        }
         for (const auto& [unused, cls] : root["classes"].Items()) for (const auto& [unused2, fn] : cls["functions"].Items()) {
             FunctionInfo info;
             const auto& meta = fn["meta"];
@@ -41,6 +61,7 @@ public:
             if (usable) loaded.push_back(std::move(info));
         }
         functions = std::move(loaded);
+        classes = std::move(found);
         return true;
     }
     /** @brief Read the file again after the project was built. Returns true when the list changed. */
@@ -59,7 +80,20 @@ public:
         return nullptr;
     }
     const std::vector<FunctionInfo>& All() const { return functions; }
+    /** @brief Widget names that the C++ class and its C++ parents are connected to. A tab without code uses the class it derives from. */
+    std::vector<std::string> Bindings(const std::string& name, const std::string& parent) const {
+        std::vector<std::string> result;
+        const auto* info = FindClass(name);
+        if (!info) info = FindClass(parent);
+        for (int depth = 0; info && depth < 64; info = FindClass(info->parent), ++depth) result.insert(result.end(), info->bindings.begin(), info->bindings.end());
+        return result;
+    }
+    const ClassInfo* FindClass(const std::string& name) const {
+        for (const auto& info : classes) if (info.name == name) return &info;
+        return nullptr;
+    }
 private:
     std::vector<FunctionInfo> functions;
+    std::vector<ClassInfo> classes;
     std::filesystem::file_time_type stamp{};
 };

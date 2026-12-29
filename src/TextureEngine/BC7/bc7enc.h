@@ -77,6 +77,9 @@ void bc7enc_compress_block_init();
 // Returns BC7ENC_TRUE if the block had any pixels with alpha < 255, otherwise it return BC7ENC_FALSE. (This is not an error code - a block is always encoded.)
 bc7enc_bool bc7enc_compress_block(void *pBlock, const void *pPixelsRGBA, const bc7enc_compress_block_params *pComp_params);
 
+// Added for BPP Engine: unpacks a block to 16 RGBA pixels (R first in memory). Returns BC7ENC_FALSE for a damaged block.
+bc7enc_bool bc7enc_decompress_block(void *pPixelsRGBA, const void *pBlock);
+
 #ifdef __cplusplus
 }
 #endif

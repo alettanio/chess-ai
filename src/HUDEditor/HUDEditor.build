@@ -1,6 +1,6 @@
 [hudeditor]
 Type = Program
-Sources = *.cpp
+Sources = *.cpp, ../App/ScriptFiles.cpp
 Depends = Engine, TextureEngine, Slate, PWidget, Core
 Windowed = true
-Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm, comdlg32, shell32

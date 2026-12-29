@@ -109,6 +109,8 @@ if not exist BppHeaderTool.exe (
     g++ -std=c++17 -O1 -static -Itools !FILES! -o BppHeaderTool.exe
     if errorlevel 1 exit /b 1
 )
+rem Starsze narzedzie moze nie znac nowych ustawien z BppEngine.project. Wtedy trzeba je zbudowac od nowa.
+if exist BppBuildTool.exe .\BppBuildTool.exe list >nul 2>nul || del BppBuildTool.exe
 if not exist BppBuildTool.exe (
     echo [INFO] Kompilacja BppBuildTool.exe
     set "FILES="

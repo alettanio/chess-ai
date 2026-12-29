@@ -2172,6 +2172,117 @@ bc7enc_bool bc7enc_compress_block(void *pBlock, const void *pPixelsRGBA, const b
 	return BC7ENC_FALSE;
 }
 
+// Decoder added for BPP Engine: reads all eight modes, so smaller levels can be made from textures that exist only compressed.
+static uint32_t get_block_bits(const uint8_t* pBytes, uint32_t num_bits, uint32_t* pCur_ofs)
+{
+	uint32_t val = 0;
+	for (uint32_t i = 0; i < num_bits; i++, (*pCur_ofs)++)
+		val |= (uint32_t)((pBytes[*pCur_ofs >> 3] >> (*pCur_ofs & 7)) & 1) << i;
+	return val;
+}
+
+static const uint32_t* get_bc7_weights(uint32_t bits)
+{
+	return (bits == 2) ? g_bc7_weights2 : (bits == 3) ? g_bc7_weights3 : g_bc7_weights4;
+}
+
+bc7enc_bool bc7enc_decompress_block(void* pPixelsRGBA, const void* pBlock)
+{
+	const uint8_t* pBytes = (const uint8_t*)pBlock;
+	uint8_t* pOut = (uint8_t*)pPixelsRGBA;
+	uint32_t mode = 0, ofs = 0;
+	while ((mode < 8) && !((pBytes[0] >> mode) & 1))
+		mode++;
+	if (mode == 8)
+	{
+		// Reserved blocks are transparent black.
+		memset(pOut, 0, 64);
+		return BC7ENC_FALSE;
+	}
+	ofs = mode + 1;
+	const uint32_t subsets = g_bc7_num_subsets[mode];
+	const uint32_t rotation = ((mode == 4) || (mode == 5)) ? get_block_bits(pBytes, 2, &ofs) : 0;
+	const uint32_t selector = (mode == 4) ? get_block_bits(pBytes, 1, &ofs) : 0;
+	const uint32_t partition = get_block_bits(pBytes, g_bc7_partition_bits[mode], &ofs);
+
+	uint32_t ends[3][2][4];
+	const uint32_t comps = (mode >= 4) ? 4 : 3;
+	for (uint32_t c = 0; c < comps; c++)
+		for (uint32_t s = 0; s < subsets; s++)
+			for (uint32_t e = 0; e < 2; e++)
+				ends[s][e][c] = get_block_bits(pBytes, (c == 3) ? g_bc7_alpha_precision_table[mode] : g_bc7_color_precision_table[mode], &ofs);
+	const uint32_t has_p = g_bc7_mode_has_p_bits[mode];
+	if (has_p)
+		for (uint32_t s = 0; s < subsets; s++)
+		{
+			const uint32_t p0 = get_block_bits(pBytes, 1, &ofs);
+			const uint32_t p1 = g_bc7_mode_has_shared_p_bits[mode] ? p0 : get_block_bits(pBytes, 1, &ofs);
+			for (uint32_t c = 0; c < comps; c++)
+			{
+				ends[s][0][c] = ends[s][0][c] << 1 | p0;
+				ends[s][1][c] = ends[s][1][c] << 1 | p1;
+			}
+		}
+	// Repeat the highest bits, so the values cover 0 to 255.
+	for (uint32_t s = 0; s < subsets; s++)
+		for (uint32_t e = 0; e < 2; e++)
+		{
+			for (uint32_t c = 0; c < comps; c++)
+			{
+				const uint32_t bits = ((c == 3) ? g_bc7_alpha_precision_table[mode] : g_bc7_color_precision_table[mode]) + has_p;
+				const uint32_t v = ends[s][e][c] << (8 - bits);
+				ends[s][e][c] = v | v >> bits;
+			}
+			if (comps == 3)
+				ends[s][e][3] = 255;
+		}
+
+	const uint8_t* pPartition = (subsets == 1) ? g_bc7_partition1 : (subsets == 2) ? &g_bc7_partition2[partition * 16] : &g_bc7_partition3[partition * 16];
+	uint32_t anchors[3] = { 0, 0, 0 };
+	if (subsets == 2)
+		anchors[1] = g_bc7_table_anchor_index_second_subset[partition];
+	else if (subsets == 3)
+	{
+		anchors[1] = g_bc7_table_anchor_index_third_subset_1[partition];
+		anchors[2] = g_bc7_table_anchor_index_third_subset_2[partition];
+	}
+	uint32_t indices[2][16];
+	const uint32_t separate = (mode == 4) || (mode == 5);
+	const uint32_t bits0 = g_bc7_color_index_bitcount[mode], bits1 = separate ? g_bc7_alpha_index_bitcount[mode] : bits0;
+	for (uint32_t i = 0; i < 16; i++)
+	{
+		const uint32_t is_anchor = anchors[pPartition[i]] == i;
+		indices[0][i] = get_block_bits(pBytes, bits0 - is_anchor, &ofs);
+	}
+	if (separate)
+		for (uint32_t i = 0; i < 16; i++)
+			indices[1][i] = get_block_bits(pBytes, bits1 - (i == 0), &ofs);
+	else
+		memcpy(indices[1], indices[0], sizeof(indices[0]));
+
+	const uint32_t color_set = selector, alpha_set = 1 - selector;
+	const uint32_t* pColor_weights = get_bc7_weights(color_set ? bits1 : bits0);
+	const uint32_t* pAlpha_weights = get_bc7_weights(alpha_set ? bits1 : bits0);
+	for (uint32_t i = 0; i < 16; i++)
+	{
+		uint32_t (*pEnds)[4] = ends[pPartition[i]];
+		const uint32_t cw = pColor_weights[indices[color_set][i]], aw = pAlpha_weights[indices[alpha_set][i]];
+		uint8_t* p = pOut + i * 4;
+		for (uint32_t c = 0; c < 4; c++)
+		{
+			const uint32_t w = (c == 3) ? aw : cw;
+			p[c] = (uint8_t)((pEnds[0][c] * (64 - w) + pEnds[1][c] * w + 32) >> 6);
+		}
+		if (rotation)
+		{
+			const uint8_t t = p[3];
+			p[3] = p[rotation - 1];
+			p[rotation - 1] = t;
+		}
+	}
+	return BC7ENC_TRUE;
+}
+
 /*
 ------------------------------------------------------------------------------
 This software is available under 2 licenses -- choose whichever you prefer.

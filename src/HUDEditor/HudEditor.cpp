@@ -9,19 +9,23 @@
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
 #include "Core/Core.h"
-#include "App/PopupLayouts.hpp"
-#include "App/LegacyHudActions.hpp"
+#include "App/LegacyHud.hpp"
+#include "App/ScriptFiles.hpp"
 #include "HUDEditor/Functions.hpp"
 #include "PWidget/WidgetClass.hpp"
 #include "Slate/Application.hpp"
+#include "Slate/Icons.hpp"
 #include "Slate/Keyboard.hpp"
 #include <tuple>
 #include "Core/Events/Events.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Hud/hud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
 #include "PWidget/Pannels.hpp"
 
 #include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -185,7 +189,7 @@ struct EditorNode {
     uint32_t id = 0;
     uint32_t parentId = 0; // 0 = root design viewport (1920x1080)
     WidgetType type = WidgetType::Button;
-    std::string name; // Editor-only element name stored in sidecar .names file (never in .hud).
+    std::string name; // Stored in the .names file. The .hud file gets it only when C++ code uses it, see data.bIsVariable.
 
     BPP::FAnchors anchors{0.0f, 0.0f, 0.0f, 0.0f};
     FVector2D pos{100.0f, 100.0f};
@@ -315,13 +319,14 @@ struct EditorState {
     std::string statusMessage;
     bool hudDirty = true;
 
+    #include "Windows.inl"
     #include "Selection.inl"
     #include "TreeDrag.inl"
     #include "History.inl"
-    #include "Windows.inl"
     #include "Records.inl"
     #include "Canvas.inl"
     #include "Arrange.inl"
+    #include "Files.inl"
     #include "Editing.inl"
     #include "Menus.inl"
     #include "WidgetNames.inl"
@@ -571,20 +576,21 @@ struct EditorState {
         ComputeAllNodeRects();
         EditorNode node = DefaultNode(type);
         if(type==WidgetType::UserWidget)return 0;
-        if(!parentId&&DocumentId())parentId=DocumentId();
+        // Without a chosen parent the widget appears at the mouse.
+        const bool atMouse=!parentId;
+        if(!parentId)parentId=DefaultParent();
         if(parentId&&!CanAppend(parentId)){statusMessage="Choose a panel that accepts children";hudDirty=true;return 0;}
         node.id = AllocateId();
-        if(page)for(const auto& other:nodes)if(OnPage(other))node.zOrder=std::max(node.zOrder,other.zOrder+1);
+        for(const auto& other:nodes)if(other.parentId==parentId)node.zOrder=std::max(node.zOrder,other.zOrder+1);
         if(!node.id)return 0;
         node.parentId = parentId;
-        if(!parentId&&page>=6)node.anchors={.5f,.5f,.5f,.5f};
         const FRect parentRect = (parentId != 0 && FindNode(parentId))
             ? FindNode(parentId)->designRect
             : FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight);
 
         if(parentId&&parentId==DocumentId()){
             node.pos={0,0};node.size={0,0};node.anchors={0,0,1,1};
-        }else if (parentId != 0) {
+        }else if (parentId != 0 && !atMouse) {
             node.pos = {16.0f, 16.0f};
             node.size.X = std::min(node.size.X, std::max(32.0f, parentRect.Width - 32.0f));
             node.size.Y = std::min(node.size.Y, std::max(24.0f, parentRect.Height - 32.0f));
@@ -593,7 +599,6 @@ struct EditorState {
             node.pos.Y = std::round(std::clamp(designY - parentRect.Y, 0.0f, std::max(0.0f, kDesignHeight - node.size.Y)));
         }
 
-        if(!parentId&&page>=6){node.pos.X-=kDesignWidth/2;node.pos.Y-=kDesignHeight/2;}
         if(auto* p=FindNode(parentId);p&&p->type==WidgetType::WidgetSwitcher)
             p->activeIndex=int(std::count_if(nodes.begin(),nodes.end(),[&](auto& child){return child.parentId==parentId;}));
         nodes.push_back(std::move(node));
@@ -617,7 +622,7 @@ struct EditorState {
         }
     }
     void DeleteNodeRecursive(uint32_t id) {
-        if(page&&id==PopupLayouts::Base(page)){DeleteWindow();return;}
+        if(IsPageRoot(id)){DeleteWindow();return;}
         AdjustSwitcherOnRemoval(id);
         std::vector<uint32_t> toDelete{id};
         for (size_t i = 0; i < toDelete.size(); ++i) {
@@ -643,7 +648,7 @@ struct EditorState {
         std::vector<uint32_t> hits;
         for (int i = static_cast<int>(nodes.size()) - 1; i >= 0; --i) {
             if (nodes[i].locked||nodes[i].hidden||!PreviewVisible(nodes[i]))continue;
-            if(!page&&!previewHidden&&(nodes[i].visibility==BPP::Visibility::Hidden||
+            if(!previewHidden&&(nodes[i].visibility==BPP::Visibility::Hidden||
                nodes[i].visibility==BPP::Visibility::Collapsed))continue;
             if (nodes[i].designRect.Contains(dp)) {
                 hits.push_back(nodes[i].id);
@@ -742,60 +747,62 @@ struct EditorState {
     bool SaveToFile(const std::string& path) {
         CommitInlineEdit();
         EnsureWidgetIds();
-        const auto records = DocumentRecords();
+        const auto document = Document();
         std::error_code error;
         // Keep the previous version, so a save can always be taken back.
         if (std::filesystem::exists(path, error)) {
             std::filesystem::create_directories("build/Backup", error);
-            std::filesystem::copy_file(path, std::filesystem::path("build/Backup") / std::filesystem::path(path).filename(), std::filesystem::copy_options::overwrite_existing, error);
+            for (const auto& file : {path, BPP::HudNamesPath(path)})
+                std::filesystem::copy_file(file, std::filesystem::path("build/Backup") / std::filesystem::path(file).filename(), std::filesystem::copy_options::overwrite_existing, error);
         }
-        const bool hudOk = BPP::SaveHud(path, records);
-        const bool namesOk = hudOk && SaveWidgetNames(path);
-        const bool ok = hudOk && namesOk;
-        if (ok) savedNodes = nodes;
-        statusMessage = ok ? "Saved!" : "Save ERR";
-        if (ok) LOG_OUT("Saved HUD to " + path + " (names: " + WidgetNamesPath(path) + ")", true);
+        const bool ok = BPP::SaveHudDocument(path, document);
+        statusMessage = ok ? "Saved " + std::filesystem::path(path).filename().string() + " and " + std::filesystem::path(BPP::HudNamesPath(path)).filename().string() : "Save ERR";
+        if (ok) {
+            if (writeCode) WriteClassFiles();
+            savedNodes = nodes;
+            savedPages = pages;
+            RememberClasses();
+            for (unsigned i = 0; i < pages.size(); ++i) for (const auto& name : MissingWidgets(i)) {
+                LOG_ERR("HUD: class " + pages[i].ClassName + " needs a widget named " + name);
+                statusMessage = pages[i].ClassName + " needs a widget named " + name;
+            }
+        }
+        if (ok) LOG_OUT("Saved HUD to " + path, true);
         else LOG_ERR("Failed to save HUD to " + path);
         hudDirty = true;
         return ok;
     }
 
     bool LoadFromFile(const std::string& path) {
-        std::vector<BPP::FHudSaveRecord> records;
-        if (!BPP::LoadHudRecords(path, records) || records.empty()) {
+        BPP::FHudDocument document;
+        if (BPP::LoadHudDocument(path, document) != BPP::HResult::SUCES || document.Records.empty()) {
             return false;
         }
-
-        // Current files are authoritative even if only the Settings tab remains.
-        std::ifstream header(path,std::ios::binary);
-        uint16_t version=0;
-        header.seekg(4);
-        header.read(reinterpret_cast<char*>(&version),sizeof(version));
-        if(version<1704)PopupLayouts::Expand(records);
-        // Older files stored numbers. From here on every action has the name of its function.
-        const int upgraded = LegacyHudActions::Upgrade(records);
+        // Older files have ID ranges instead of classes.
+        const bool upgraded = document.Classes.empty();
+        LegacyHud::Upgrade(document);
+        BPP::LoadHudNames(path, document);
+        const auto& records = document.Records;
         nodes.clear();past.clear();future.clear();page=0;
+        pages = document.Classes;
         nextNodeId = 2;
         selection.clear();selectedNodeId=0;collapsed.clear();treeScroll=0;
         CancelInlineEdit();
 
-        // Find root CanvasPanel ID (ParentId == 0 && TypeMarker == 1) so its direct children become parentId = 0
-        uint32_t rootSavedId = 0;
-        for (const auto& rec : records) {
-            if (rec.ParentId == 0 && rec.TypeMarker == 1) {
-                rootSavedId = rec.WidgetId;
-                break;
-            }
-        }
-
+        // ID 1 belongs to the screen that contains the pages while they are edited.
+        std::unordered_set<uint32_t> used{0, 1};
+        for (const auto& rec : records) nextNodeId = std::max(nextNodeId, rec.WidgetId < UINT32_MAX ? rec.WidgetId + 1 : rec.WidgetId);
         Keymapfinder<uint32_t, uint32_t> savedToEditorId;
         for (const auto& rec : records) {
-            if (rec.WidgetId == rootSavedId && rec.ParentId == 0) continue;
             if (!BPP::FindWidgetClass(rec.TypeMarker)) continue;
 
             EditorNode n = FromRecord(rec);
-            if(!PopupLayouts::Custom(n.id) && n.id < UINT32_MAX) nextNodeId = std::max<uint32_t>(nextNodeId, static_cast<uint32_t>(n.id + 1));
-            if (rec.ParentId == 0 || rec.ParentId == rootSavedId) {
+            if (!used.insert(n.id).second) {
+                n.id = AllocateId();
+                used.insert(n.id);
+                for (auto& entry : pages) if (entry.RootId == rec.WidgetId && !rec.ParentId) entry.RootId = n.id;
+            }
+            if (rec.ParentId == 0) {
                 n.parentId = 0;
             } else if (uint32_t* mappedParent = savedToEditorId.Find(rec.ParentId)) {
                 n.parentId = *mappedParent;
@@ -806,16 +813,15 @@ struct EditorState {
             nodes.push_back(std::move(n));
         }
 
-        // Restore editor-only widget names from the sibling .names file (never read by app.exe).
-        EnsureWidgetIds();
-        LoadWidgetNames(path);
         savedNodes = nodes;
+        savedPages = pages;
+        RememberClasses();
 
         // Recompute all rectangles before fitting the camera.
         ComputeAllNodeRects();
         ZoomToFit();
         baseline=Current();
-        statusMessage = upgraded ? "Loaded, " + std::to_string(upgraded) + " old actions now use functions" : "Loaded";
+        statusMessage = upgraded ? "Old file converted: " + std::to_string(pages.size()) + " classes. Save to keep them" : "Loaded";
         hudDirty = true;
         return true;
     }
@@ -1036,12 +1042,10 @@ BPP::HudDraw BuildEditorHud() {
     b.RectFill(FRect(0.0f, static_cast<float>(kTitleBarHeight) - 1.0f, w, 1.0f),
                UiCol(52, 58, 72), 401);
 
-    // Import and library share one browser tab, but retain their saved layouts.
-    auto pages=GEditor.Pages();
-    pages.erase(std::remove(pages.begin(),pages.end(),7u),pages.end());
-    const unsigned activePage=GEditor.page==7?8:GEditor.page;
+    const auto pages=GEditor.Pages();
+    const unsigned activePage=GEditor.page;
     auto& first=GEditor.firstTab;
-    first=std::min(first,unsigned(pages.size()-1));
+    first=std::min(first,unsigned(std::max<size_t>(pages.size(),1)-1));
     float right=w-106.f;
     auto width=[&](unsigned index){
         EditorNode label;label.type=WidgetType::TextBlock;label.fontSize=11.f;
@@ -1067,7 +1071,7 @@ BPP::HudDraw BuildEditorHud() {
         b.UiButton(FRect(x,37,size,20),GEditor.Title(page),
             page==activePage?UiCol(32,112,119):UiCol(42,49,62),404,
             [page]{GEditor.SwitchPage(page);},11.f);
-        if(page>=PopupLayouts::Tabs)b.InvisibleRightClickButton({x,37,size,20},406,b.currentPanelIdx,[page]{
+        b.InvisibleRightClickButton({x,37,size,20},406,b.currentPanelIdx,[page]{
             GEditor.SwitchPage(page);GEditor.namingPage=page;
             GEditor.StartInlineEdit("renameTab",GEditor.Title(page),false);
         });
@@ -1077,9 +1081,9 @@ BPP::HudDraw BuildEditorHud() {
     b.UiButton({right+27,37,22,20},">",UiCol(42,49,62),404,[]{GEditor.ScrollTabs(-120);},11,true);
     b.UiButton({right+52,37,22,20},"+",UiCol(32,112,119),404,[]{GEditor.CloseMenu();GEditor.StartInlineEdit("newTab","",false);},13,true);
     b.UiButton({right+77,37,22,20},"-",!GEditor.page?UiCol(42,49,62):UiCol(133,57,62),404,[]{GEditor.DeleteWindow();},13,true);
-    if(GEditor.activeEditKey=="newTab"||GEditor.activeEditKey=="renameTab"||GEditor.activeEditKey=="saveAs"){
+    if(GEditor.activeEditKey=="newTab"||GEditor.activeEditKey=="renameTab"){
         b.RectFill({0,36,right,23},UiCol(26,60,78),408);
-        b.Label({10,39,right-12,19},std::string(GEditor.activeEditKey=="newTab"?"New UserWidget: ":GEditor.activeEditKey=="saveAs"?"File name: ":"Rename: ")+GEditor.EditDisplay(60)+"    [Enter / Esc]",12,UiCol(235,240,245),409);
+        b.Label({10,39,right-12,19},std::string(GEditor.activeEditKey=="newTab"?"New class deriving from UserWidget: ":"Rename: ")+GEditor.EditDisplay(60)+"    [Enter / Esc]",12,UiCol(235,240,245),409);
     }
     const int zoomPct = static_cast<int>(std::round(GEditor.camZoom * 100.0f));
     std::string titleText = std::filesystem::path(GEditor.filePath).filename().string() + (GEditor.IsModified() ? " *" : "") + "   " + std::to_string(zoomPct) + "%";
@@ -1229,6 +1233,9 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
         if (const auto now = std::chrono::steady_clock::now(); now >= nextLibraryCheck) {
             nextLibraryCheck = now + std::chrono::seconds(1);
             if (GFunctions.Refresh()) GEditor.hudDirty = true;
+            // A PNG in Engine/assets/icons was added or replaced.
+            static uint64_t icons = BPP::Slate::FIconAtlas::Get().Refresh();
+            if (const auto now = BPP::Slate::FIconAtlas::Get().Refresh(); now != icons) { icons = now; GEditor.hudDirty = true; }
         }
         if (GEditor.previewRequested) {
             GEditor.previewRequested = false;
@@ -1327,6 +1334,14 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    // hudeditor.exe Engine/assets/hud/inventory.hud opens another file.
+    std::string startFile = kDefaultHudSavePath;
+    int argumentCount = 0;
+    if (auto** arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
+        std::error_code ignored;
+        if (argumentCount > 1) startFile = std::filesystem::absolute(arguments[1], ignored).string();
+        LocalFree(arguments);
+    }
     wchar_t exePath[32768]{};
     if(GetModuleFileNameW(nullptr,exePath,32768)) { std::error_code ec; std::filesystem::current_path(std::filesystem::path(exePath).parent_path(),ec); }
     Nwxinit();
@@ -1362,7 +1377,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     GEditor.ClampCamera();
 
     // Restore the previous layout.
-    GEditor.LoadFromFile(kDefaultHudSavePath);
+    GEditor.writeCode = true;
+    GEditor.LoadRecentFiles();
+    if (!GEditor.Open(EditorState::ProjectPath(startFile))) {
+        GEditor.NewDocument();
+        if (!std::filesystem::exists(kDefaultHudSavePath)) GEditor.filePath = kDefaultHudSavePath;
+    }
 
     BPP::HudDraw hud = BuildEditorHud();
     GEditor.hudDirty = false;

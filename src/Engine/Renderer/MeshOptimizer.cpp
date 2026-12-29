@@ -1,8 +1,13 @@
 #include "Engine/Renderer/MeshOptimizer.hpp"
 #include "Core/Core.h"
+#include "Core/Systems/TaskGraph.hpp"
+#include "Engine/Renderer/CacheFiles.hpp"
+#include "Engine/Renderer/MeshSimplifier.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <queue>
 #include <unordered_set>
 
@@ -257,60 +262,200 @@ std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::v
     return output;
 }
 
-Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+    double sum = 0, total = 0;
+    const auto uv = [&](uint16_t i) { return glm::dvec2(glm::unpackHalf2x16(uint32_t(vertices[i].uv.x) | uint32_t(vertices[i].uv.y) << 16)); };
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+        const glm::dvec3 p(vertices[indices[t]].pos), e = glm::dvec3(vertices[indices[t + 1]].pos) - p, f = glm::dvec3(vertices[indices[t + 2]].pos) - p;
+        const auto cross = glm::cross(e, f);
+        const double area = glm::length(cross);
+        if (area < 1e-14) continue;
+        const auto a = uv(indices[t]), b = uv(indices[t + 1]) - a, c = uv(indices[t + 2]) - a;
+        // Change of both coordinates along the surface.
+        const auto x = glm::cross(f, cross) / (area * area), y = glm::cross(cross, e) / (area * area);
+        const auto u = x * b.x + y * c.x, v = x * b.y + y * c.y;
+        const double uu = glm::dot(u, u), vv = glm::dot(v, v), mixed = glm::dot(u, v);
+        const double root = std::sqrt((uu - vv) * (uu - vv) + 4 * mixed * mixed);
+        const double low = (uu + vv - root) / 2, high = (uu + vv + root) / 2;
+        sum += area * std::sqrt(std::max(0., low > high * 1e-4 ? low : high));
+        total += area;
+    }
+    return total > 0 ? float(sum / total) : 0;
+}
+
+void FindBounds(Cooked& mesh) {
+    if (mesh.vertices.empty()) return;
+    mesh.low = mesh.high = mesh.vertices[0].pos;
+    mesh.turnsToCamera = false;
+    for (const auto& v : mesh.vertices) {
+        mesh.low = glm::min(mesh.low, v.pos);
+        mesh.high = glm::max(mesh.high, v.pos);
+        mesh.turnsToCamera |= v.Normal >> 30 == 1;      // see shader.vert
+    }
+}
+
+Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
     Cooked mesh;
     mesh.vertices = vertices;
-    std::vector<uint16_t> level = indices;
-    level.resize(level.size() / 3 * 3);
-    float extent = 0;
-    for (const auto& v : vertices) extent = std::max(extent, glm::length(v.pos));
-    float error = 0;
-    std::vector<std::vector<uint16_t>> levels;
-    while (true) {
-        OptimizeVertexCache(level, vertices.size());
-        mesh.lods[mesh.lodCount].indexCount = uint32_t(level.size());
-        mesh.lods[mesh.lodCount].error = error;
-        ++mesh.lodCount;
-        levels.push_back(level);
-        if (mesh.lodCount == MaxMeshLods || level.size() < 3 * 64) break;
-        float added = 0;
-        auto next = Simplify(vertices, level, level.size() / 2, extent * .06f, &added);
-        // A level that saves little is not worth a visible change.
-        if (next.empty() || next.size() * 5 > level.size() * 4) break;
-        error += added;
-        level = std::move(next);
-    }
-    for (uint32_t i = 0; i < mesh.lodCount; ++i) {
-        mesh.lods[i].firstIndex = uint32_t(mesh.indices.size());
-        mesh.indices.insert(mesh.indices.end(), levels[i].begin(), levels[i].end());
-    }
-    for (uint32_t i = mesh.lodCount; i < MaxMeshLods; ++i) mesh.lods[i] = mesh.lods[mesh.lodCount - 1];
-    // The first level uses every vertex of the others, so its order decides.
-    OptimizeVertexFetch(mesh.vertices, mesh.indices);
+    mesh.indices = indices;
+    mesh.lodCount = 1;
+    mesh.lods.fill({0, uint32_t(indices.size() / 3 * 3), 0, 0});
+    FindBounds(mesh);
     return mesh;
 }
 
-std::vector<Library::FMesh> Library::Prepare(const std::vector<Object>& objects, size_t count) {
+Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+    constexpr size_t Smallest = 24;     // triangles of the last level
+    Cooked mesh;
+    std::vector<FSimpleMesh> levels(1);
+    levels[0].vertices = vertices;
+    levels[0].indices.assign(indices.begin(), indices.begin() + ptrdiff_t(indices.size() / 3 * 3));
+    const size_t triangles = indices.size() / 3;
+    if (triangles >= Smallest * 2) {
+        // Large meshes take larger steps, so the last level is small for every mesh.
+        const double step = std::clamp(std::pow(double(Smallest) / double(triangles), 1. / (MaxMeshLods - 1)), .25, .5);
+        std::vector<size_t> targets;
+        double target = double(triangles);
+        for (uint32_t i = 1; i < MaxMeshLods && target * step >= Smallest * .75; ++i) targets.push_back(size_t(target *= step));
+        float extent = 0;
+        for (const auto& v : vertices) extent = std::max(extent, glm::length(v.pos));
+        for (auto& level : SimplifySeries(vertices, indices, targets, extent * .15f)) levels.push_back(std::move(level));
+    }
+    mesh.textureDensity = TextureDensity(vertices, indices);
+    for (auto& level : levels) {
+        OptimizeVertexCache(level.indices, level.vertices.size());
+        OptimizeVertexFetch(level.vertices, level.indices);
+        mesh.lods[mesh.lodCount++] = {uint32_t(mesh.indices.size()), uint32_t(level.indices.size()), level.error, uint32_t(mesh.vertices.size())};
+        mesh.indices.insert(mesh.indices.end(), level.indices.begin(), level.indices.end());
+        mesh.vertices.insert(mesh.vertices.end(), level.vertices.begin(), level.vertices.end());
+    }
+    for (uint32_t i = mesh.lodCount; i < MaxMeshLods; ++i) mesh.lods[i] = mesh.lods[mesh.lodCount - 1];
+    FindBounds(mesh);
+    return mesh;
+}
+
+namespace {
+constexpr uint32_t CookVersion = 1;         // Increase it when Cook gives other results.
+constexpr size_t SmallMesh = 3 * 1500;      // Indices. Smaller meshes are prepared faster than a file is read.
+constexpr uint64_t DiskCacheBytes = 256ull << 20;
+
+struct FileHeader { uint32_t lodCount, vertices, indices; float density; std::array<MeshLod, MaxMeshLods> lods; };
+std::string FileName(uint64_t key) {
+    char name[40];
+    std::snprintf(name, sizeof name, "meshes/%016llx.mesh", static_cast<unsigned long long>(key));
+    return name;
+}
+bool Read(uint64_t key, Cooked& mesh) {
+    std::vector<char> data;
+    if (!BPP::Cache::Load(FileName(key), key + CookVersion, data) || data.size() < sizeof(FileHeader)) return false;
+    FileHeader h;
+    std::memcpy(&h, data.data(), sizeof h);
+    if (!h.lodCount || h.lodCount > MaxMeshLods || data.size() != sizeof h + size_t(h.vertices) * sizeof(Vertex) + size_t(h.indices) * sizeof(uint16_t)) return false;
+    for (const auto& lod : h.lods) if (size_t(lod.firstIndex) + lod.indexCount > h.indices || lod.vertexOffset >= h.vertices) return false;
+    mesh.lodCount = h.lodCount;
+    mesh.textureDensity = h.density;
+    mesh.lods = h.lods;
+    mesh.vertices.resize(h.vertices);
+    mesh.indices.resize(h.indices);
+    std::memcpy(mesh.vertices.data(), data.data() + sizeof h, h.vertices * sizeof(Vertex));
+    std::memcpy(mesh.indices.data(), data.data() + sizeof h + h.vertices * sizeof(Vertex), h.indices * sizeof(uint16_t));
+    FindBounds(mesh);
+    return true;
+}
+void Write(uint64_t key, const Cooked& mesh) {
+    const FileHeader h{mesh.lodCount, uint32_t(mesh.vertices.size()), uint32_t(mesh.indices.size()), mesh.textureDensity, mesh.lods};
+    std::string data(reinterpret_cast<const char*>(&h), sizeof h);
+    data.append(reinterpret_cast<const char*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(Vertex));
+    data.append(reinterpret_cast<const char*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint16_t));
+    BPP::Cache::Save(FileName(key), key + CookVersion, data.data(), data.size());
+    static std::once_flag once;
+    std::call_once(once, [] { BPP::Cache::Trim("meshes", DiskCacheBytes); });
+}
+Library::FMesh ReadOrCook(uint64_t key, const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+    auto mesh = std::make_shared<Cooked>();
+    const bool large = indices.size() >= SmallMesh;
+    if (large && Read(key, *mesh)) return mesh;
+    *mesh = Cook(vertices, indices);
+    if (large) Write(key, *mesh);
+    return mesh;
+}
+}
+
+struct Library::FPending {
+    std::vector<Vertex> vertices;
+    std::vector<uint16_t> indices;
+    FMesh raw, result;
+    FTask task;
+};
+
+std::vector<Library::FMesh> Library::Prepare(const std::vector<Object>& objects, size_t count, bool wait) {
     std::vector<uint64_t> keys(count);
     std::vector<FMesh> result(count);
     std::unordered_map<uint64_t, FMesh> used;
     std::vector<size_t> missing;
-    for (size_t i = 0; i < count; ++i) {
+    std::unordered_map<uint64_t, std::shared_ptr<FPending>> running;
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) bytes += objects[i].vertices.size() * sizeof(Vertex) + objects[i].indices.size() * sizeof(uint16_t);
+    const auto identify = [&](unsigned i) {
         const auto& o = objects[i];
+        if (o.editing) return;
         const uint64_t sizes[2]{o.vertices.size(), o.indices.size()};
         keys[i] = Hash(o.indices.data(), o.indices.size() * sizeof(uint16_t), Hash(o.vertices.data(), o.vertices.size() * sizeof(Vertex), Hash(sizes, sizeof sizes, 0xCBF29CE484222325ull)));
+    };
+    if (bytes > 1 << 20) NwxFor(unsigned(count), identify);
+    else for (size_t i = 0; i < count; ++i) identify(unsigned(i));
+    for (size_t i = 0; i < count; ++i) {
+        const auto& o = objects[i];
+        if (o.editing) { result[i] = std::make_shared<const Cooked>(CookRaw(o.vertices, o.indices)); continue; }
         const auto [entry, isNew] = used.try_emplace(keys[i]);
         if (!isNew) continue;
-        if (const auto known = meshes.find(keys[i]); known != meshes.end()) entry->second = known->second;
-        else missing.push_back(i);
+        if (const auto known = meshes.find(keys[i]); known != meshes.end()) { entry->second = known->second; continue; }
+        if (const auto known = pending.find(keys[i]); known != pending.end()) {
+            if (!wait && !known->second->task.IsDone()) { entry->second = known->second->raw; running.insert(*known); continue; }
+            known->second->task.Wait();
+            entry->second = known->second->result;
+            continue;
+        }
+        if (wait || o.indices.size() < SmallMesh) { missing.push_back(i); continue; }
+        auto work = std::make_shared<FPending>();
+        work->vertices = o.vertices;
+        work->indices = o.indices;
+        auto raw = CookRaw(o.vertices, o.indices);
+        raw.textureDensity = TextureDensity(o.vertices, o.indices);
+        entry->second = work->raw = std::make_shared<const Cooked>(std::move(raw));
+        // The task owns its data, so a mesh that is no longer needed can be forgotten without waiting.
+        work->task = FTaskGraph::Run("Mesh levels", [work, key = keys[i]] { work->result = ReadOrCook(key, work->vertices, work->indices); });
+        running[keys[i]] = std::move(work);
     }
     std::vector<FMesh> cooked(missing.size());
-    const auto cook = [&](unsigned i) { cooked[i] = std::make_shared<const Cooked>(Cook(objects[missing[i]].vertices, objects[missing[i]].indices)); };
+    const auto cook = [&](unsigned i) { const auto& o = objects[missing[i]]; cooked[i] = ReadOrCook(keys[missing[i]], o.vertices, o.indices); };
     if (missing.size() > 1) NwxFor(unsigned(missing.size()), cook);
     else if (!missing.empty()) cook(0);
     for (size_t i = 0; i < missing.size(); ++i) used[keys[missing[i]]] = cooked[i];
-    for (size_t i = 0; i < count; ++i) result[i] = used[keys[i]];
+    for (size_t i = 0; i < count; ++i) if (!result[i]) result[i] = used[keys[i]];
+    // Meshes without their levels are not known yet.
+    for (const auto& [key, work] : running) used.erase(key);
+    pending.swap(running);
     meshes.swap(used);
     return result;
+}
+
+bool Library::Poll() {
+    bool finished = false;
+    for (auto entry = pending.begin(); entry != pending.end();) {
+        if (!entry->second->task.IsDone()) { ++entry; continue; }
+        const auto& work = *entry->second;
+        // Without memory for the levels the mesh is drawn as it is.
+        meshes[entry->first] = work.result ? work.result : work.raw;
+        entry = pending.erase(entry);
+        finished = true;
+    }
+    return finished;
+}
+
+void Library::Clear() {
+    for (auto& [key, work] : pending) work->task.Wait();
+    pending.clear();
+    meshes.clear();
 }
 }

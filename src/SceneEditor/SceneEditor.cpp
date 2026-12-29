@@ -19,10 +19,7 @@ glm::mat4 model(const ObjectData& d) {
 }
 glm::vec3 right(const Camera& c) { return {std::cos(c.yaw),0,-std::sin(c.yaw)}; }
 glm::vec3 up(const Camera& c) { return glm::normalize(glm::cross(right(c),glm::normalize(c.target-c.Position()))); }
-glm::vec2 project(glm::vec3 p,const Camera& c,float w,float h) {
-    glm::vec4 v=c.Projection(w/h)*c.View()*glm::vec4(p,1); if(std::abs(v.w)<1e-5f) return {};
-    return (glm::vec2(v)/v.w+1.f)*glm::vec2(w,h)*.5f;
-}
+
 // Moller-Trumbore, two-sided: the nearest actual mesh triangle wins.
 bool hit(glm::vec3 o,glm::vec3 d,glm::vec3 a,glm::vec3 b,glm::vec3 c,float& t) {
     glm::vec3 e1=b-a,e2=c-a,p=glm::cross(d,e2); float det=glm::dot(e1,p);
@@ -130,10 +127,10 @@ glm::vec3 Camera::Position() const { return target+distance*glm::vec3(std::sin(y
 glm::vec3 Camera::Forward() const{return glm::normalize(target-Position());}
 void Camera::Turn(float y,float p){yaw=std::remainder(yaw+y,2*pi);pitch=std::remainder(pitch+p,2*pi);}
 glm::mat4 Camera::View() const { return glm::lookAt(Position(),target,up(*this)); }
-glm::mat4 Camera::Projection(float aspect) const { float v=distance*.41421356f; auto p=ortho?glm::ortho(-aspect*v,aspect*v,-v,v,.03f,500.f):glm::perspective(glm::radians(45.f),std::max(.1f,aspect),.03f,500.f);p[1][1]*=-1;return p; }
-void Camera::Orbit(float dx,float dy) { yaw=std::remainder(yaw-dx*.006f*sensitivity,2*pi); pitch=std::remainder(pitch+dy*.006f*sensitivity,2*pi); }
-void Camera::Pan(float dx,float dy,float height) { float s=distance*.828427f/std::max(1.f,height)*sensitivity; target+=(-dx*right(*this)+dy*up(*this))*s; }
-void Camera::Zoom(float steps) { distance=std::clamp(distance*std::exp(-steps*.16f*sensitivity),.25f,100.f); }
+glm::mat4 Camera::Projection(float aspect) const { const float angle=glm::radians(std::clamp(fov,10.f,150.f)); float v=distance*std::tan(angle*.5f); auto p=ortho?glm::ortho(-aspect*v,aspect*v,-v,v,.03f,farPlane):glm::perspective(angle,std::max(.1f,aspect),.03f,farPlane);p[1][1]*=-1;return p; }
+void Camera::Orbit(float dx,float dy) { if(invertX)dx=-dx; if(invertY)dy=-dy; yaw=std::remainder(yaw-dx*.006f*sensitivity,2*pi); pitch=std::remainder(pitch+dy*.006f*sensitivity,2*pi); }
+void Camera::Pan(float dx,float dy,float height) { float s=distance*2.f*std::tan(glm::radians(std::clamp(fov,10.f,150.f))*.5f)/std::max(1.f,height)*sensitivity; target+=(-dx*right(*this)+dy*up(*this))*s; }
+void Camera::Zoom(float steps) { distance=std::clamp(distance*std::exp(-steps*.16f*sensitivity*zoomSpeed),.25f,100.f); }
 void Camera::Align(int a) { if(a==1){yaw=0;pitch=0;} if(a==3){yaw=pi*.5f;pitch=0;} if(a==7){yaw=0;pitch=pi*.5f;} }
 void Scene::Initialize(uint32_t texture) {
     undo.clear();redo.clear();hasPlayState=false;contacts.clear();beginContacts.clear();touching.clear();time=0;objects.clear();names.clear();components.clear();preview=-1;playing=false;active=-1;mode=Transform::None;world.Clear();synced.clear();
@@ -208,6 +205,11 @@ Physics::Collider Scene::Collider(unsigned i) const {
     auto scale=glm::abs(d.scale);
     Physics::Collider result{&c.body,&d.position,&d.rotation,c.half*scale};
     result.id=c.uid;
+    if(c.mesh){
+        if(c.center!=glm::vec3(0)&&i<centers.size()){centers[i]=Center(int(i));result.position=&centers[i];}
+        if(c.round){result.shape=Physics::Shape::Sphere;result.radius=std::max({c.half.x,c.half.y,c.half.z})*std::max({scale.x,scale.y,scale.z});}
+        return result;
+    }
     if(c.kind==Primitive::Sphere){result.shape=Physics::Shape::Sphere;result.radius=.5f*std::max({scale.x,scale.y,scale.z});}
     if(c.kind==Primitive::Capsule){result.shape=Physics::Shape::Capsule;result.radius=c.half.x*std::max(scale.x,scale.z);}
     return result;
@@ -229,6 +231,7 @@ void Scene::Step(float dt){
     unsigned count=0;
     for(unsigned i=0;i<components.size();++i)
         if(components[i].body.motion!=Physics::Motion::Disabled)ids[count++]=i;
+    centers.resize(components.size());
     // Worker threads must not see their own thread_local copies.
     auto* target=boxes.data();const auto* source=ids.data();
     auto prepare=[&](unsigned n){target[n]=Collider(source[n]);};
@@ -236,7 +239,16 @@ void Scene::Step(float dt){
     else for(unsigned n=0;n<count;++n)prepare(n);
     static thread_local std::vector<Physics::Contact> hits(4096);
     size_t written=0;
+    static thread_local std::vector<glm::vec3> before;
+    before=centers;
     world.Step(boxes.data(),count,gravity,dt,hits.data(),hits.size(),&written,&physics);
+    for(unsigned n=0;n<count;++n){
+        // The body turned around its middle, so the origin of the object follows.
+        const auto i=ids[n];auto& d=objects[i].data;
+        if(boxes[n].position==&d.position||components[i].body.sleeping)continue;
+        const auto offset=glm::quat(glm::radians(d.rotation))*(components[i].center*d.scale);
+        if(centers[i]!=before[i]||components[i].body.angularVelocity!=glm::vec3(0))d.position=centers[i]-offset;
+    }
     synced.clear();
     contacts.clear();beginContacts.clear();
     std::vector<uint64_t> next;
@@ -275,9 +287,10 @@ void Scene::SyncQueries() const {
     const size_t n=components.size();
     bool same=synced.size()==n&&colliders.size()==n&&(!n||colliders[0].body==&components[0].body);
     synced.resize(n);
+    if(centers.size()!=n){centers.resize(n);same=false;}
     for(size_t i=0;i<n;++i){
         const auto& d=objects[i].data;const auto& c=components[i];
-        const Pose pose{d.position,d.rotation,d.scale,c.half,c.uid,c.body.motion,c.kind};
+        const Pose pose{d.position,d.rotation,d.scale,c.half,c.center,c.uid,c.body.motion,c.kind,uint32_t(c.mesh!=nullptr)+c.round};
         if(std::memcmp(&pose,&synced[i],sizeof pose)){synced[i]=pose;same=false;}
     }
     if(same)return;
@@ -307,7 +320,7 @@ uint32_t Scene::Connect(Physics::JointType type,int a,int b,glm::vec3 anchor,glm
         if(i<0){point=anchor;direction=axis;return glm::quat(1,0,0,0);}
         const auto& d=objects[i].data;
         const auto q=glm::quat(glm::radians(d.rotation)),inverse=glm::conjugate(q);
-        point=inverse*(anchor-d.position);direction=inverse*axis;
+        point=inverse*(anchor-Center(i));direction=inverse*axis;
         return q;
     };
     Physics::Joint joint;
@@ -317,8 +330,8 @@ uint32_t Scene::Connect(Physics::JointType type,int a,int b,glm::vec3 anchor,glm
         // A rod or rope runs between the centers.
         joint.anchorA=glm::vec3(0);
         if(b>=0)joint.anchorB=glm::vec3(0);
-        const auto target=b<0?anchor:objects[b].data.position;
-        joint.minDistance=joint.maxDistance=glm::length(objects[a].data.position-target);
+        const auto target=b<0?anchor:Center(b);
+        joint.minDistance=joint.maxDistance=glm::length(Center(a)-target);
     }
     const auto r=glm::conjugate(qb)*qa;
     joint.reference={r.x,r.y,r.z,r.w};
@@ -378,58 +391,30 @@ int Scene::Pick(float x,float y,float w,float h) const {
     for(int i=0;i<int(objects.size());++i)if(distances[i]<closest){closest=distances[i];index=i;}
     return index;
 }
-void Scene::Focus(){if(active>=0){camera.target=objects[active].data.position;camera.distance=std::max(1.3f,objects[active].data.radius*std::max({objects[active].data.scale.x,objects[active].data.scale.y,objects[active].data.scale.z})*3.f);}}
+void Scene::Focus(){if(active>=0){camera.target=Center(active);camera.distance=std::max(1.3f,objects[active].data.radius*std::max({objects[active].data.scale.x,objects[active].data.scale.y,objects[active].data.scale.z})*3.f);}}
 void Scene::Translate(glm::vec3 d){for(auto& o:objects)if(o.data.selected)o.data.position+=d;dataDirty=true;}
 void Scene::Rotate(glm::vec3 d){for(auto& o:objects)if(o.data.selected)o.data.rotation+=d;dataDirty=true;}
 void Scene::Scale(glm::vec3 d){for(auto& o:objects)if(o.data.selected)o.data.scale=glm::clamp(o.data.scale*d,glm::vec3(.01f),glm::vec3(100.f));dataDirty=true;}
 void Scene::SetComponent(Transform kind,int a,float value){if(active<0||a<0||a>2||!std::isfinite(value))return;auto& d=objects[active].data; if(kind==Transform::Move)d.position[a]=std::clamp(value,-1000.f,1000.f); if(kind==Transform::Rotate)d.rotation[a]=std::clamp(value,-36000.f,36000.f); if(kind==Transform::Scale)d.scale[a]=std::clamp(value,.01f,100.f);dataDirty=true;}
-bool Scene::Begin(Transform kind,glm::vec2 mouse){if(active<0)return false;if(mode!=Transform::None)Finish(false); mode=kind;axis=-1;start=mouse;original.clear();pivot={0,0,0};float n=0;for(auto& o:objects){original.push_back(o.data);if(o.data.selected){pivot+=o.data.position;n++;}}if(n>0)pivot/=n;return true;}
+bool Scene::Begin(Transform kind,glm::vec2 mouse){if(active<0)return false;if(mode!=Transform::None)Finish(false); mode=kind;axis=-1;typed={};start=mouse;original.clear();pivot={0,0,0};float n=0;for(auto& o:objects){original.push_back(o.data);if(o.data.selected){pivot+=o.data.position;n++;}}if(n>0)pivot/=n;return true;}
 void Scene::Constrain(int a){if(mode!=Transform::None&&a>=0&&a<6)axis=axis==a?-1:a;}
 bool Scene::Drag(glm::vec2 mouse,float w,float h){if(mode==Transform::None||original.size()!=objects.size()||w<=0||h<=0)return false;
     for(size_t i=0;i<objects.size();++i) if(original[i].selected)objects[i].data=original[i];
     glm::vec2 delta=mouse-start;
     bool planeLock=axis>=3;
     int index=axis%3;
-    glm::vec3 direction(0);if(axis>=0)direction[index]=1;
+    DragInput input{camera,start,mouse,{w,h},axis,mode==Transform::Move?original[active].position:pivot};
+    input.typed=&typed;
     if(mode==Transform::Move){
-        // Keep the grab offset and view depth fixed, even away from the orbit target.
-        const auto view=camera.View();
-        const auto proj=camera.Projection(w/h);
-        const auto anchor=view*glm::vec4(original[active].position,1);
-        if(anchor.z>=-.03f)return false;
-        glm::vec2 screen=2.f*delta/glm::vec2(w*proj[0][0],h*proj[1][1]);
-        if(camera.ortho){
-            auto move=glm::transpose(glm::mat3(view))*glm::vec3(screen,0);
-            if(planeLock)move[index]=0;
-            else if(axis>=0)move=direction*move[index];
-            Translate(move);
-        }else if(axis<0){
-            Translate(glm::transpose(glm::mat3(view))*glm::vec3(-anchor.z*screen,0));
-        }else if(planeLock){
-            // Intersect the displaced screen ray with the allowed world plane.
-            auto basis=glm::transpose(glm::mat3(view));
-            glm::vec3 shift=basis*glm::vec3(-anchor.z*screen,0);
-            glm::vec3 ray=basis*glm::vec3(anchor)+shift;
-            if(std::abs(ray[index])>.01f*-anchor.z){
-                float t=-shift[index]/ray[index];
-                if(t>-.99f && t<100.f)shift+=ray*t;
-            }
-            shift[index]=0;
-            Translate(shift);
-        }else{
-            // Solve perspective division along the chosen world axis.
-            glm::vec3 d=glm::mat3(view)*direction;
-            glm::vec2 tangent=glm::vec2(d)-glm::vec2(anchor)*(d.z/anchor.z);
-            float len2=glm::dot(tangent,tangent);
-            float t=len2>1e-5f?glm::dot(screen,tangent)/len2:0.f;
-            float denom=1.f+d.z*t;
-            if(denom>.01f && -anchor.z/denom>.03f)
-                Translate(direction*(-anchor.z*t/denom));
-            else dataDirty=true;
-        }
+        glm::vec3 offset;
+        if(!DragMove(input,snap?snapMove:0.f,offset))return false;
+        if(arrayCount)for(size_t i=0;i<objects.size();++i)objects[i].data.position=original[i].position+offset*arraySteps[i];
+        else Translate(offset);
+        dataDirty=true;
     }
-    if(mode==Transform::Rotate){glm::vec2 p=project(pivot,camera,w,h),a=start-p,b=mouse-p;float ang=(glm::length(a)>8&&glm::length(b)>8)?std::atan2(a.x*b.y-a.y*b.x,glm::dot(a,b)):(delta.x-delta.y)*.012f;glm::vec3 dir=axis<0?glm::normalize(camera.Position()-camera.target):direction;if(snap)ang=std::round(ang/(pi/12))*(pi/12);auto q=glm::angleAxis(-ang,dir);
+    if(mode==Transform::Rotate){auto q=DragRotate(input,snap?snapRotate:0.f);
         glm::vec3 turn{};
+        if(typed.Has())planeLock=false;
         if(planeLock){
             turn=(up(camera)*delta.x+right(camera)*delta.y)*.01f;
             turn[index]=0;
@@ -442,25 +427,58 @@ bool Scene::Drag(glm::vec2 mouse,float w,float h){if(mode==Transform::None||orig
         }
         dataDirty=true;
     }
-    if(mode==Transform::Scale){glm::vec2 p=project(pivot,camera,w,h);float base=glm::length(start-p);float factor=base>8?glm::length(mouse-p)/base:std::exp((delta.x-delta.y)*.008f);if(snap)factor=std::round(factor*10)/10;factor=std::clamp(factor,.01f,100.f);glm::vec3 factors(1);if(axis<0)factors=glm::vec3(factor);else if(planeLock){factors=glm::vec3(factor);factors[index]=1;}else factors[index]=factor;Scale(factors);for(auto& o:objects)if(o.data.selected)o.data.position=pivot+(o.data.position-pivot)*factors;}
-    if(snap&&mode==Transform::Move){
-        auto delta=objects[active].data.position-original[active].position;
-        Translate(glm::round(delta*4.f)*.25f-delta);
-    }
+    if(mode==Transform::Scale){const auto factors=glm::clamp(DragScale(input,snap?snapScale:0.f),glm::vec3(.01f),glm::vec3(100.f));Scale(factors);for(auto& o:objects)if(o.data.selected)o.data.position=pivot+(o.data.position-pivot)*factors;}
     return true;}
 void Scene::Finish(bool cancel){if(mode==Transform::None)return;
+    if(arrayCount){
+        // The copies and their movement are one undo step.
+        arrayCount=0;arraySteps.clear();original.clear();mode=Transform::None;axis=-1;typed={};dataDirty=true;
+        if(cancel&&Undo())redo.pop_back();
+        return;
+    }
     if(!cancel&&original.size()==objects.size()){
         Checkpoint();
         for(size_t i=0;i<objects.size();i++)undo.back().objects[i].data=original[i];
         for(auto& c:components){c.body.sleeping=false;c.body.sleepTimer=0;}
     }
-    if(cancel&&original.size()==objects.size())for(size_t i=0;i<objects.size();++i)objects[i].data=original[i];original.clear();mode=Transform::None;axis=-1;dataDirty=true;}
+    if(cancel&&original.size()==objects.size())for(size_t i=0;i<objects.size();++i)objects[i].data=original[i];original.clear();mode=Transform::None;axis=-1;typed={};dataDirty=true;}
 }
 
 
 namespace BPP::SceneEditor {
-Scene::Snapshot Scene::Capture() const {return {objects,names,components,active,world};}
+Scene::Snapshot Scene::Capture() const {
+    Snapshot state{{},{},names,components,active,world};
+    // Most meshes are the same as in the last snapshot. Those are shared instead of copied.
+    const Snapshot* last=!undo.empty()?&undo.back():!redo.empty()?&redo.back():nullptr;
+    state.objects.reserve(objects.size());state.geometry.reserve(objects.size());
+    auto& self=const_cast<Scene&>(*this);
+    for(size_t i=0;i<objects.size();++i){
+        auto& o=self.objects[i];
+        const auto equal=[&](const std::shared_ptr<const Geometry>& g){
+            return g->vertices.size()==o.vertices.size()&&g->indices==o.indices&&
+                   (o.vertices.empty()||!std::memcmp(g->vertices.data(),o.vertices.data(),o.vertices.size()*sizeof(Vertex)));
+        };
+        std::shared_ptr<const Geometry> shared;
+        if(last){
+            size_t j=i;
+            if(j>=last->components.size()||last->components[j].uid!=components[i].uid)
+                for(j=0;j<last->components.size()&&last->components[j].uid!=components[i].uid;)++j;
+            if(j<last->geometry.size()&&equal(last->geometry[j]))shared=last->geometry[j];
+        }
+        // Copies of an object usually follow each other.
+        if(!shared&&i&&equal(state.geometry.back()))shared=state.geometry.back();
+        if(!shared)shared=std::make_shared<const Geometry>(Geometry{o.vertices,o.indices});
+        std::vector<Vertex> vertices;std::vector<uint16_t> indices;
+        vertices.swap(o.vertices);indices.swap(o.indices);
+        state.objects.push_back(o);
+        state.objects.back().editing=false;
+        vertices.swap(o.vertices);indices.swap(o.indices);
+        state.geometry.push_back(std::move(shared));
+    }
+    return state;
+}
 void Scene::Restore(Snapshot& state){
+    for(size_t i=0;i<state.objects.size();++i){state.objects[i].vertices=state.geometry[i]->vertices;state.objects[i].indices=state.geometry[i]->indices;}
     objects.swap(state.objects);names.swap(state.names);components.swap(state.components);
     std::swap(world,state.world);synced.clear();
     active=state.active;preview=-1;
@@ -468,8 +486,12 @@ void Scene::Restore(Snapshot& state){
     geometryDirty=dataDirty=true;
 }
 void Scene::Checkpoint(){
-    if(undo.size()>=24)undo.erase(undo.begin());
-    undo.push_back(Capture());redo.clear();
+    if(beforeCheckpoint){auto notify=std::move(beforeCheckpoint);beforeCheckpoint=nullptr;notify();}
+    PushUndo(Capture());
+}
+void Scene::PushUndo(Snapshot&& state){
+    while(undo.size()>=std::max<size_t>(1,undoLimit))undo.erase(undo.begin());
+    undo.push_back(std::move(state));redo.clear();
 }
 bool Scene::Undo(){
     if(mode!=Transform::None||undo.empty())return false;

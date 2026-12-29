@@ -18,6 +18,7 @@ layout(std430, set = 0, binding = 0) readonly buffer ObjectDataBuffer {
     ObjectData objects[];
 };
 
+// Three commands per object: solid objects, solid objects that appear after the occlusion test, translucent objects.
 layout(std430, set = 0, binding = 1) buffer IndirectBuffer {
     DrawIndexedIndirectCommand commands[];
 };
@@ -26,18 +27,39 @@ struct MeshLod {
     uint firstIndex;
     uint indexCount;
     float error;        // in local units
-    uint padding;
+    uint vertexOffset;
 };
-const uint MaxLods = 4;
+const uint MaxLods = 8;
 
-// Four levels per object, from the full to the simplest mesh.
+// Eight levels per object, from the full to the simplest mesh. Missing levels repeat the last one.
 layout(std430, set = 0, binding = 2) readonly buffer LodBuffer {
     MeshLod lods[];
 };
 
+// Memory of the previous frame. Bits 0-3: level, 4: was visible, 5: the values are valid.
+layout(std430, set = 0, binding = 3) buffer StateBuffer {
+    uint states[];
+};
+
+layout(std430, set = 0, binding = 4) buffer StatsBuffer {
+    uint visible;
+    uint triangles;
+    uint hidden;
+    uint hiddenTriangles;
+    uint levels[MaxLods];
+} stats;
+
+struct ObjectBounds {
+    vec3 low; uint turnsToCamera;
+    vec3 high; uint padding;
+};
+layout(std430, set = 0, binding = 7) readonly buffer BoundsBuffer {
+    ObjectBounds bounds[];
+};
+
 layout(push_constant) uniform CameraData {
     vec4 frustumPlanes[6];
-    uint totalObjects;
+    uint totalObjects;  // the highest bit is set when an occlusion test follows
     float pixelsPerUnit;
     float lodPixels;
     float minPixels;
@@ -46,10 +68,20 @@ layout(push_constant) uniform CameraData {
 
 layout(local_size_x = 256) in;
 
+// The same as in shader.vert.
+mat3 rotationMatrix(vec3 deg) {
+    vec3 a = radians(deg), c = cos(a), s = sin(a);
+    mat3 rx = mat3(1,0,0, 0,c.x,s.x, 0,-s.x,c.x);
+    mat3 ry = mat3(c.y,0,-s.y, 0,1,0, s.y,0,c.y);
+    mat3 rz = mat3(c.z,s.z,0, -s.z,c.z,0, 0,0,1);
+    return rz * ry * rx;
+}
+
 void main() {
     uint gID = gl_GlobalInvocationID.x;
+    uint total = camera.totalObjects & 0x7FFFFFFFu;
 
-    if (gID >= camera.totalObjects) {
+    if (gID >= total) {
         return;
     }
 
@@ -59,11 +91,18 @@ void main() {
     vec3 scale = abs(objects[gID].scale);
     float size = max(scale.x, max(scale.y, scale.z)), radius = objects[gID].radius * size;
 
-    uint visible = objects[gID].radius < 0.0 ? 0u : 1u;
+    bool visible = objects[gID].radius >= 0.0;
 
+    // A box is tighter than the sphere, above all for walls and floors.
+    bool box = bounds[gID].turnsToCamera == 0u;
+    mat3 turn = rotationMatrix(objects[gID].rotation);
+    vec3 middle = center + turn * ((bounds[gID].low + bounds[gID].high) * 0.5 * objects[gID].scale);
+    vec3 halfSize = (bounds[gID].high - bounds[gID].low) * 0.5 * scale;
     for (int i = 0; i < 6; i++) {
-        if (dot(camera.frustumPlanes[i].xyz, center) + camera.frustumPlanes[i].w < -radius) {
-            visible = 0u;
+        vec3 plane = camera.frustumPlanes[i].xyz;
+        float reach = box ? dot(abs(plane * turn), halfSize) + size * 0.001 : radius;
+        if (dot(plane, box ? middle : center) + camera.frustumPlanes[i].w < -reach) {
+            visible = false;
             break;
         }
     }
@@ -71,16 +110,41 @@ void main() {
     // Pixels covered by one unit at the nearest point of the object.
     float near = camera.position.w > 0.5 ? max(distance(camera.position.xyz, center) - radius, 0.01) : 1.0;
     float pixels = camera.pixelsPerUnit / near;
-    if (objects[gID].selected == 0u && radius * 2.0 * pixels < camera.minPixels) visible = 0u;
+    if (objects[gID].selected == 0u && radius * 2.0 * pixels < camera.minPixels) visible = false;
 
-    // Use the simplest mesh whose error cannot be seen.
-    uint level = 0u;
+    // Use the simplest mesh whose error cannot be seen. A simpler mesh than before needs some reserve,
+    // so an object at the limit does not change back and forth.
+    uint state = states[gID];
+    uint level = 0u, safe = 0u;
     for (uint i = 1u; i < MaxLods; i++) {
-        if (lods[gID * MaxLods + i].error * size * pixels > camera.lodPixels) break;
+        float error = lods[gID * MaxLods + i].error * size * pixels;
+        if (error > camera.lodPixels) break;
         level = i;
+        if (error <= camera.lodPixels * 0.75) safe = i;
     }
+    if ((state & 32u) != 0u) level = max(safe, min(level, state & 15u));
     if (camera.lodPixels <= 0.0) level = 0u;
-    commands[gID].firstIndex = lods[gID * MaxLods + level].firstIndex;
-    commands[gID].indexCount = lods[gID * MaxLods + level].indexCount;
-    commands[gID].instanceCount = visible;
+    MeshLod lod = lods[gID * MaxLods + level];
+
+    // Objects that were hidden in the last frame wait for the occlusion test.
+    bool tested = (camera.totalObjects & 0x80000000u) != 0u;
+    bool translucent = (objects[gID].texturePair & 0x80000000u) != 0u && objects[gID].texturePair != 0xFFFFFFFFu;
+    bool waits = tested && (state & 48u) != 48u;
+    states[gID] = level | (visible ? 16u : 0u) | 32u;
+
+    for (uint i = 0u; i < 3u; i++) {
+        commands[total * i + gID].indexCount = lod.indexCount;
+        commands[total * i + gID].firstIndex = lod.firstIndex;
+        commands[total * i + gID].vertexOffset = lod.vertexOffset;
+        commands[total * i + gID].firstInstance = 0u;
+    }
+    commands[gID].instanceCount = visible && !translucent && !waits ? 1u : 0u;
+    commands[total + gID].instanceCount = visible && !translucent && waits ? 1u : 0u;
+    commands[total * 2u + gID].instanceCount = visible && translucent ? 1u : 0u;
+
+    if (visible) {
+        atomicAdd(stats.visible, 1u);
+        atomicAdd(stats.triangles, lod.indexCount / 3u);
+        atomicAdd(stats.levels[level], 1u);
+    }
 }

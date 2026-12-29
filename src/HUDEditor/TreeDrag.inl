@@ -6,12 +6,11 @@ std::vector<std::pair<uint32_t,FRect>> dropButtons;
 
 bool CanMoveBranch(uint32_t id) const{
     auto* n=FindNode(id);
-    return n&&id!=1&&n->type!=WidgetType::UserWidget&&OnPage(*n)&&
-        (!page||id!=PopupLayouts::Base(page));
+    return n&&id!=1&&!IsPageRoot(id)&&OnPage(*n);
 }
 bool CanDropBranch(uint32_t id,uint32_t parent) const{
     if(!CanMoveBranch(id)||!CanAppend(parent)||FindNode(id)->parentId==parent)return false;
-    if(!parent)return PopupLayouts::Page(id)==page;
+    if(!parent)return OnPage(*FindNode(id));
     auto* p=FindNode(parent);
     if(!p||!OnPage(*p))return false;
     for(;p;p=FindNode(p->parentId))if(p->id==id)return false;

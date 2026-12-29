@@ -1,5 +1,6 @@
 // Appearance of every widget type. Children are painted by Slate.cpp after these functions return.
 #include "Slate/Painter.hpp"
+#include "Slate/Icons.hpp"
 #include "Slate/Tree.hpp"
 #include "PWidget/Widgets.hpp"
 #include "PWidget/TextEdit.hpp"
@@ -9,7 +10,8 @@
 
 namespace BPP::Slate {
 namespace {
-const glm::vec4 accent{0.09f, 0.53f, 0.45f, 1.0f}, field{0.02f, 0.025f, 0.035f, 1.0f}, edge{0.07f, 0.09f, 0.12f, 1.0f}, ink{0.8f, 0.84f, 0.9f, 1.0f};
+const glm::vec4 accent{0.09f, 0.53f, 0.45f, 1.0f}, field{0.0048f, 0.0056f, 0.0070f, 1.0f}, edge{0.035f, 0.042f, 0.054f, 1.0f}, ink{0.8f, 0.84f, 0.9f, 1.0f};
+const glm::vec4 raised{0.028f, 0.034f, 0.044f, 1.0f};
 template<class T> T& As(SWidget& node) { return static_cast<T&>(*node.Source); }
 FSlateFontInfo FontOf(float size) { FSlateFontInfo font; font.Size = size; return font; }
 glm::vec2 Center(FRect r) { return {r.X + r.Width * 0.5f, r.Y + r.Height * 0.5f}; }
@@ -28,9 +30,25 @@ void ScrollBar(FPainter& p, FRect track, float offset, float maximum, float view
     if (maximum <= 0 || view <= 0) return;
     const float length = vertical ? track.Height : track.Width, thumb = std::max(18.0f, length * view / (view + maximum));
     const float at = (length - thumb) * std::clamp(offset / maximum, 0.0f, 1.0f);
-    p.Rect(track, {0, 0, 0, 0.25f});
-    const FRect r = vertical ? FRect{track.X + 1, track.Y + at, track.Width - 2, thumb} : FRect{track.X + at, track.Y + 1, thumb, track.Height - 2};
-    p.RoundedRect(r, std::min(r.Width, r.Height) * 0.5f, {0.13f, 0.16f, 0.21f, 1});
+    const FRect r = vertical ? FRect{track.X + track.Width - 6, track.Y + at, 5, thumb} : FRect{track.X + at, track.Y + track.Height - 6, thumb, 5};
+    p.RoundedRect(r, 2.5f, {0.13f, 0.16f, 0.21f, 1});
+}
+/** One line of text with an optional icon before it. */
+void IconText(FPainter& p, FRect r, const std::string& icon, const std::string& text, const FSlateFontInfo& font, glm::vec4 color, int justification = 0) {
+    if (!icon.empty()) {
+        constexpr float size = 16, space = 22;
+        const float width = text.empty() ? size : std::min(r.Width, space + MeasureTextWidth(text, font));
+        if (justification == 1) { r.X = std::round(r.X + (r.Width - width) * 0.5f); r.Width = width; }
+        p.Icon({r.X, r.Y, size, r.Height}, icon, color);
+        r.X += space;
+        r.Width -= space;
+        justification = 0;
+    }
+    p.TextIn(r, text, font, color, justification);
+}
+const std::string& IconAt(const std::vector<std::string>& icons, size_t index) {
+    static const std::string none;
+    return index < icons.size() ? icons[index] : none;
 }
 
 void PaintTextBlock(FPainter& p, SWidget& node, FRect r) {
@@ -53,8 +71,13 @@ void PaintTextBlock(FPainter& p, SWidget& node, FRect r) {
 void PaintButton(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<Button>(node);
     // A button without a color keeps the engine's default blue.
-    const auto color = w.BackgroundColor.A <= 0.01f ? glm::vec4(0.20f, 0.45f, 0.70f, 0.95f) : ToColor(w.BackgroundColor);
-    p.RoundedRect(r, w.CornerRadius, State(w, color));
+    const auto color = w.BackgroundColor.A <= 0.01f ? (w.bFlat ? raised : glm::vec4(0.20f, 0.45f, 0.70f, 0.95f)) : ToColor(w.BackgroundColor);
+    const bool active = w.bIsEnabled && (w.bIsHovered || w.bIsPressed);
+    if (!w.bFlat || w.BackgroundColor.A > 0.01f || active) p.RoundedRect(r, w.CornerRadius, State(w, color));
+    if (w.Icon.empty()) return;
+    FRect icon, content;
+    w.ContentRects({r.Width, r.Height}, w.GetContent() ? w.GetContent()->ComputeDesiredSize() : FVector2D{}, icon, content);
+    p.Icon({r.X + icon.X, r.Y + icon.Y, icon.Width, icon.Height}, w.Icon, ToColor(w.ColorAndOpacity));
 }
 FTextureResolver s_Resolver = nullptr;
 void* s_ResolverData = nullptr;
@@ -62,6 +85,7 @@ void PaintImage(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<Image>(node);
     const auto &tint = w.Brush.TintColor, &color = w.ColorAndOpacity;
     const glm::vec4 c(tint.R * color.R, tint.G * color.G, tint.B * color.B, tint.A * color.A);
+    if (!w.Icon.empty()) { p.Icon(r, w.Icon, c); return; }
     const auto& resource = w.Brush.ResourceName;
     // The red channel holds the bindless index of a runtime texture.
     if (resource == "editor/texture") { p.TexturedBox(r, uint32_t(std::max(0.0f, color.R)), c); return; }
@@ -71,40 +95,50 @@ void PaintImage(FPainter& p, SWidget& node, FRect r) {
         // The first picture is built before the GPU can load files.
         if (!s_Resolver) RequestRepaint(0.05);
     }
-    const auto first = p.vertices.size();
-    p.RoundedRect(r, w.CornerRadius, c);
-    if (resource.size() == 8 && resource.compare(0, 7, "window/") == 0 && resource[7] >= '0' && resource[7] <= '3' && p.vertices.size() == first + 4) {
-        const float left = float(resource[7] - '0') * 0.25f;
-        for (size_t k = 0; k < 4; ++k) p.vertices[first + k].uv = PackHalf2x16Bits({-1.0f - left - (k == 1 || k == 2 ? 0.25f : 0.0f), k >= 2 ? 1.0f : 0.0f});
+    // Old names of the window buttons.
+    if (resource.size() == 8 && resource.compare(0, 7, "window/") == 0 && resource[7] >= '0' && resource[7] <= '3') {
+        static const std::string names[] = {"close", "minimize", "maximize", "restore"};
+        p.Icon(r, names[resource[7] - '0'], c);
+        return;
     }
+    p.RoundedRect(r, w.CornerRadius, c);
 }
 void PaintProgress(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<ProgressBar>(node);
-    p.Rect(r, {0.12f, 0.12f, 0.12f, 0.85f});
+    const float radius = std::min(r.Height * 0.5f, 4.0f);
+    p.RoundedRect(r, radius, field);
     const FRect inner = Inset(r, w.BorderPadding.X, w.BorderPadding.Y);
-    if (!w.bIsMarquee) { p.Rect({inner.X, inner.Y, inner.Width * w.GetPercent(), inner.Height}, ToColor(w.FillColorAndOpacity)); return; }
+    if (!w.bIsMarquee) {
+        if (w.GetPercent() > 0) p.RoundedRect({inner.X, inner.Y, inner.Width * w.GetPercent(), inner.Height}, radius, ToColor(w.FillColorAndOpacity));
+        return;
+    }
     const float width = inner.Width * 0.35f, t = float(std::fmod(AnimationTime() * 0.6, 1.0));
     p.Rect(Intersect({inner.X - width + (inner.Width + width) * t, inner.Y, width, inner.Height}, inner), ToColor(w.FillColorAndOpacity));
     RequestRepaint(1.0 / 60);
 }
 void PaintCheckBox(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<CheckBox>(node);
-    const float size = std::min(r.Height, 20.0f);
-    const FRect box{r.X, r.Y + (r.Height - size) * 0.5f, size, size};
-    p.RoundedRect(box, 3, State(w, {0.18f, 0.18f, 0.18f, 0.95f}));
+    const float size = std::min(r.Height, 18.0f);
+    const FRect box{r.X, std::round(r.Y + (r.Height - size) * 0.5f), size, size};
     const auto c = Center(box);
-    if (w.IsChecked()) p.Polyline({{c.x - size * 0.27f, c.y}, {c.x - size * 0.06f, c.y + size * 0.22f}, {c.x + size * 0.3f, c.y - size * 0.22f}}, 2.4f, {0.15f, 0.75f, 0.30f, 0.95f});
-    else if (w.GetCheckedState() == ECheckBoxState::Undetermined) p.Rect({box.X + 5, c.y - 2, size - 10, 4}, {0.70f, 0.70f, 0.20f, 0.95f});
+    const bool filled = w.GetCheckedState() != ECheckBoxState::Unchecked;
+    p.RoundedRect(box, 4, State(w, filled ? accent : field));
+    if (!filled) p.Outline(box, 4, 1, w.bHasKeyboardFocus ? accent : w.bIsHovered ? Lighten(edge, 0.2f) : Lighten(edge, 0.06f));
+    if (static const std::string check = "check"; w.IsChecked() && FIconAtlas::Get().Has(check)) p.Icon(box, check, {1, 1, 1, 1});
+    else if (w.IsChecked()) p.Polyline({{c.x - size * 0.25f, c.y + size * 0.02f}, {c.x - size * 0.07f, c.y + size * 0.20f}, {c.x + size * 0.27f, c.y - size * 0.19f}}, 2, {1, 1, 1, 1});
+    else if (filled) p.RoundedRect({box.X + 5, c.y - 1, size - 10, 2}, 1, {1, 1, 1, 1});
 }
 void PaintSlider(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<Slider>(node);
-    const auto bar = w.SliderBarColor.A > 0.01f ? ToColor(w.SliderBarColor) : glm::vec4(0.25f, 0.25f, 0.25f, 0.90f);
-    const auto handle = w.SliderHandleColor.A > 0.01f ? ToColor(w.SliderHandleColor) : glm::vec4(0.85f, 0.85f, 0.85f, 1.0f);
+    const auto bar = w.SliderBarColor.A > 0.01f ? ToColor(w.SliderBarColor) : Lighten(edge, 0.03f);
+    const auto handle = w.SliderHandleColor.A > 0.01f ? ToColor(w.SliderHandleColor) : glm::vec4(0.75f, 0.79f, 0.84f, 1.0f);
     const float thickness = std::max(w.WidgetStyle.BarThickness, 4.0f), value = w.GetNormalizedValue();
     constexpr float grip = 12.0f;
     if (w.Orientation == EOrientation::Orient_Horizontal) {
-        p.RoundedRect({r.X, r.Y + (r.Height - thickness) * 0.5f, r.Width, thickness}, thickness * 0.5f, bar);
-        p.RoundedRect({r.X + (r.Width - grip) * value, r.Y, grip, r.Height}, 3, State(w, handle));
+        const float at = r.X + (r.Width - grip) * value + grip * 0.5f, middle = r.Y + r.Height * 0.5f;
+        p.RoundedRect({r.X, middle - thickness * 0.5f, r.Width, thickness}, thickness * 0.5f, bar);
+        if (value > 0) p.RoundedRect({r.X, middle - thickness * 0.5f, at - r.X, thickness}, thickness * 0.5f, accent);
+        p.Circle({at, middle}, std::min(grip * 0.5f + (w.bIsHovered || w.bIsPressed ? 1.0f : 0.0f), r.Height * 0.5f), State(w, handle));
     } else {
         p.RoundedRect({r.X + (r.Width - thickness) * 0.5f, r.Y, thickness, r.Height}, thickness * 0.5f, bar);
         p.RoundedRect({r.X, r.Y + (r.Height - grip) * value, r.Width, grip}, 3, State(w, handle));
@@ -112,11 +146,13 @@ void PaintSlider(FPainter& p, SWidget& node, FRect r) {
 }
 void PaintEditable(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<EditableTextBox>(node);
-    p.Rect(r, w.BackgroundColor.A > 0.01f ? ToColor(w.BackgroundColor) : glm::vec4(0.10f, 0.10f, 0.10f, 0.90f));
-    if (w.bHasKeyboardFocus || w.bIsHovered) p.Outline(r, 0, 1, w.bHasKeyboardFocus ? accent : Lighten(edge, 0.12f));
+    Frame(p, w, r, 4, w.BackgroundColor.A > 0.01f ? ToColor(w.BackgroundColor) : field);
     const auto font = w.TextFont();
+    if (!w.Icon.empty()) p.Icon({r.X + w.Padding.Left, r.Y, w.IconExtent, r.Height}, w.Icon, ToColor(w.ForegroundColor, 0.6f));
     const auto from = p.Position();
-    const FRect inner{r.X + w.Padding.Left, r.Y + w.Padding.Top, std::max(0.0f, r.Width - w.Padding.Left - w.Padding.Right), std::max(0.0f, r.Height - w.Padding.Top)};
+    // One line stands in the middle of the field.
+    const float top = std::max(w.Padding.Top, std::round((r.Height - font.Size * 1.3f) * 0.5f));
+    const FRect inner{r.X + w.TextLeft(), r.Y + top, std::max(0.0f, r.Width - w.TextLeft() - w.Padding.Right), std::max(0.0f, r.Height - top)};
     if (w.GetText().empty() && !w.HintText.empty() && !w.bHasKeyboardFocus) p.Text(w.HintText, font, {inner.X, inner.Y}, {0.5f, 0.5f, 0.5f, 0.6f});
     else {
         const auto text = w.DisplayText();
@@ -136,10 +172,10 @@ void PaintEditable(FPainter& p, SWidget& node, FRect r) {
 }
 void PaintCombo(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<ComboBoxString>(node);
-    p.RoundedRect(r, 3, State(w, {0.18f, 0.22f, 0.28f, 0.95f}));
+    Frame(p, w, r, 4, State(w, raised));
     const auto selected = w.GetSelectedOption();
     const FRect inner{r.X + w.ContentPadding.Left, r.Y, std::max(0.0f, r.Width - w.ContentPadding.Left - w.ContentPadding.Right - (w.bHasDownArrow ? 20.0f : 0.0f)), r.Height};
-    p.TextIn(inner, selected.empty() ? w.Placeholder : selected, FontOf(w.FontSize), ToColor(w.ForegroundColor, selected.empty() ? 0.65f : 1));
+    IconText(p, inner, IconAt(w.OptionIcons, size_t(w.GetSelectedIndex())), selected.empty() ? w.Placeholder : selected, FontOf(w.FontSize), ToColor(w.ForegroundColor, selected.empty() ? 0.65f : 1));
     if (w.bHasDownArrow) p.Chevron({r.X + r.Width - 13, r.Y + r.Height * 0.5f}, 8, w.bIsOpen ? 3 : 1, {0.8f, 0.8f, 0.8f, 0.8f});
 }
 void PaintBorder(FPainter& p, SWidget& node, FRect r) {
@@ -149,16 +185,19 @@ void PaintBorder(FPainter& p, SWidget& node, FRect r) {
     p.RoundedRect(r, w.CornerRadius, {c.R * tint.R * dim, c.G * tint.G * dim, c.B * tint.B * dim, c.A * tint.A});
     if (w.OutlineThickness > 0) p.Outline(r, w.CornerRadius, w.OutlineThickness, ToColor(w.OutlineColor));
 }
-void PaintGrid(FPainter& p, SWidget& node, FRect r) { if (node.Source->Slot) p.Rect(r, {0.12f, 0.16f, 0.21f, 0.72f}); }
+void PaintGrid(FPainter& p, SWidget& node, FRect r) {
+    const auto* grid = dynamic_cast<GridPanel*>(node.Source);
+    if (node.Source->Slot) p.Rect(r, ToColor(grid ? grid->BackgroundColor : As<HorizontalBox>(node).BackgroundColor));
+}
 void PaintScroll(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<ScrollBox>(node);
-    p.Rect(r, {0.12f, 0.16f, 0.21f, 0.72f});
+    p.Rect(r, ToColor(w.BackgroundColor));
     if (w.ScrollBarVisibility != Visibility::Visible && !w.bAlwaysShowScrollbar) return;
     const float t = w.WidgetStyle.ScrollBarThickness;
     const bool vertical = w.Orientation == EOrientation::Orient_Vertical;
     const FRect track = vertical ? FRect{r.X + r.Width - t, r.Y, t, r.Height} : FRect{r.X, r.Y + r.Height - t, r.Width, t};
     if (w.MaxScrollOffset() > 0) ScrollBar(p, track, w.ScrollOffset, w.MaxScrollOffset(), w.ViewExtent, vertical);
-    else p.Rect(track, {0.1f, 0.1f, 0.1f, 0.4f});
+    else if (w.BackgroundColor.A > 0.01f) p.Rect(track, {0.1f, 0.1f, 0.1f, 0.4f});
 }
 
 void PaintSeparator(FPainter& p, SWidget& node, FRect r) {
@@ -196,7 +235,7 @@ void PaintTabs(FPainter& p, SWidget& node, FRect r) {
         const bool active = int32_t(i) == w.ActiveTabIndex, hovered = int32_t(i) == w.HoveredTab;
         if (active || hovered) p.Rect(t, Lighten(ToColor(w.StripColor), active ? 0.06f : 0.03f));
         if (active) p.Rect({t.X, t.Y + t.Height - 2, t.Width, 2}, ToColor(w.AccentColor));
-        p.TextIn(Inset(t, 6, 0), w.Tabs[i], FontOf(w.FontSize), ToColor(w.TextColor, active ? 1.0f : 0.7f), 1);
+        IconText(p, Inset(t, 6, 0), IconAt(w.TabIcons, i), w.Tabs[i], FontOf(w.FontSize), ToColor(w.TextColor, active ? 1.0f : 0.7f), 1);
     }
     p.Clip(from, r);
 }
@@ -252,8 +291,14 @@ void PaintSpinBox(FPainter& p, SWidget& node, FRect r) {
         p.Clip(from, Inset(r, 2, 0));
         return;
     }
-    if (w.bShowFill && w.MaxValue > w.MinValue) p.Rect({r.X + 1, r.Y + 1, (r.Width - 2) * w.NormalizedValue(), r.Height - 2}, ToColor(w.FillColor));
+    if (w.bShowFill && w.MaxValue > w.MinValue && w.NormalizedValue() > 0) p.RoundedRect({r.X + 1, r.Y + 1, (r.Width - 2) * w.NormalizedValue(), r.Height - 2}, 3, ToColor(w.FillColor));
     p.TextIn(Inset(r, 8, 0), w.ValueText(), font, ToColor(w.ForegroundColor), 1);
+}
+void PaintKeySelector(FPainter& p, SWidget& node, FRect r) {
+    auto& w = As<InputKeySelector>(node);
+    Frame(p, w, r, 4, w.bIsSelectingKey ? glm::vec4(0.035f, 0.18f, 0.17f, 1) : State(w, ToColor(w.BackgroundColor)));
+    if (w.bIsSelectingKey) p.Outline(r, 4, 1, accent);
+    p.TextIn(Inset(r, 6, 0), w.DisplayText(), FontOf(w.FontSize), ToColor(w.ForegroundColor, w.bIsSelectingKey ? 1.0f : w.SelectedKey.empty() ? 0.4f : 0.95f), 1);
 }
 void PaintMultiLine(FPainter& p, SWidget& node, FRect r) {
     auto& w = As<MultiLineEditableTextBox>(node);
@@ -291,7 +336,7 @@ void PaintSegmented(FPainter& p, SWidget& node, FRect r) {
         const FRect part{r.X + float(i) * cell, r.Y, cell, r.Height};
         const bool selected = int32_t(i) == w.SelectedIndex;
         if (selected || int32_t(i) == w.HoveredIndex) p.RoundedRect(Inset(part, 2, 2), 3, selected ? ToColor(w.SelectedColor) : Lighten(ToColor(w.BackgroundColor), 0.05f));
-        p.TextIn(Inset(part, 5, 0), w.Options[i], FontOf(w.FontSize), ToColor(w.ForegroundColor, selected ? 1.0f : 0.7f), 1);
+        IconText(p, Inset(part, 5, 0), IconAt(w.OptionIcons, i), w.Options[i], FontOf(w.FontSize), ToColor(w.ForegroundColor, selected ? 1.0f : 0.7f), 1);
     }
 }
 void PaintRadial(FPainter& p, SWidget& node, FRect r) {
@@ -355,13 +400,18 @@ void PaintItems(FPainter& p, SWidget& node, FRect r) {
     const int first = int(w.ScrollOffset / height), last = std::min(w.RowCount() - 1, int((w.ScrollOffset + r.Height) / height));
     for (int i = first; i <= last; ++i) {
         const FRect row{r.X + 1, r.Y + float(i) * height - w.ScrollOffset, r.Width - 2 - bar, height};
-        if (w.IsRowSelected(i)) p.Rect(row, ToColor(w.SelectedColor, w.bHasKeyboardFocus ? 1.0f : 0.75f));
+        if (w.IsRowSelected(i)) p.RoundedRect(Inset(row, 2, 1), 3, ToColor(w.SelectedColor, w.bHasKeyboardFocus ? 1.0f : 0.85f));
         else if (i == w.HoveredRow) p.Rect(row, {1, 1, 1, 0.035f});
         else if (w.bAlternateRows && i % 2) p.Rect(row, {1, 1, 1, 0.012f});
         const float indent = float(w.RowDepth(i)) * 16.0f;
         const int expansion = w.RowExpansion(i);
         if (expansion >= 0) p.Chevron({row.X + indent + 11, row.Y + height * 0.5f}, 7, expansion, ToColor(w.ForegroundColor, 0.75f));
-        const float left = dynamic_cast<TreeView*>(&w) ? 22.0f : 8.0f;
+        float left = dynamic_cast<TreeView*>(&w) ? 22.0f : 8.0f;
+        if (!w.ItemIcons.empty()) {
+            const float size = std::min(w.IconSize, height);
+            p.Icon({row.X + indent + left, row.Y, size, height}, w.RowIcon(i), ToColor(w.IconColor));
+            left += size + 8;
+        }
         p.TextIn({row.X + indent + left, row.Y, row.Width - indent - left - 4, height}, w.RowText(i), font, ToColor(w.ForegroundColor));
     }
     if (w.DropRow >= 0) p.Rect({r.X + 2, r.Y + float(w.DropRow) * height - w.ScrollOffset - 1, r.Width - 4, 2}, accent);
@@ -376,7 +426,7 @@ std::unordered_map<std::type_index, FWidgetPainter>& Painters() {
         {typeid(Border), PaintBorder}, {typeid(GridPanel), PaintGrid}, {typeid(HorizontalBox), PaintGrid}, {typeid(ScrollBox), PaintScroll},
         {typeid(Separator), PaintSeparator}, {typeid(ExpandableArea), PaintExpandable}, {typeid(Splitter), PaintSplitter}, {typeid(TabControl), PaintTabs},
         {typeid(Throbber), PaintThrobber}, {typeid(CircularThrobber), PaintCircularThrobber}, {typeid(RichTextBlock), PaintRichText}, {typeid(Hyperlink), PaintHyperlink},
-        {typeid(SpinBox), PaintSpinBox}, {typeid(MultiLineEditableTextBox), PaintMultiLine}, {typeid(MenuAnchor), PaintMenuAnchor}, {typeid(SegmentedControl), PaintSegmented},
+        {typeid(SpinBox), PaintSpinBox}, {typeid(InputKeySelector), PaintKeySelector}, {typeid(MultiLineEditableTextBox), PaintMultiLine}, {typeid(MenuAnchor), PaintMenuAnchor}, {typeid(SegmentedControl), PaintSegmented},
         {typeid(RadialSlider), PaintRadial}, {typeid(ColorPicker), PaintColorPicker}, {typeid(ListView), PaintItems}, {typeid(TreeView), PaintItems}};
     return map;
 }
@@ -423,7 +473,7 @@ FRect PlacePopup(const Widget& owner, FRect anchor, FVector2D screen) {
     const int count = owner.PopupItemCount();
     float width = anchor.Width;
     const auto font = FontOf(13);
-    for (int i = 0; i < std::min(count, 200); ++i) width = std::max(width, MeasureTextWidth(owner.PopupItem(i), font) + 28);
+    for (int i = 0; i < std::min(count, 200); ++i) width = std::max(width, MeasureTextWidth(owner.PopupItem(i), font) + 28 + (owner.PopupIcons() ? 22 : 0));
     width = std::min(width, std::max(40.0f, screen.X));
     float height = std::min(float(count) * owner.PopupItemHeight(), owner.PopupMaxHeight()) + 4;
     const float below = screen.Y - anchor.Y - anchor.Height, above = anchor.Y;
@@ -447,7 +497,14 @@ void PaintPopup(FPainter& p, const FPopup& popup) {
         if (text == "-" && !w.PopupItemEnabled(i)) { p.Rect({row.X + 6, std::round(row.Y + height * 0.5f), row.Width - 12, 1}, edge); continue; }
         if (i == w.PopupHighlight) p.RoundedRect(row, 3, {0.035f, 0.18f, 0.17f, 1});
         else if (i == w.PopupSelectedItem()) p.RoundedRect(row, 3, {1, 1, 1, 0.05f});
-        p.TextIn(Inset(row, 9, 0), text, FontOf(std::clamp(height - 9, 9.0f, 15.0f)), Fade(ink, w.PopupItemEnabled(i) ? 1.0f : 0.4f));
+        const auto color = Fade(ink, w.PopupItemEnabled(i) ? 1.0f : 0.4f);
+        auto area = Inset(row, 9, 0);
+        if (const auto* icons = w.PopupIcons()) {
+            p.Icon({area.X, area.Y, 16, area.Height}, IconAt(*icons, size_t(i)), color);
+            area.X += 22;
+            area.Width -= 22;
+        }
+        p.TextIn(area, text, FontOf(std::clamp(height - 9, 9.0f, 15.0f)), color);
     }
     ScrollBar(p, {r.X + r.Width - 9, r.Y + 2, 8, view}, w.PopupScroll, maximum, view, true);
     p.Clip(from, Inset(r, 1, 1));

@@ -50,8 +50,12 @@ namespace BPP {
         int32_t Row = 0, Column = 0, RowSpan = 1, ColumnSpan = 1, Layer = 0;
     };
 
-    /** Flat serialization record used by SaveHud() and LoadHudRecords() (v1706, 32-bit IDs). */
+    /** Flat serialization record used by SaveHud() and LoadHudRecords() (v1707, 32-bit IDs). */
     struct FHudSaveRecord {
+        /** Unique inside its page. HudEditor keeps all names in the .names file next to the .hud file. */
+        std::string Name;
+        /** C++ code finds the widget by its name (BindWidget, GetWidget). Only such names are stored in the .hud file. */
+        bool bIsVariable = false;
         uint32_t WidgetId = 0;
         uint32_t ParentId = 0;
         uint8_t TypeMarker = 0; // See WidgetClasses() in PWidget/WidgetClass.hpp.
@@ -145,37 +149,33 @@ namespace BPP {
      * @brief Connect a widget event straight to a reflected function.
      * When the function takes more parameters than the binding supplies, the current value of the
      * widget (text, number, selection) is passed first.
+     * @param owner Page that contains the widget. Its own functions run on this object.
      * @return False when the function or the event does not exist.
      */
-    BPP_ENGINE bool BindHudEvent(Widget& widget, const FHudEventBinding& binding);
+    BPP_ENGINE bool BindHudEvent(Widget& widget, const FHudEventBinding& binding, UserWidget* owner = nullptr);
 
     /**
-     * @brief Loads and parses a binary HUD file (v1500..v1706) into a UI hierarchy.
-     * @param filename Path to the binary file (.hud).
-     * @param result Output result status code.
-     * @return HudDraw object containing the loaded widgets.
+     * @brief Read a .hud file (v1500..v1707) into memory. Call it once when the program starts.
+     * From then on CreateWidget<T>() in WidgetLibrary.hpp builds pages from memory and no file is opened.
      */
-    BPP_ENGINE HudDraw InitHud(const std::string& filename, HResult& result);
+    BPP_ENGINE HResult InitHud(const std::string& filename);
 
-    /** @brief Load a source tree without attaching it to a viewport. */
-    BPP_ENGINE std::unique_ptr<UserWidget> CreateWidget(const std::string& filename,HResult& result);
-    BPP_ENGINE std::unique_ptr<UserWidget> CreateWidget(const std::string& filename);
     /** @brief Build the same widget tree for unsaved editor records. */
     BPP_ENGINE std::unique_ptr<UserWidget> CreateWidget(const std::vector<FHudSaveRecord>& records);
 
     /**
-     * @brief Serializes HUD records to a binary .hud file (v1706, 32-bit widget IDs).
+     * @brief Serializes HUD records to a binary .hud file (v1707, 32-bit widget IDs).
      */
     BPP_ENGINE bool SaveHud(const std::string& filename, const std::vector<FHudSaveRecord>& records);
 
     /**
-     * @brief Reads a binary .hud file (v1500..v1706) back into flat FHudSaveRecord entries
+     * @brief Reads a binary .hud file (v1500..v1707) back into flat FHudSaveRecord entries
      *        (used by HudEditor to restore the saved project on startup).
      */
     BPP_ENGINE bool LoadHudRecords(const std::string& filename, std::vector<FHudSaveRecord>& outRecords);
 
     /**
-     * @brief Releases allocated HUD resources if needed.
+     * @brief Forget the classes loaded by InitHud(). Destroy the widgets created from them first.
      * @return Status code indicating cleanup result.
      */
     BPP_ENGINE HResult DestroyHud();

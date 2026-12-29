@@ -16,9 +16,18 @@ glm::vec4 KindColor(ENotification kind) {
         default: return {.04f, .35f, .4f, 1};
     }
 }
+const char* KindIcon(ENotification kind) {
+    switch (kind) {
+        case ENotification::Success: return "success";
+        case ENotification::Warning: return "warning";
+        case ENotification::Error: return "error";
+        case ENotification::Progress: return "progress";
+        default: return "info";
+    }
+}
 FRect ActionRect(const FNotificationManager::Item& item, FRect r) {
     const float width = MeasureTextWidth(item.info.ActionText, Font(12)) + 20;
-    return {r.X + 16, r.Y + r.Height - 32, width, 24};
+    return {r.X + 38, r.Y + r.Height - 32, width, 24};
 }
 
 /** One widget draws all messages, so none of them needs its own layout. */
@@ -66,11 +75,12 @@ void PaintNotifications(FPainter& p, SWidget& node, FRect area) {
         p.RoundedRect(r, 5, {.022f, .027f, .037f, shown});
         p.Outline(r, 5, 1, {.09f, .11f, .15f, shown});
         p.RoundedRect({r.X, r.Y, 4, r.Height}, 2, Fade(accent, shown));
-        p.TextIn({r.X + 16, r.Y + 8, r.Width - 44, 20}, item.info.Text, Font(13), {.85f, .88f, .93f, shown});
+        p.Icon({r.X + 14, r.Y + 10, 16, 16}, KindIcon(item.info.Kind), Fade(glm::mix(accent, glm::vec4(1), .25f), shown));
+        p.TextIn({r.X + 38, r.Y + 8, r.Width - 66, 20}, item.info.Text, Font(13), {.85f, .88f, .93f, shown});
         float y = r.Y + 29;
-        if (!item.info.SubText.empty()) { p.TextIn({r.X + 16, y, r.Width - 28, 17}, item.info.SubText, Font(11.5f), {.42f, .47f, .55f, shown}); y += 19; }
+        if (!item.info.SubText.empty()) { p.TextIn({r.X + 38, y, r.Width - 50, 17}, item.info.SubText, Font(11.5f), {.42f, .47f, .55f, shown}); y += 19; }
         if (item.info.Progress >= 0) {
-            const FRect bar{r.X + 16, y + 4, r.Width - 32, 5};
+            const FRect bar{r.X + 38, y + 4, r.Width - 54, 5};
             p.RoundedRect(bar, 2.5f, {.06f, .075f, .1f, shown});
             p.RoundedRect({bar.X, bar.Y, std::max(5.f, bar.Width * std::min(1.f, item.info.Progress)), bar.Height}, 2.5f, Fade(accent, shown));
         }
@@ -80,8 +90,7 @@ void PaintNotifications(FPainter& p, SWidget& node, FRect area) {
             p.Outline(button, 4, 1, {.12f, .15f, .2f, shown});
             p.TextIn(button, item.info.ActionText, Font(12), {.8f, .84f, .9f, shown}, 1);
         }
-        const glm::vec2 cross{r.X + r.Width - 16, r.Y + 17};
-        for (const float side : {-1.f, 1.f}) p.Line(cross + glm::vec2(-4, -4 * side), cross + glm::vec2(4, 4 * side), 1.3f, {.4f, .45f, .52f, shown});
+        p.Icon({r.X + r.Width - 24, r.Y + 9, 16, 16}, "close", {.4f, .45f, .52f, shown});
     });
 }
 }

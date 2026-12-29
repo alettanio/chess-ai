@@ -277,7 +277,11 @@ private:
         property.name = tokens[end - 1].text;
         property.spelling = JoinType(first, end - 1);
         property.type = Classify(property.spelling);
-        for (const auto& entry : meta) if (entry.first == "ReadOnly") property.readOnly = true;
+        for (const auto& entry : meta) {
+            if (entry.first == "ReadOnly") property.readOnly = true;
+            if (entry.first == "BindWidget" || entry.first == "BindWidgetOptional") property.bindWidget = true;
+            if (entry.first == "BindWidgetOptional") property.optional = true;
+        }
         property.meta = std::move(meta);
         owner.properties.push_back(std::move(property));
     }
@@ -317,6 +321,16 @@ void Validate(Module& module, Diagnostics& diagnostics) {
         }
         for (auto& property : info.properties) {
             if (!names.insert(property.name).second) diagnostics.Error(info.file, property.line, "Duplicate reflected name " + property.name);
+            if (property.bindWidget) {
+                // "BPP :: TextBlock *" becomes "TextBlock".
+                std::string type;
+                for (char c : property.spelling) if (c != ' ') type += c;
+                if (type.empty() || type.back() != '*') diagnostics.Error(info.file, property.line, "BindWidget needs a pointer to a widget: " + property.name);
+                else type.pop_back();
+                if (const auto scope = type.rfind("::"); scope != std::string::npos) type.erase(0, scope + 2);
+                property.type = type;
+                continue;
+            }
             resolve(property.type, property.spelling, "Property " + property.name, info.file, property.line);
             if (property.type == "void") diagnostics.Error(info.file, property.line, "A property cannot be void");
         }
@@ -324,9 +338,12 @@ void Validate(Module& module, Diagnostics& diagnostics) {
         for (const ClassInfo* base = &info; base;) {
             if (!visited.insert(base->name).second) { diagnostics.Error(info.file, info.line, "Class inheritance contains a cycle"); break; }
             if (base->super == "BppScript") { info.script = true; break; }
+            if (base->super == "UserWidget" || base->super == "BPP::UserWidget") { info.widget = true; break; }
             auto it = classes.find(base->super);
             base = it == classes.end() ? nullptr : it->second;
         }
+        for (const auto& property : info.properties)
+            if (property.bindWidget && !info.widget) diagnostics.Error(info.file, property.line, "BindWidget works only in classes deriving from UserWidget: " + property.name);
     }
 }
 }

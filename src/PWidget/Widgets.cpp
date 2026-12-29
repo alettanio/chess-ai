@@ -436,6 +436,7 @@ void SegmentedControl::SetSelectedIndex(int32_t index) {
 FVector2D SegmentedControl::ComputeDesiredSize() const {
     float widest = 0;
     for (const auto& option : Options) widest = std::max(widest, MeasureTextWidth(option, FontOf(FontSize)));
+    if (!OptionIcons.empty()) widest += widest > 0 ? 22.0f : 16.0f;
     return {(widest + 22.0f) * float(std::max<size_t>(1, Options.size())), FontSize + 13.0f};
 }
 FReply SegmentedControl::OnMouseMove(const FPointerEvent& event) {
@@ -648,6 +649,12 @@ bool ListView::MoveRow(int32_t from, int32_t to) {
     Items.erase(Items.begin() + from);
     if (to > from) --to;
     Items.insert(Items.begin() + to, std::move(item));
+    if (!ItemIcons.empty()) {
+        ItemIcons.resize(Items.size());
+        auto icon = std::move(ItemIcons[size_t(from)]);
+        ItemIcons.erase(ItemIcons.begin() + from);
+        ItemIcons.insert(ItemIcons.begin() + to, std::move(icon));
+    }
     Selection.clear();
     CurrentRow = -1;
     SelectRow(to);
@@ -683,6 +690,10 @@ std::string TreeView::RowText(int32_t row) const {
 }
 std::string TreeView::RowPayload(int32_t row) const { return row >= 0 && row < RowCount() ? Rows()[size_t(row)].Path : std::string(); }
 int32_t TreeView::RowDepth(int32_t row) const { return Rows()[size_t(row)].Depth; }
+std::string TreeView::RowIcon(int32_t row) const {
+    if (ItemIcons.empty()) return {};
+    return ItemsView::RowIcon(int32_t(std::find(Items.begin(), Items.end(), RowPayload(row)) - Items.begin()));
+}
 int32_t TreeView::RowExpansion(int32_t row) const {
     const auto& item = Rows()[size_t(row)];
     return !item.HasChildren ? -1 : Collapsed.count(item.Path) ? 0 : 1;

@@ -1,4 +1,5 @@
 #include "Slate/Painter.hpp"
+#include "Slate/Icons.hpp"
 #include "Slate/Tree.hpp"
 #include "PWidget/Widgets.hpp"
 #include <cmath>
@@ -239,7 +240,7 @@ void PaintNode(PaintContext& context,size_t index,FRect parentRect,FRect clip,La
                 bool external=false;
                 for(auto& v:vertices){
                     v.pos-=glm::vec2(rect.X,rect.Y);
-                    if(UnpackUv(v.uv).x<-.5f)external=true;
+                    if(UnpackUv(v.uv).x<-2.5f)external=true;
                 }
                 // GPU-only thumbnails cannot be sampled by the software render target.
                 if(!external){
@@ -271,9 +272,9 @@ void PaintNode(PaintContext& context,size_t index,FRect parentRect,FRect clip,La
             const auto& c=user->ColorAndOpacity;
             const auto& f=user->ForegroundColor;
             Tint(painter,start.vertices,{c.R,c.G,c.B,c.A*opacity});
-            // Only glyphs have positive atlas coordinates.
+            // Only glyphs have positive atlas coordinates. Icons stand in the range from -2 to -1 and follow the text.
             if(f.R!=1||f.G!=1||f.B!=1||f.A!=1)for(size_t i=start.vertices;i<painter.vertices.size();++i)
-                if(auto& v=painter.vertices[i];UnpackUv(v.uv).x>0)v.color*=glm::vec4(f.R,f.G,f.B,f.A);
+                if(auto& v=painter.vertices[i];UnpackUv(v.uv).x>0||(UnpackUv(v.uv).x<-.5f&&UnpackUv(v.uv).x>=-2.5f))v.color*=glm::vec4(f.R,f.G,f.B,f.A);
         }else if(!flattened)Tint(painter,childStart.vertices,{1,1,1,opacity});
     }
     if(angled){
@@ -327,6 +328,7 @@ void BuildHudGeometry(
 {
     s_CpuHudVertices.clear();
     s_CpuHudIndices.clear();
+    FIconAtlas::Get().BeginPaint();
     PaintLayers(hud,{0,0,screenSize.X,screenSize.Y},textCallback,userData,targets);
 }
 
@@ -423,10 +425,11 @@ void RasterizeTriangle(
             if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
             if ((w0 == 0.0f && !own0) || (w1 == 0.0f && !own1) || (w2 == 0.0f && !own2)) continue;
 
-            const glm::vec4 color = v0.color * w0 + v1.color * w1 + v2.color * w2;
+            glm::vec4 color = v0.color * w0 + v1.color * w1 + v2.color * w2;
             const glm::vec2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
             float coverage = 1.0f;
-            if (textured && fontAlphaCallback) {
+            if (uv.x < -0.5f && uv.x >= -2.5f) color *= FIconAtlas::Get().Sample(-uv.x - 1.0f, uv.y);
+            else if (textured && fontAlphaCallback) {
                 coverage = std::clamp(fontAlphaCallback(uv.x, uv.y, userData), 0.0f, 1.0f);
             }
             if(!rgba)BlendPixel(pixels,width,height,x,y,color,coverage);

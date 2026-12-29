@@ -1,0 +1,115 @@
+#version 450
+// Second half of culling: compares every object with the depth of the objects that were visible in the last frame.
+
+struct ObjectData {
+    vec3 position; float radius;
+    vec3 rotation; uint texturePair;
+    vec3 scale; uint selected;
+};
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    uint vertexOffset;
+    uint firstInstance;
+};
+layout(std430, set = 0, binding = 0) readonly buffer ObjectDataBuffer { ObjectData objects[]; };
+layout(std430, set = 0, binding = 1) buffer IndirectBuffer { DrawIndexedIndirectCommand commands[]; };
+layout(std430, set = 0, binding = 3) buffer StateBuffer { uint states[]; };
+layout(std430, set = 0, binding = 4) buffer StatsBuffer {
+    uint visible;
+    uint triangles;
+    uint hidden;
+    uint hiddenTriangles;
+    uint levels[8];
+} stats;
+layout(set = 0, binding = 5) uniform UniformBufferObject {
+    mat4 view;
+    mat4 proj;
+} ubo;
+// Largest depth of 2x2, 4x4, ... pixels of the viewport.
+layout(set = 0, binding = 6) uniform sampler2D pyramid;
+
+struct ObjectBounds {
+    vec3 low; uint turnsToCamera;
+    vec3 high; uint padding;
+};
+layout(std430, set = 0, binding = 7) readonly buffer BoundsBuffer { ObjectBounds bounds[]; };
+
+layout(push_constant) uniform Constants {
+    ivec2 viewport;
+    uint totalObjects;
+    int levels;
+} pc;
+
+layout(local_size_x = 256) in;
+
+// The same as in shader.vert.
+mat3 rotationMatrix(vec3 deg) {
+    vec3 a = radians(deg), c = cos(a), s = sin(a);
+    mat3 rx = mat3(1,0,0, 0,c.x,s.x, 0,-s.x,c.x);
+    mat3 ry = mat3(c.y,0,-s.y, 0,1,0, s.y,0,c.y);
+    mat3 rz = mat3(c.z,s.z,0, -s.z,c.z,0, 0,0,1);
+    return rz * ry * rx;
+}
+
+bool Hidden(uint id) {
+    // The box of an object, or the cube around its sphere when it always turns to the camera.
+    vec3 low = bounds[id].low * objects[id].scale, high = bounds[id].high * objects[id].scale;
+    mat3 turn = rotationMatrix(objects[id].rotation);
+    if (bounds[id].turnsToCamera != 0u) {
+        vec3 scale = abs(objects[id].scale);
+        high = vec3(objects[id].radius * max(scale.x, max(scale.y, scale.z)));
+        low = -high;
+        turn = mat3(1.0);
+    }
+    mat4 camera = ubo.proj * ubo.view;
+    vec2 from2 = vec2(1e30), to2 = vec2(-1e30);
+    float depth = 1.0;
+    for (int i = 0; i < 8; i++) {
+        vec3 corner = mix(low, high, vec3(i & 1, i >> 1 & 1, i >> 2 & 1));
+        vec4 p = camera * vec4(objects[id].position + turn * corner, 1.0);
+        // Objects that reach behind the near plane cannot be tested.
+        if (p.w < 0.03 || p.z <= 0.0) return false;
+        vec3 q = p.xyz / p.w;
+        from2 = min(from2, q.xy);
+        to2 = max(to2, q.xy);
+        depth = min(depth, q.z);
+    }
+
+    vec2 size = vec2(pc.viewport);
+    ivec2 from = ivec2(floor((max(from2, -2.0) * 0.5 + 0.5) * size)) - 1;
+    ivec2 to = ivec2(floor((min(to2, 2.0) * 0.5 + 0.5) * size)) + 1;
+    from = clamp(from, ivec2(0), pc.viewport - 1);
+    to = clamp(to, ivec2(0), pc.viewport - 1);
+    // At this level the area covers at most three texels in each direction.
+    ivec2 extent = to - from;
+    int level = clamp(findMSB(max(max(extent.x, extent.y), 1)) - 1, 0, pc.levels - 1);
+    from >>= level + 1;
+    to >>= level + 1;
+    if (any(greaterThan(to - from, ivec2(4)))) return false;
+    float farthest = 0.0;
+    for (int y = from.y; y <= to.y; y++)
+        for (int x = from.x; x <= to.x; x++) farthest = max(farthest, texelFetch(pyramid, ivec2(x, y), level).r);
+    return depth > farthest + 1e-6;
+}
+
+void main() {
+    uint gID = gl_GlobalInvocationID.x;
+    if (gID >= pc.totalObjects) return;
+    bool drawn = commands[gID].instanceCount != 0u;
+    bool waits = commands[pc.totalObjects + gID].instanceCount != 0u;
+    bool translucent = commands[pc.totalObjects * 2u + gID].instanceCount != 0u;
+    if (!drawn && !waits && !translucent) return;
+
+    if (!Hidden(gID)) return;
+
+    // Hidden objects are tested first in the next frame. Those that were drawn already stay in this picture.
+    states[gID] &= ~16u;
+    commands[pc.totalObjects + gID].instanceCount = 0u;
+    commands[pc.totalObjects * 2u + gID].instanceCount = 0u;
+    if (!drawn) {
+        atomicAdd(stats.hidden, 1u);
+        atomicAdd(stats.hiddenTriangles, commands[gID].indexCount / 3u);
+    }
+}

@@ -463,8 +463,9 @@ void fxaaDrawFullscreen(const FxaaPass& fxaa, VkCommandBuffer cmd) {
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     float rcpFrame[2] = {
-        1.0f / static_cast<float>(fxaa.width),
-        1.0f / static_cast<float>(fxaa.height)
+        // Without an offset every sample is the center pixel, so the shader finds no edge.
+        fxaa.enabled ? 1.0f / static_cast<float>(fxaa.width) : 0.0f,
+        fxaa.enabled ? 1.0f / static_cast<float>(fxaa.height) : 0.0f
     };
     vkCmdPushConstants(cmd, fxaa.pipelineLayout,
                     VK_SHADER_STAGE_FRAGMENT_BIT,

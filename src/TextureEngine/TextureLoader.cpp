@@ -1,6 +1,6 @@
 #include "TextureEngine/TextureLoader.hpp"
 #include "Core/Core.h"
-#include "TextureEngine/BC7/BC7.hpp"
+#include "TextureEngine/TextureChain.hpp"
 
 // =========================================================================
 #define STBI_MALLOC(sz)           NwxAlocateHeap(sz)
@@ -65,23 +65,8 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
         }
     }
 
-    size_t compressedSize = (paddedWidth / 4) * (paddedHeight / 4) * 16;
-    size_t totalFileSize = sizeof(int) * 2 + compressedSize; 
-    
-    WinResult res;
-    uint8_t* outBuffer = static_cast<uint8_t*>(NwxAlocateHeap(totalFileSize, &res));
-    if (!outBuffer) {
-        LOG_ERR("Blad alokacji WinAPI dla pliku BC7!");
-        if (needsFreePadded) NwxFreeHeap(finalPixels);
-        stbi_image_free(pixels);
-        return false;
-    }
-
-    // Store the padded dimensions in the file header used by the GPU loader.
-    memcpy(outBuffer, &paddedWidth, sizeof(int));
-    memcpy(outBuffer + sizeof(int), &paddedHeight, sizeof(int));
-
-    Bc7Wrapper::CompressToBC7(finalPixels, paddedWidth, paddedHeight, outBuffer + sizeof(int) * 2);
+    // The file contains the padded size and all smaller levels, see TextureChain.hpp.
+    const std::vector<uint8_t> file = BuildTextureFile(finalPixels, uint32_t(paddedWidth), uint32_t(paddedHeight));
 
     if (needsFreePadded) NwxFreeHeap(finalPixels);
     stbi_image_free(pixels);
@@ -92,13 +77,12 @@ BPP_TEXTURE_API bool ConvertAndSaveTextureBC7(const std::string& inputPath, cons
     
     std::string outPath = outputFolder + "\\" + filename + ".bc7";
     
-    bool success = NwxWriteFile(outPath, outBuffer, totalFileSize);
+    bool success = !file.empty() && NwxWriteFile(outPath, file.data(), file.size());
     if (success) {
         LOG_OUT(std::string("Skonwertowano i zapisano teksture BC7 do: " + outPath).c_str(), true);
     } else {
         LOG_ERR("Blad zapisu pliku BC7 na dysk: " + outPath);
     }
 
-    NwxFreeHeap(outBuffer);
     return success;
 }

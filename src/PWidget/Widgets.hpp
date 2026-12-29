@@ -153,6 +153,7 @@ private:
 class PANNELS_API TabControl : public ArrangedPanel {
 public:
     std::vector<std::string> Tabs{"First", "Second"};
+    std::vector<std::string> TabIcons;                      ///< Icon of each tab, by file name in Engine/assets/icons.
     int32_t ActiveTabIndex = 0;
     float TabHeight = 28.0f, FontSize = 13.0f;
     FLinearColor AccentColor{0.09f, 0.53f, 0.45f, 1.0f}, TextColor{0.8f, 0.84f, 0.9f, 1.0f}, StripColor{0.02f, 0.025f, 0.035f, 1.0f};
@@ -314,6 +315,7 @@ class PANNELS_API MenuAnchor : public Widget {
 public:
     std::string Text = "Menu";
     std::vector<std::string> Items{"First", "Second"};
+    std::vector<std::string> ItemIcons;                     ///< Icon of each item, by file name in Engine/assets/icons.
     float FontSize = 13.0f;
     bool bIsOpen = false;
     int32_t SelectedItem = -1;
@@ -328,6 +330,7 @@ public:
     bool SupportsKeyboardFocus() const override { return true; }
     int PopupItemCount() const override { return bIsOpen ? int(Items.size()) : 0; }
     std::string PopupItem(int index) const override { return Items[size_t(index)]; }
+    const std::vector<std::string>* PopupIcons() const override { return ItemIcons.empty() ? nullptr : &ItemIcons; }
     /** @brief An item written as "-" separates groups. */
     bool PopupItemEnabled(int index) const override { return Items[size_t(index)] != "-"; }
     void PopupSelect(int index) override;
@@ -337,6 +340,7 @@ public:
 class PANNELS_API SegmentedControl : public Widget {
 public:
     std::vector<std::string> Options{"One", "Two", "Three"};
+    std::vector<std::string> OptionIcons;                   ///< Icon of each option, by file name in Engine/assets/icons. An option may have an empty text.
     int32_t SelectedIndex = 0, HoveredIndex = -1;
     float FontSize = 13.0f;
     FLinearColor ForegroundColor{0.8f, 0.84f, 0.9f, 1.0f}, BackgroundColor{0.02f, 0.025f, 0.035f, 1.0f}, SelectedColor{0.035f, 0.18f, 0.17f, 1.0f};
@@ -349,6 +353,27 @@ public:
     FReply OnMouseMove(const FPointerEvent& event) override;
     void OnMouseLeave() override { HoveredIndex = -1; }
     FReply OnKeyDown(const FKeyEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return true; }
+};
+/** @brief Shows a shortcut and records the next key press after a click (Unreal UInputKeySelector). */
+class PANNELS_API InputKeySelector : public Widget {
+public:
+    std::string SelectedKey;                                ///< Text of a FKeyChord, for example "Ctrl+S". Empty without a key.
+    std::string KeySelectionText = "Press a key...", NoKeySpecifiedText = "None";
+    bool bAllowModifierKeys = true, bIsSelectingKey = false;
+    float FontSize = 13.0f;
+    FLinearColor ForegroundColor{0.8f, 0.84f, 0.9f, 1.0f}, BackgroundColor{0.02f, 0.025f, 0.035f, 1.0f};
+    FMulticastDelegate OnKeySelected, OnIsSelectingKeyChanged;
+    std::string DisplayText() const;
+    void SetSelectedKey(const std::string& chord);
+    void SetIsSelecting(bool selecting);
+    FVector2D ComputeDesiredSize() const override;
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override { return slot == EHudEventSlot::OnValueChanged ? &OnKeySelected : nullptr; }
+    BppValue EventValue(EHudEventSlot) const override { return BppValue(SelectedKey); }
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    /** Escape cancels, Delete removes the key while nothing is being chosen. */
+    FReply OnKeyDown(const FKeyEvent& event) override;
+    void OnFocusChanged(bool focused) override { if (!focused) SetIsSelecting(false); }
     bool SupportsKeyboardFocus() const override { return true; }
 };
 /** @brief Arc-shaped slider. */
@@ -407,6 +432,10 @@ public:
     float ItemHeight = 24.0f, FontSize = 13.0f, ScrollOffset = 0;
     bool bMultiSelect = false, bAlternateRows = true, bAllowReorder = false;
     FLinearColor ForegroundColor{0.8f, 0.84f, 0.9f, 1.0f}, BackgroundColor{0.02f, 0.025f, 0.035f, 1.0f}, SelectedColor{0.035f, 0.18f, 0.17f, 1.0f};
+    /** Icon of each entry of Items, by file name in Engine/assets/icons. */
+    std::vector<std::string> ItemIcons;
+    float IconSize = 16.0f;
+    FLinearColor IconColor{0.44f, 0.49f, 0.58f, 1.0f};
     FMulticastDelegate OnSelectionChanged, OnItemActivated;
     std::set<int32_t> Selection;
     int32_t CurrentRow = -1, HoveredRow = -1, DropRow = -1;
@@ -414,6 +443,7 @@ public:
     virtual int32_t RowCount() const = 0;
     virtual std::string RowText(int32_t row) const = 0;
     virtual int32_t RowDepth(int32_t) const { return 0; }
+    virtual std::string RowIcon(int32_t row) const { return row >= 0 && size_t(row) < ItemIcons.size() ? ItemIcons[size_t(row)] : std::string(); }
     /** @brief -1 without an arrow, 0 collapsed, 1 expanded. */
     virtual int32_t RowExpansion(int32_t) const { return -1; }
     virtual void ToggleRow(int32_t) {}
@@ -450,6 +480,9 @@ class PANNELS_API ListView : public ItemsView {
 public:
     std::vector<std::string> Items{"First item", "Second item", "Third item"};
     int32_t RowCount() const override { return int32_t(Items.size()); }
+    /** Levels of indentation chosen by the program. Rows without an entry are not indented. */
+    std::vector<int32_t> Depths;
+    int32_t RowDepth(int32_t row) const override { return row >= 0 && size_t(row) < Depths.size() ? Depths[size_t(row)] : 0; }
     std::string RowText(int32_t row) const override { return row >= 0 && row < RowCount() ? Items[size_t(row)] : std::string(); }
     bool MoveRow(int32_t from, int32_t to) override;
 };
@@ -461,6 +494,7 @@ public:
     int32_t RowCount() const override { return int32_t(Rows().size()); }
     std::string RowText(int32_t row) const override;
     int32_t RowDepth(int32_t row) const override;
+    std::string RowIcon(int32_t row) const override;
     int32_t RowExpansion(int32_t row) const override;
     void ToggleRow(int32_t row) override;
     std::string RowPayload(int32_t row) const override;

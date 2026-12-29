@@ -8,15 +8,11 @@ void BuildLivePage(HudBuilder& b) {
         auto record = GEditor.ToRecord(n);
         record.Events.clear();
         record.ToolTip.clear();
-        record.Text = GEditor.PreviewText(n);
-        // Popups are hidden until the game opens them, but the editor must show them.
         const bool concealed = n.visibility == BPP::Visibility::Collapsed || n.visibility == BPP::Visibility::Hidden;
-        if (concealed && (GEditor.page || GEditor.previewHidden)) record.VisibilityState = BPP::Visibility::Visible;
+        if (concealed && GEditor.previewHidden) record.VisibilityState = BPP::Visibility::Visible;
         if (n.hidden || (!GEditor.PreviewVisible(n) && n.id != GEditor.DocumentId())) record.VisibilityState = BPP::Visibility::Hidden;
         // Caches would keep their own textures for a tree that lives for one redraw only.
         if (n.type == WidgetType::RetainerBox || n.type == WidgetType::InvalidationBox) record.TypeMarker = WidgetTypeToMarker(WidgetType::CanvasPanel);
-        const bool selectedTab = (GEditor.page == 6 && n.id == (GEditor.graphics ? 4012u : 4010u)) || (GEditor.page == 7 && n.id == 4112) || (GEditor.page == 8 && n.id == 4210);
-        if (selectedTab) record.Color = record.BackgroundColor = UiCol(32, 112, 119);
         records.push_back(std::move(record));
     }
     auto live = BPP::CreateWidget(records);

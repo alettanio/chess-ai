@@ -22,8 +22,8 @@ FRect SelectionBounds() const {
     }
     return {x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
 }
-/** @brief Roots of windows and tool pages are referenced by code and stay in place. */
-bool IsPageRoot(uint32_t id) const { return page && id == PopupLayouts::Base(page); }
+/** @brief The root represents the class itself, so it is never moved, copied or deleted alone. */
+bool IsPageRoot(uint32_t id) const { return id && PageOfRoot(id) != UINT32_MAX; }
 
 std::vector<EditorNode> CollectBranches(const std::vector<uint32_t>& roots) const {
     std::vector<EditorNode> result;
@@ -60,6 +60,8 @@ std::vector<uint32_t> InsertBranches(const std::vector<EditorNode>& source, uint
             if (n.anchors.Minimum.Y != n.anchors.Maximum.Y) n.size.Y -= offset.Y;
             roots.push_back(n.id);
         }
+        // Code finds widgets by name, so a copy never takes the name of the original.
+        if (!n.name.empty()) n.name = UniqueName(n.name, n.id);
         nodes.push_back(std::move(n));
     }
     NormalizeOrder();
@@ -78,7 +80,7 @@ void Paste() {
     // Paste into the selected panel, or next to the selected widget.
     uint32_t parent = selectedNodeId;
     while (parent && !CanAppend(parent)) { const auto* n = FindNode(parent); parent = n ? n->parentId : 0; }
-    if (!parent && DocumentId()) parent = DocumentId();
+    if (!parent || (IsPageRoot(parent) && !CanAppend(parent))) parent = DefaultParent();
     const auto added = InsertBranches(Clipboard(), parent, {16, 16});
     if (!added.empty()) { SelectAll(added); statusMessage = "Pasted " + std::to_string(added.size()); }
     hudDirty = true;
