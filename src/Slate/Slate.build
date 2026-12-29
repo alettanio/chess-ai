@@ -1,0 +1,7 @@
+[Slate]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = PWidget, Core
+Defines = BPP_SLATE_EXPORTS
+StaticRuntime = true
+Libraries = vulkan-1, user32, kernel32, gdi32, winmm

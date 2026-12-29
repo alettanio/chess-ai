@@ -22,6 +22,7 @@ namespace {
 extern "C" {
     KeyMapfinder EventBindings;     // event.asm: lea rdx, [EventBindings]
     FEventRing* Events = &GEventRing; // event.asm: mov rax, [rel Events]
+    FUiHitTree UiHitTree{};         // event.asm: 4-quadrant hierarchical UI tree
 
     uint8_t windowshuldclose = 0;
     uint8_t minimalized = 0;
@@ -177,23 +178,27 @@ namespace {
         int32_t MouseX;
         int32_t MouseY;
     };
-    FInputState GState{};
+    /** @brief Keep input state local to the thread dispatching the event queue. */
+    FInputState& InputState(){
+        static thread_local FInputState state{};
+        return state;
+    }
 
     void SetKeyState(uint32_t Code, bool bDown) {
         if (Code >= 256) return;
         if (bDown) {
-            if (!GState.Down[Code]) GState.Pressed[Code] = true;  // ignore auto-repeat
-            GState.Down[Code] = true;
+            if (!InputState().Down[Code]) InputState().Pressed[Code] = true;  // ignore auto-repeat
+            InputState().Down[Code] = true;
         } else {
-            if (GState.Down[Code]) GState.Released[Code] = true;
-            GState.Down[Code] = false;
+            if (InputState().Down[Code]) InputState().Released[Code] = true;
+            InputState().Down[Code] = false;
         }
     }
 
     void BeginInputFrame() {
         for (int i = 0; i < 256; ++i) {
-            GState.Pressed[i] = false;
-            GState.Released[i] = false;
+            InputState().Pressed[i] = false;
+            InputState().Released[i] = false;
         }
         // WM_KILLFOCUS is not queued by event.asm: release everything when
         // this thread has no active window, so keys never get stuck.
@@ -212,13 +217,13 @@ namespace {
             case KeyBoardUP:   SetKeyState(static_cast<uint32_t>(Event.data & 0xFFu), false); break;
             case MouseDOWN:
             case MouseUP:
-                GState.MouseX = Word(Event.data, 16);
-                GState.MouseY = Word(Event.data, 32);
+                InputState().MouseX = Word(Event.data, 16);
+                InputState().MouseY = Word(Event.data, 32);
                 SetKeyState(static_cast<uint32_t>(Event.data & 0xFFFFu), Event.type == MouseDOWN);
                 break;
             case MouseMove:
-                GState.MouseX = Word(Event.data, 0);
-                GState.MouseY = Word(Event.data, 16);
+                InputState().MouseX = Word(Event.data, 0);
+                InputState().MouseY = Word(Event.data, 16);
                 break;
             default: break;
         }
@@ -364,7 +369,7 @@ void DispatchPendingEvents() {
 namespace BPP {
     namespace inputs {
         void InitInput() {
-            GState = FInputState{};
+            InputState() = FInputState{};
             GEventRing.Tail = GEventRing.Head;
         }
     }
@@ -397,6 +402,23 @@ FInputBindingHandle FInputComponent::BindKeyImpl(const FInputChord& Chord, EInpu
     return Register(std::move(Binding));
 }
 
+FInputBindingHandle FInputComponent::BindKeyWithMouseImpl(const FInputChord& Chord, EInputEvent Event,
+                                                          const void* Object,
+                                                          std::function<void(int32_t, int32_t)> Func) {
+    if (!Chord.Key.IsValid() || !Func) return {};
+    if (Chord.Key.IsMouseButton()) {
+        // Mouse buttons bind directly to EventBindings.Mouse so (x, y) comes
+        // straight from DefultEvent -> BroadcastMouseFunc(func, x, y).
+        return BindMouseButtonImpl(Chord.Key, Event, Object, std::move(Func));
+    }
+    const uint32_t Key = KeyboardKey(Chord, Event);
+    auto Binding = std::make_unique<FKeyBinding>(
+        TableResolver(EventBindings.Keyboard, Key), TableCleanup(EventBindings.Keyboard, Key),
+        [F = std::move(Func)] { F(InputState().MouseX, InputState().MouseY); });
+    Binding->Object = Object;
+    return Register(std::move(Binding));
+}
+
 FInputBindingHandle FInputComponent::BindMouseButtonImpl(FKey Button, EInputEvent Event,
                                                          const void* Object,
                                                          std::function<void(int32_t, int32_t)> Func) {
@@ -420,6 +442,17 @@ FInputBindingHandle FInputComponent::BindMouseMoveImpl(const void* Object,
     return Register(std::move(Binding));
 }
 
+FInputBindingHandle FInputComponent::BindMouseWheelImpl(const void* Object,
+                                                        std::function<void(int32_t)> Func) {
+    if (!Func) return {};
+    const uint32_t Key = KeyMapfinder::MouseKey(MouseWheel, 0);
+    auto Binding = std::make_unique<FMouseBinding>(
+        TableResolver(EventBindings.Mouse, Key), TableCleanup(EventBindings.Mouse, Key),
+        [F = std::move(Func)](int32_t Delta, int32_t) { F(Delta); });
+    Binding->Object = Object;
+    return Register(std::move(Binding));
+}
+
 FInputBindingHandle FInputComponent::BindWindowEventImpl(EWindowEvent Event, const void* Object,
                                                          std::function<void(uint64_t)> Func) {
     if (!Func) return {};
@@ -439,6 +472,15 @@ FInputBindingHandle FInputComponent::BindActionImpl(const std::string& ActionNam
         nullptr, std::move(Func));
     Binding->Object = Object;
     return Register(std::move(Binding));
+}
+
+FInputBindingHandle FInputComponent::BindActionWithMouseImpl(const std::string& ActionName,
+                                                             EInputEvent Event,
+                                                             const void* Object,
+                                                             std::function<void(int32_t, int32_t)> Func) {
+    if (ActionName.empty() || !Func) return {};
+    return BindActionImpl(ActionName, Event, Object,
+        [F = std::move(Func)] { F(InputState().MouseX, InputState().MouseY); });
 }
 
 FInputBindingHandle FInputComponent::BindAxisImpl(const std::string& AxisName, const void* Object,
@@ -566,21 +608,18 @@ void FInputSettings::ClearMappings() {
 // ============================================================================
 
 bool IsInputKeyDown(FKey Key) {
-    return GState.Down[Key.GetCode()];
+    return InputState().Down[Key.GetCode()];
 }
 
 bool WasInputKeyJustPressed(FKey Key) {
-    return GState.Pressed[Key.GetCode()];
+    return InputState().Pressed[Key.GetCode()];
 }
 
 bool WasInputKeyJustReleased(FKey Key) {
-    return GState.Released[Key.GetCode()];
+    return InputState().Released[Key.GetCode()];
 }
 
-void GetMousePosition(int32_t& X, int32_t& Y) {
-    X = GState.MouseX;
-    Y = GState.MouseY;
-}
+FMousePosition GetMousePosition() { return {InputState().MouseX,InputState().MouseY}; }
 
 float GetInputAxisValue(const std::string& AxisName) {
     float Value = 0.0f;
@@ -723,4 +762,184 @@ bool FEventFlags::Set(const FEventTag& Tag, bool Value) {
 
 void FEventFlags::Clear(const FEventTag& Tag) {
     Set(Tag, false);
+}
+
+// ============================================================================
+//  Hierarchical 4-Quadrant UI Hit-Test Tree (C++ builder + DispatchUiHit)
+// ============================================================================
+
+namespace {
+    struct FPublishedUiStorage {
+        std::vector<FUiHitNode> Nodes;
+        std::vector<FUiHitCallback> Callbacks;
+        void* LastHoveredTarget = nullptr;
+    };
+
+    FPublishedUiStorage& PublishedUi() {
+        static FPublishedUiStorage Storage;
+        return Storage;
+    }
+
+    uint8_t ComputeQuadMask(int16_t left, int16_t top, int16_t right, int16_t bottom,
+                            int16_t halfW, int16_t halfH) {
+        uint8_t mask = 0;
+        const bool inLeft   = (left < halfW);
+        const bool inRight  = (right >= halfW);
+        const bool inTop    = (top < halfH);
+        const bool inBottom = (bottom >= halfH);
+        if (inLeft  && inTop)    mask |= (1u << 0); // Top-Left
+        if (inRight && inTop)    mask |= (1u << 1); // Top-Right
+        if (inLeft  && inBottom) mask |= (1u << 2); // Bottom-Left
+        if (inRight && inBottom) mask |= (1u << 3); // Bottom-Right
+        return mask;
+    }
+}
+
+extern "C" uint32_t DispatchUiHit(FUiHitNode* hit, uint32_t eventType,
+                                  uint32_t button, int32_t x, int32_t y) {
+    auto& storage = PublishedUi();
+
+    if (eventType == MouseMove) {
+        void* newTarget = hit ? hit->Target : nullptr;
+        storage.LastHoveredTarget = newTarget;
+        if (hit && hit->CallbackIdx < storage.Callbacks.size() && storage.Callbacks[hit->CallbackIdx]) {
+            auto cb = storage.Callbacks[hit->CallbackIdx];
+            return cb(eventType, button, x, y) ? 1u : 0u;
+        }
+        return 0u;
+    }
+
+    if (!hit) return 0u;
+    if (hit->CallbackIdx < storage.Callbacks.size() && storage.Callbacks[hit->CallbackIdx]) {
+        // Copy callback before invoking so rebuilding the UI tree inside the callback is safe.
+        auto cb = storage.Callbacks[hit->CallbackIdx];
+        return cb(eventType, button, x, y) ? 1u : 0u;
+    }
+    return 0u;
+}
+
+void FUiHitTreeBuilder::Reset(uint32_t windowWidth, uint32_t windowHeight) {
+    WindowW = windowWidth;
+    WindowH = windowHeight;
+    Pending.clear();
+    Callbacks.clear();
+}
+
+int16_t FUiHitTreeBuilder::AddPanel(int16_t parentIdx, int16_t left, int16_t top,
+                                    int16_t right, int16_t bottom, uint32_t zOrder) {
+    if (Pending.size() >= 32760) return -1;
+    PendingNode pn;
+    pn.ParentIdx = parentIdx;
+    pn.Node.Left = left;
+    pn.Node.Top = top;
+    pn.Node.Right = right;
+    pn.Node.Bottom = bottom;
+    pn.Node.Kind = static_cast<uint8_t>(EUiHitKind::Panel);
+    pn.Node.Flags = EUiHitFlags::Enabled;
+    pn.Node.ZOrder = zOrder;
+    pn.HasInteractive = false;
+    const int16_t idx = static_cast<int16_t>(Pending.size());
+    Pending.push_back(pn);
+    return idx;
+}
+
+int16_t FUiHitTreeBuilder::AddWidget(int16_t parentIdx, int16_t left, int16_t top,
+                                     int16_t right, int16_t bottom, uint32_t zOrder,
+                                     uint8_t flags, void* target, FUiHitCallback callback) {
+    if (Pending.size() >= 32760) return -1;
+    uint32_t cbIdx = 0xFFFFFFFFu;
+    if (callback) {
+        cbIdx = static_cast<uint32_t>(Callbacks.size());
+        Callbacks.push_back(std::move(callback));
+    }
+
+    PendingNode pn;
+    pn.ParentIdx = parentIdx;
+    pn.Node.Left = left;
+    pn.Node.Top = top;
+    pn.Node.Right = right;
+    pn.Node.Bottom = bottom;
+    pn.Node.Kind = static_cast<uint8_t>(EUiHitKind::Widget);
+    pn.Node.Flags = static_cast<uint8_t>(flags | EUiHitFlags::Enabled);
+    pn.Node.Target = target;
+    pn.Node.ZOrder = zOrder;
+    pn.Node.CallbackIdx = cbIdx;
+    pn.HasInteractive = true;
+
+    const int16_t idx = static_cast<int16_t>(Pending.size());
+    Pending.push_back(pn);
+
+    // Mark ancestor panels as active and expand their AABB so pruning is always sound.
+    int16_t anc = parentIdx;
+    while (anc >= 0 && static_cast<size_t>(anc) < Pending.size()) {
+        Pending[anc].HasInteractive = true;
+        Pending[anc].Node.Left   = std::min(Pending[anc].Node.Left, left);
+        Pending[anc].Node.Top    = std::min(Pending[anc].Node.Top, top);
+        Pending[anc].Node.Right  = std::max(Pending[anc].Node.Right, right);
+        Pending[anc].Node.Bottom = std::max(Pending[anc].Node.Bottom, bottom);
+        anc = Pending[anc].ParentIdx;
+    }
+    return idx;
+}
+
+void FUiHitTreeBuilder::Commit() {
+    const int16_t halfW = static_cast<int16_t>(WindowW / 2);
+    const int16_t halfH = static_cast<int16_t>(WindowH / 2);
+
+    // Compact: keep ONLY interactive widgets and panels that contain interactive descendants.
+    std::vector<int16_t> remap(Pending.size(), -1);
+    std::vector<FUiHitNode> compacted;
+    compacted.reserve(Pending.size());
+
+    for (size_t i = 0; i < Pending.size(); ++i) {
+        if (!Pending[i].HasInteractive) continue;
+        remap[i] = static_cast<int16_t>(compacted.size());
+        FUiHitNode node = Pending[i].Node;
+        node.FirstChild = -1;
+        node.NextSibling = -1;
+        node.QuadMask = ComputeQuadMask(node.Left, node.Top, node.Right, node.Bottom, halfW, halfH);
+        compacted.push_back(node);
+    }
+
+    int16_t rootHead = -1;
+    // Link children in reverse so FirstChild->NextSibling preserves insertion order.
+    for (int i = static_cast<int>(Pending.size()) - 1; i >= 0; --i) {
+        const int16_t newIdx = remap[i];
+        if (newIdx < 0) continue;
+        const int16_t oldParent = Pending[i].ParentIdx;
+        if (oldParent >= 0 && static_cast<size_t>(oldParent) < remap.size() && remap[oldParent] >= 0) {
+            const int16_t newParent = remap[oldParent];
+            compacted[newIdx].NextSibling = compacted[newParent].FirstChild;
+            compacted[newParent].FirstChild = newIdx;
+            compacted[newParent].QuadMask |= compacted[newIdx].QuadMask;
+        } else {
+            compacted[newIdx].NextSibling = rootHead;
+            rootHead = newIdx;
+        }
+    }
+
+    auto& storage = PublishedUi();
+    // Swap safely: clear NodeCount before replacing the backing vector.
+    UiHitTree.NodeCount = 0;
+    UiHitTree.Nodes = nullptr;
+    UiHitTree.RootHead = -1;
+
+    storage.Nodes = std::move(compacted);
+    storage.Callbacks = std::move(Callbacks);
+
+    UiHitTree.HalfWidth = halfW;
+    UiHitTree.HalfHeight = halfH;
+    UiHitTree.RootHead = rootHead;
+    UiHitTree.Nodes = storage.Nodes.empty() ? nullptr : storage.Nodes.data();
+    UiHitTree.NodeCount = static_cast<uint32_t>(storage.Nodes.size());
+}
+
+void FUiHitTreeBuilder::ClearPublishedTree() {
+    UiHitTree.NodeCount = 0;
+    UiHitTree.Nodes = nullptr;
+    UiHitTree.RootHead = -1;
+    auto& storage = PublishedUi();
+    storage.Nodes.clear();
+    storage.Callbacks.clear();
+    storage.LastHoveredTarget = nullptr;
 }

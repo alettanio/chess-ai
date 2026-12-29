@@ -1,0 +1,92 @@
+#include "App/ScriptFiles.hpp"
+#include <windows.h>
+#include <fstream>
+#include <regex>
+#include <stdexcept>
+namespace fs=std::filesystem;
+namespace ScriptFiles {
+bool Writable(const fs::path& folder){
+    auto root=fs::absolute("Engine/Content");
+    auto dir=fs::absolute(folder).lexically_normal();
+    while(!dir.empty()){
+        auto attr=GetFileAttributesW(dir.c_str());
+        if((attr&FILE_ATTRIBUTE_REPARSE_POINT)||!(attr&FILE_ATTRIBUTE_DIRECTORY))return false;
+        if(dir==root)return true;
+        if(dir==dir.root_path())break;
+        dir=dir.parent_path();
+    }
+    return false;
+}
+static void validate(const std::string& s){
+    static const std::regex device("(con|prn|aux|nul|com[0-9]|lpt[0-9])",std::regex::icase);
+    static const std::string reserved=" alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t char32_t class compl const constexpr const_cast continue decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register reinterpret_cast return short signed sizeof static static_assert static_cast struct switch template this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while xor xor_eq BppClass BppFunction BppScript BppScripts OnStart OnUpdate OnFixedUpdate OnStop ";
+    if(!std::regex_match(s,std::regex("[A-Za-z][A-Za-z0-9_]{0,62}"))||s.find("__")!=s.npos||
+        std::regex_match(s,device)||reserved.find(" "+s+" ")!=s.npos)
+        throw std::runtime_error("Invalid C++ class name");
+}
+static std::string read(const fs::path& path){
+    if(GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("Missing or linked file");
+    std::ifstream in(path,std::ios::binary);
+    in.exceptions(std::ios::badbit|std::ios::failbit);
+    std::string data(fs::file_size(path),'\0');
+    in.read(data.data(),data.size());
+    return data;
+}
+static void create(const fs::path& path,const std::string& text){
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("File already exists or cannot be created");
+    DWORD n=0;
+    bool ok=WriteFile(file,text.data(),DWORD(text.size()),&n,nullptr)&&n==text.size();
+    if(!CloseHandle(file)||!ok){DeleteFileW(path.c_str());throw std::runtime_error("Write failed");}
+}
+static std::string renameClass(const std::string& code,const std::string& old,const std::string& name){
+    // Leave literals, comments and unrelated include paths intact.
+    static const std::regex tokens(R"tok(//[^\n]*|/\*[\s\S]*?\*/|#\s*include\s*"([^"\n]*)"|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|[A-Za-z_]\w*)tok");
+    std::string result;
+    size_t pos=0;
+    for(std::sregex_iterator it(code.begin(),code.end(),tokens),end;it!=end;++it){
+        const auto& m=*it;
+        result.append(code,pos,m.position()-pos);
+        if(m[1].matched&&m[1].str()==old+".hpp")
+            result+=m.str().substr(0,m.position(1)-m.position())+name+".hpp\"";
+        else result+=m.str()==old?name:m.str();
+        pos=m.position()+m.length();
+    }
+    return result+code.substr(pos);
+}
+void Change(const fs::path& dir,const std::string& old,const std::string& name){
+    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    if(old==name)return;
+    const auto h=dir/(old+".hpp"),c=dir/(old+".cpp");
+    std::string header,source;
+    if(!name.empty())validate(name);
+    if(old.empty()){
+        header="#pragma once\n#include \"Core/Script.hpp\"\n\nBppClass()\nclass "+name+" : public BppScript {\npublic:\n    BppFunction()\n    void OnStart() override;\n    void OnUpdate(float dt) override;\n    void OnFixedUpdate(float dt) override;\n    void OnStop() override;\n};\n";
+        source="#include \""+name+".hpp\"\n#include \"SceneEditor/SceneEditor.hpp\"\n\nvoid "+name+"::OnStart() {\n}\n\nvoid "+name+"::OnUpdate(float dt) {\n}\n\nvoid "+name+"::OnFixedUpdate(float dt) {\n}\n\nvoid "+name+"::OnStop() {\n}\n";
+    }else{
+        validate(old);
+        header=read(h);source=read(c);
+        if(!name.empty()){
+            header=renameClass(header,old,name);
+            source=renameClass(source,old,name);
+        }
+    }
+    auto nh=dir/(name+".hpp"),nc=dir/(name+".cpp");
+    if(!name.empty()){
+        create(nh,header);
+        try{create(nc,source);}catch(...){DeleteFileW(nh.c_str());throw;}
+    }
+    if(old.empty())return;
+    try{
+        // Keep the previous pair outside the build inputs, including on rename.
+        auto backup=fs::path("build/Trash")/(old+"-"+std::to_string(GetTickCount64()));
+        if(!fs::create_directories(backup))throw std::runtime_error("Backup failed");
+        fs::rename(h,backup/h.filename());
+        try{fs::rename(c,backup/c.filename());}
+        catch(...){fs::rename(backup/h.filename(),h);throw;}
+    }catch(...){
+        if(!name.empty()){DeleteFileW(nh.c_str());DeleteFileW(nc.c_str());}
+        throw;
+    }
+}
+}

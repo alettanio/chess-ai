@@ -10,25 +10,74 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_access.hpp>
+#include "App/StudioUI.hpp"
+#include "App/LegacyHudActions.hpp"
+#include "App/PopupLayouts.hpp"
+#include "Core/Script.hpp"
+#include "Core/Systems/Console.hpp"
+#include "Core/Systems/FileWatcher.hpp"
+#include "Core/Systems/Profiler.hpp"
+#include "Core/Systems/TaskGraph.hpp"
+#include "Core/Systems/Timers.hpp"
+#include "Slate/Notifications.hpp"
 #include <array>
+#include <algorithm>
+#include <filesystem>
+#include <stdexcept>
 #include <chrono>
 #include <cstring>
 
-auto lastTime = std::chrono::steady_clock::now();
+
 
 namespace {
 constexpr uint32_t kWidth = 1920, kHeight = 1080, kFramesInFlight = 3;
-uint32_t v_fps = 0;
+constexpr const char* kConfig = "Engine/Config/Engine.ini";
 
-void updateUniformBuffer(uint32_t frame, BppEngine& engine, std::array<glm::vec4, 6>& planes) {
-    static const auto start = std::chrono::steady_clock::now();
-    const float time = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+TConsoleVariable<float> CVarLodPixels("r.LodPixels", 1.f, "Largest visible error of simplified meshes in pixels. 0 always draws the full mesh", ConsoleSave, 0, 64);
+TConsoleVariable<float> CVarMinPixels("r.MinPixels", .5f, "Objects smaller than this are not drawn", ConsoleSave, 0, 64);
+TConsoleVariable<float> CVarTimeScale("p.TimeScale", 1.f, "Speed of physics and scripts", ConsoleNone, 0, 8);
+TConsoleVariable<bool> CVarHotReload("app.HotReload", true, "Reload the interface and shaders when their files change", ConsoleSave);
+
+enum class LoopResult { Close, ReloadHud };
+uint32_t LoadCubeTexture(BppEngine& engine) {
+    namespace fs = std::filesystem;
+    const fs::path source = "huj.png", folder = "Engine/assets/texture", cache = folder / "huj.bc7";
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    if (ec) { LOG_ERR("Cannot create texture cache directory"); return UINT32_MAX; }
+    if (fs::exists(source)) {
+        if (!fs::exists(cache) || fs::last_write_time(source) > fs::last_write_time(cache)) {
+            if (!ConvertAndSaveTextureBC7(source.string(), folder.string())) return UINT32_MAX;
+        }
+    }
+    uint32_t id = engine.loadCachedTextureFromGPU(cache.string());
+    if (id == UINT32_MAX && fs::exists(source) && ConvertAndSaveTextureBC7(source.string(), folder.string()))
+        id = engine.loadCachedTextureFromGPU(cache.string());
+    return id;
+}
+
+void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEditor::Scene& scene, CullingView& culling) {
+    auto& planes = culling.planes;
     UniformBufferObject ubo{};
-    ubo.view = glm::lookAt(glm::vec3(std::sin(time * .5f) * 2.f, 2.f, std::cos(time * .5f) * 2.f),
-                           glm::vec3(0), glm::vec3(0, 1, 0));
-    ubo.proj = glm::perspective(glm::radians(45.f), engine.swapChainExtent.width /
-                                static_cast<float>(engine.swapChainExtent.height), .1f, 100.f);
-    ubo.proj[1][1] *= -1.f; // Vulkan Y-flip
+    ubo.view = scene.View();
+    ubo.sceneInfo.y=scene.preview;
+    // A new camera appears at the point of view. From inside, its icon would cover everything.
+    if(scene.preview<0)for(size_t i=0;i<scene.components.size();++i){
+        const auto& data=scene.objects[i].data;
+        if(scene.components[i].kind==BPP::SceneEditor::Primitive::Camera&&glm::length(data.position-scene.camera.Position())<data.radius*1.2f)ubo.sceneInfo.z=int(i)+1;
+    }
+    for(size_t i=0;i<scene.components.size() && ubo.sceneInfo.x<8;++i){
+        const auto& c=scene.components[i];
+        if(c.hidden||c.kind!=BPP::SceneEditor::Primitive::Light)continue;
+        int n=ubo.sceneInfo.x++;
+        ubo.lightPositionRange[n]={scene.objects[i].data.position,c.range};
+        ubo.lightColorPower[n]={c.color,c.power};
+    }
+    const auto viewport=engine.editorViewport.extent;
+    ubo.proj=scene.Projection(float(viewport.width)/float(viewport.height));
+    culling.lodPixels=*CVarLodPixels;culling.minPixels=*CVarMinPixels;
+    culling.pixelsPerUnit=std::abs(ubo.proj[1][1])*float(viewport.height)*.5f;
+    culling.camera=glm::vec4(glm::vec3(glm::inverse(ubo.view)[3]),ubo.proj[3][3]<.5f?1.f:0.f);
     std::memcpy(engine.uniformBuffersMapped[frame], &ubo, sizeof ubo);
 
     const glm::mat4 m = ubo.proj * ubo.view;
@@ -54,75 +103,119 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, std::array<glm::vec4
     }
 }
 
-VkCommandBuffer recordComputeCulling(uint32_t frame, BppEngine& engine, const std::array<glm::vec4, 6>& planes) {
-    const VkCommandBuffer cmd = engine.computeCmdBuffers[frame];
-    vkResetCommandBuffer(cmd, 0);
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) LOG_ERR("could not begin compute command buffer file main.cpp line 57");
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, engine.computePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, engine.computePipelineLayout,
-                            0, 1, &engine.computeDescriptorSet, 0, nullptr);
-    vkCmdPushConstants(cmd, engine.computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                       0, sizeof planes, planes.data());
-    vkCmdPushConstants(cmd, engine.computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                       sizeof planes, sizeof engine.objectscount, &engine.objectscount);
-    vkCmdDispatch(cmd, (engine.objectscount + 255) / 256, 1, 1);
-    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer = engine.objbuffers.ObjectDataBuffer; barrier.offset = 0;
-    barrier.size = sizeof(DrawIndexedIndirectCommand) * engine.objectscount;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                         0, 0, nullptr, 1, &barrier, 0, nullptr);
-    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) LOG_ERR("could not end compute command buffer file main.cpp line 74");
-    return cmd;
-}
-
-void FpsC(){
-    v_fps++;
-    auto now = std::chrono::steady_clock::now();
-    std::chrono::duration<double> dif = now - lastTime;
-
-    if(dif.count() >= 1.0){
-        LOG_OUT("FPS: %i32", false, v_fps);
-
-        v_fps = 0;
-        lastTime = now;
-    }
-}
-
-void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
+using FScripts=decltype(CreateScripts());
+LoopResult mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, StudioUI& ui, FScripts& scripts, bool smokeTest) {
+    auto result=LoopResult::Close;
+    bool shadersChanged=false,hudChanged=false;
+    FFileWatcher hudFiles("Engine/assets/hud",[&](const std::string& path){hudChanged|=path=="hud.hud";},false);
+    FFileWatcher shaderFiles("src/shaders",[&](const std::string&){shadersChanged=true;});
+    int presented=0;
+    uint64_t revision=0;
     uint32_t frame = 0;
     engine.flags.Bind(Event::WindowClose);
     engine.flags.Bind(Event::WindowResize);
-    while (engine.flags != Event::WindowClose) {
+    engine.flags.Bind(Event::WindowSize);
+    engine.flags.Bind(Event::WindowExitResize);
+    ui.Resize();
+    std::vector<VkFence> imageFences(engine.swapChainImages.size(), VK_NULL_HANDLE);
+    constexpr float step=1.f/120.f;
+    float accumulator=0;
+    auto previousTick=std::chrono::steady_clock::now();
+    while (engine.flags != Event::WindowClose && !windowshuldclose) {
+        FProfiler::Get().BeginFrame();
         NwxPollEvents();
-        if (engine.flags == Event::WindowResize) {
+        if (engine.flags == Event::WindowClose || windowshuldclose) break;
+        if (minimalized) { Sleep(16); continue; }
+        if (engine.flags == Event::WindowResize || engine.flags == Event::WindowSize || engine.flags == Event::WindowExitResize) {
             uint32_t width{}, height{}; GetWindowSize(engine.window, &width, &height);
-            if (!width || !height) continue;
-            vkDeviceWaitIdle(engine.device); engine.recswapchain(); flags.Clear(Event::WindowResize);
-            continue;
+            if (!width || !height) { Sleep(16); continue; }
+            vkDeviceWaitIdle(engine.device);
+            engine.recswapchain();
+            imageFences.assign(engine.swapChainImages.size(), VK_NULL_HANDLE);
+            engine.flags.Clear(Event::WindowResize);
+            engine.flags.Clear(Event::WindowSize);
+            engine.flags.Clear(Event::WindowExitResize);
+            ui.Resize();
+            ui.dirty = true;
         }
-        FpsC();
-        vkWaitForFences(engine.device, 1, &engine.inFlightFences[frame], VK_TRUE, UINT64_MAX);
+        auto now=std::chrono::steady_clock::now();
+        const float real=std::min(std::chrono::duration<float>(now-previousTick).count(),.1f);
+        previousTick=now;
+        ui.Tick();
+        if(ui.TickWidgets(real))ui.dirty=true;
+        FTimerManager::Get().Tick(real);
+        FTaskGraph::PumpMainThread();
+        hudFiles.Poll();
+        shaderFiles.Poll();
+        if(shadersChanged){
+            shadersChanged=false;
+            if(*CVarHotReload){
+                if(engine.reloadShaders())BPP::Slate::FNotificationManager::Get().Add("Shaders reloaded",BPP::Slate::ENotification::Success);
+                else BPP::Slate::FNotificationManager::Get().Add("A shader has an error. See bpp-engine.log",BPP::Slate::ENotification::Error);
+            }
+        }
+        if(hudChanged){
+            hudChanged=false;
+            // A half finished drag would keep pointers to the old widgets.
+            if(*CVarHotReload&&!smokeTest&&scene.mode==BPP::SceneEditor::Transform::None){result=LoopResult::ReloadHud;break;}
+        }
+        ++engine.frameCounter;
+        auto& viewport=BPP::Viewport::Get();
+        if(revision!=viewport.Revision||engine.frameCounter>=engine.nextHudRefresh){
+            revision=viewport.Revision;ui.dirty=true;
+        }
+        const float dt=real**CVarTimeScale;
+        {BPP_PROFILE_SCOPE("Scripts");for(auto& script:scripts)script->OnUpdate(dt);}
+        if(scene.playing && scene.mode==BPP::SceneEditor::Transform::None){
+            BPP_PROFILE_SCOPE("Physics");
+            accumulator+=dt;
+            while(accumulator>=step){
+                for(auto& script:scripts)script->OnFixedUpdate(step);
+                scene.Step(step);
+                accumulator-=step;
+            }
+        }else accumulator=0;
+        if(FProfiler::Get().IsEnabled()){
+            auto& profiler=FProfiler::Get();
+            const auto& drawn=engine.sceneStats;
+            for(int pass=0;pass<FGpuProfiler::Count;++pass)profiler.SetCounter(FGpuProfiler::Name(FGpuProfiler::Pass(pass)),engine.gpuProfiler.Milliseconds(FGpuProfiler::Pass(pass)));
+            profiler.SetCounter("Visible objects",drawn.visible);
+            profiler.SetCounter("All objects",drawn.objects);
+            profiler.SetCounter("Triangles",double(drawn.triangles));
+            profiler.SetCounter("Triangles without LOD and culling",double(drawn.fullTriangles));
+            const auto& physics=scene.world.Stats();
+            profiler.SetCounter("Awake bodies",physics.awake);
+            profiler.SetCounter("Contacts",physics.contacts);
+        }
+        if (scene.geometryDirty) {
+            BPP_PROFILE_SCOPE("Rebuild scene");
+            ui.Refresh(); engine.rebuildScene(scene.objects,hud);
+            scene.geometryDirty=scene.dataDirty=ui.dirty=false;
+        } else {
+            if(scene.dataDirty){engine.updateObjects(scene.objects);scene.dataDirty=false;ui.dirty=true;}
+            if(ui.dirty){BPP_PROFILE_SCOPE("Build interface");ui.Refresh();engine.updateHud(hud);ui.dirty=false;}
+        }
+        {BPP_PROFILE_SCOPE("Wait for GPU");vkWaitForFences(engine.device, 1, &engine.inFlightFences[frame], VK_TRUE, UINT64_MAX);}
         uint32_t imageIndex{};
         const VkResult acquired = vkAcquireNextImageKHR(engine.device, engine.swapChain, UINT64_MAX,
             engine.imageAvailableSemaphores[frame], VK_NULL_HANDLE, &imageIndex);
         if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {engine.flags.Set(Event::WindowResize); continue; }
-        if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) LOG_ERR("could not acquire swapchain image file main.cpp line 94");
+        if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) break;
+        if (imageFences[imageIndex] != VK_NULL_HANDLE)
+            vkWaitForFences(engine.device, 1, &imageFences[imageIndex], VK_TRUE, UINT64_MAX);
+        imageFences[imageIndex] = engine.inFlightFences[frame];
         vkResetFences(engine.device, 1, &engine.inFlightFences[frame]);
         
-        std::array<glm::vec4, 6> planes{}; 
-        updateUniformBuffer(frame, engine, planes);
+        BPP_PROFILE_SCOPE("Record and submit");
+        CullingView culling;
+        updateUniformBuffer(frame, engine, scene, culling);
 
         // Record the graphics commands for the acquired swapchain image this frame.
         VkCommandBuffer gfxCmd = engine.commandBuffers[imageIndex];
         vkResetCommandBuffer(gfxCmd, 0);
         engine.recordCommandBuffer(gfxCmd, imageIndex, frame);
 
-        const VkCommandBuffer commands[] = { recordComputeCulling(frame, engine, planes), gfxCmd };
+        const VkCommandBuffer commands[] = { engine.recordCulling(frame, culling), gfxCmd };
         const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -135,7 +228,7 @@ void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
         submit.pSignalSemaphores = &engine.renderFinishedSemaphores[frame];
         
         if (vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]) != VK_SUCCESS) {
-            LOG_ERR("could not submit frame file main.cpp");
+            throw std::runtime_error("Could not submit frame");
         }
 
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -145,58 +238,99 @@ void mainLoop(BppEngine& engine, std::vector<Object>& objects) {
         present.pSwapchains = &engine.swapChain; 
         present.pImageIndices = &imageIndex;
         
-        const VkResult result = vkQueuePresentKHR(engine.presentQueue, &present);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) g_framebufferResized = true;
-        else if (result != VK_SUCCESS) LOG_ERR("could not present frame file main.cpp");
+        const VkResult shown = vkQueuePresentKHR(engine.presentQueue, &present);
+        if (shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR) engine.flags.Set(Event::WindowResize);
+        else if (shown != VK_SUCCESS) LOG_ERR("could not present frame file main.cpp");
         
+        if(shown==VK_SUCCESS||shown==VK_SUBOPTIMAL_KHR){
+            ui.FramePresented();
+            if(smokeTest){
+                ++presented;
+                ui.CheckWorkspace(presented);
+                if(presented==30)scene.preview=scene.Find("Camera");
+                if(presented==90){LOG_OUT("Physics demo: 90 frames presented",true);break;}
+            }
+        }
         frame = (frame + 1) % kFramesInFlight;
 
     }
     vkDeviceWaitIdle(engine.device);
+    FUiHitTreeBuilder::ClearPublishedTree();
+    return result;
 }
 }
 
-int main() {
+std::unique_ptr<BPP::UserWidget> LoadHud(const char* file) {
+    std::vector<BPP::FHudSaveRecord> records;
+    if(!BPP::LoadHudRecords(file,records))return nullptr;
+    // Files from older editors stored numbers instead of function names.
+    if(const int converted=LegacyHudActions::Upgrade(records))
+        LOG_OUT("HUD: "+std::to_string(converted)+" old numeric actions connected by name. Save the file in HudEditor to keep them.",true);
+    return BPP::CreateWidget(records);
+}
+
+int main(int argc, char** argv) {
+    const bool smokeTest=argc>1 && std::strcmp(argv[1],"--smoke-test")==0;
+    const bool demo=smokeTest || (argc>1 && std::strcmp(argv[1],"--demo")==0);
+    wchar_t exePath[32768]{};
+    if(GetModuleFileNameW(nullptr,exePath,32768)) { std::error_code ec; std::filesystem::current_path(std::filesystem::path(exePath).parent_path(),ec); }
     Nwxinit();
+    NwxSetWorkers(std::min(4u,NwxWorkerLimit()));
     LOG_INITLOGGER("bpp-engine.log");
     LOG_OUT("Logger file initialized", true);
 
-    const char* kBc7Path = "Engine/assets/texture/huj.bc7";
-
     BppEngine engine{};
-    engine.window = NwxCreateWindow(kWidth, kHeight, L"BPP Engine");
-    if (!engine.window) return 1;
-
-    std::vector<Object> objects(2); engine.objectscount = 2;
-    Rect boxRect{{0, 0}, {0, 0}, {static_cast<int16_t>(kWidth), 0}, {0, 40}};
-    ibox(&boxRect, 2);
-
-    objects[0].AddCube(glm::vec3(-0.0f, -0.0f, -0.0f), 0.3f);
-    objects[1].AddCube(glm::vec3(-0.0f, -0.3f, -1.5f), 0.3f);
-
-    BPP::HResult hresult;
-    const BPP::HudDraw& hud = BPP::InitHud("Engine/assets/hud/hud.hud", hresult);
-
+    engine.window = NwxCreateWindow(kWidth, kHeight, L"BPP Studio - Scene Editor");
+    if (!engine.window) { NwxDestroy(); return 1; }
+    NwxSetMinWindowSize(940, 520);
+    BPP::SceneEditor::Scene scene;
+    scene.Initialize(UINT32_MAX);
+    engine.objectscount=static_cast<uint32_t>(scene.objects.size());
+    const char* hudFile="Engine/assets/hud/hud.hud";
+    auto source=LoadHud(hudFile);
+    if(!source){LOG_ERR("Could not load editor HUD");NwxDestroyWindow(engine.window);NwxDestroy();return 1;}
+    bool initialized=false;
     try {
-        engine.initEngine(objects, hud);
-
-        const uint32_t texId = engine.loadCachedTextureFromGPU(kBc7Path);
-        if (texId != UINT32_MAX) {
-            objects[0].data.texturePair = texId;
-            objects[1].data.texturePair = texId;
-
-            // Upload the updated object records containing the newly assigned texture ID.
-            engine.updateObjects(objects);
-        } else {
-            LOG_ERR("Nie zaladowano tekstury BC7: %s", kBc7Path);
+        FConsole::Get().LoadConfig(kConfig);
+        source->AddToViewport(0);
+        auto& hud=BPP::Viewport::Get().Draw();
+        engine.initEngine(scene.objects,hud);initialized=true;
+        const uint32_t texId=LoadCubeTexture(engine);
+        if(texId!=UINT32_MAX){for(auto& object:scene.objects)object.data.texturePair=texId;engine.updateObjects(scene.objects);}
+        scene.geometryDirty=scene.dataDirty=false;
+        if(demo)scene.Demo();
+        auto scripts=CreateScripts();
+        for(auto& script:scripts){
+            script->scene=&scene;
+            // Buttons may call functions of scripts as well.
+            if(script->Class&&script->Self)BPP::FHudReflection::BindInstance(script->Class->Name,script->Self);
+            script->OnStart();
         }
-
-        mainLoop(engine, objects);
+        while(true){
+            {
+                StudioUI ui(engine,source->Content,scene);
+                if(mainLoop(engine,hud,scene,ui,scripts,smokeTest)==LoopResult::Close)break;
+            }
+            // Saved in HudEditor: show the new interface and keep the scene. A damaged file changes nothing.
+            if(auto next=LoadHud(hudFile)){
+                source->RemoveFromParent();
+                source=std::move(next);
+                source->AddToViewport(0);
+                BPP::Slate::FNotificationManager::Get().Add("Interface reloaded",BPP::Slate::ENotification::Success);
+            }else BPP::Slate::FNotificationManager::Get().Add("hud.hud could not be read. The old interface stays",BPP::Slate::ENotification::Error);
+        }
+        for(auto& script:scripts){
+            script->OnStop();
+            if(script->Class)BPP::FHudReflection::UnbindInstance(script->Class->Name);
+        }
+        FTaskGraph::Shutdown();
+        FConsole::Get().SaveConfig(kConfig);
+        source->RemoveFromParent();
         engine.cleanup();
-    } catch (const std::exception& e) {
-        LOG_ERR("An error occurred: %s", e.what());
-        return 1;
+    } catch(const std::exception& e){
+        LOG_ERR("An error occurred: %s",e.what());
+        if(initialized){vkDeviceWaitIdle(engine.device);engine.cleanup();}else NwxDestroyWindow(engine.window);
+        NwxDestroy();return 1;
     }
-    NwxDestroy();
-    return 0;
+    NwxDestroy();return 0;
 }

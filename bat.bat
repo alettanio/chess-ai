@@ -8,28 +8,34 @@ if errorlevel 1 (
 )
 chcp 65001 >nul
 
-set "NAME=app.exe"
-set INC=-I"src" -I"include" -I"C:\glfw-3.4\include" -I"%VULKAN_SDK%\Include" -I"third_party\glm"
-set LIBS=-L. -L"%VULKAN_SDK%\Lib" -L"C:\glfw-3.4\lib-mingw-w64"
-set "SYS_LIBS=-lglfw3 -lvulkan-1 -lshaderc_shared -luser32 -lkernel32 -lgdi32 -lwinmm"
-set "HUD_SYS_LIBS=-luser32 -lkernel32 -lgdi32 -lwinmm"
-
-echo [INFO] Katalog projektu: "%CD%"
+rem Menu dla BppBuildTool.exe (UBT). Co i jak kompilowac opisuja pliki *.build w src i tools.
+rem Bez menu: bat.bat build app hudeditor   albo   bat.bat test
+call :bootstrap
+if errorlevel 1 goto cleanup_fail
+if not "%~1"=="" (
+    .\BppBuildTool.exe %*
+    exit /b !errorlevel!
+)
 
 echo ============================================================================
 echo                         SYSTEM BUDOWANIA SILNIKA
 echo ============================================================================
-echo   [0] Wszystko (DLL + %NAME% + hudeditor.exe)
-echo   [1] Wszystkie DLL (Core, PWidget, PWidgetRenderer, TextureEngine, Engine)
-echo   [2] %NAME%
+echo   [0] Wszystko (DLL + app.exe + hudeditor.exe)
+echo   [1] Wszystkie DLL
+echo   [2] app.exe
 echo   [3] Engine.dll
 echo   [4] TextureEngine.dll
 echo   [5] Core.dll
 echo   [6] PWidget.dll
-echo   [7] PWidgetRenderer.dll
-echo   [8] hudeditor.exe (Core, PWidget, PWidgetRenderer, Engine)
+echo   [7] Slate.dll
+echo   [8] hudeditor.exe
+echo   [9] SceneEditor.dll
+echo   [11] Physichs.dll
+echo   [12] Testy
+echo   [13] Zbuduj wszystko od nowa
+echo   [10] Generator HUD (nadpisuje hud.hud)
 echo ----------------------------------------------------------------------------
-echo Mozesz podac maksymalnie 5 celow po spacji, np.: "2 3 5" lub "3 2 4 5 6"
+echo Mozesz podac kilka celow po spacji, np.: "2 3 5". Potrzebne moduly buduja sie same.
 echo ============================================================================
 set "CHOICE="
 set /p "CHOICE=Wpisz numer(y): "
@@ -38,194 +44,82 @@ if "%CHOICE%"=="" (
     goto cleanup_fail
 )
 
-set DO_ALL=0
-set DO_ALL_DLL=0
-set DO_MAIN=0
-set DO_ENGINE=0
-set DO_TEXTURE=0
-set DO_CORE=0
-set DO_PWIDGET=0
-set DO_PWIDGETRENDERER=0
-set DO_HUDEDITOR=0
-set COUNT=0
-
+set "TARGETS="
+set RUN_TESTS=0
+set REBUILD=0
+set GENERATE=0
 for %%A in (%CHOICE%) do (
-    set /a COUNT+=1
-    if !COUNT! GTR 5 (
-        echo [BLAD] Podano za duzo opcji ^(!COUNT!^)! Maksymalnie 5 celow naraz.
+    set KNOWN=0
+    if "%%A"=="0" set "TARGETS=!TARGETS! app hudeditor" & set KNOWN=1
+    if "%%A"=="1" set "TARGETS=!TARGETS! Core PWidget Slate TextureEngine Engine Physichs SceneEditor" & set KNOWN=1
+    if "%%A"=="2" set "TARGETS=!TARGETS! app" & set KNOWN=1
+    if "%%A"=="3" set "TARGETS=!TARGETS! Engine" & set KNOWN=1
+    if "%%A"=="4" set "TARGETS=!TARGETS! TextureEngine" & set KNOWN=1
+    if "%%A"=="5" set "TARGETS=!TARGETS! Core" & set KNOWN=1
+    if "%%A"=="6" set "TARGETS=!TARGETS! PWidget" & set KNOWN=1
+    if "%%A"=="7" set "TARGETS=!TARGETS! Slate" & set KNOWN=1
+    if "%%A"=="8" set "TARGETS=!TARGETS! hudeditor" & set KNOWN=1
+    if "%%A"=="9" set "TARGETS=!TARGETS! SceneEditor" & set KNOWN=1
+    if "%%A"=="10" set GENERATE=1& set KNOWN=1
+    if "%%A"=="11" set "TARGETS=!TARGETS! Physichs" & set KNOWN=1
+    if "%%A"=="12" set RUN_TESTS=1& set KNOWN=1
+    if "%%A"=="13" set REBUILD=1& set KNOWN=1
+    if "!KNOWN!"=="0" (
+        echo [BLAD] Nieznana opcja: %%A
         goto cleanup_fail
     )
-    if "%%A"=="0" ( set DO_ALL=1
-    ) else if "%%A"=="1" ( set DO_ALL_DLL=1
-    ) else if "%%A"=="2" ( set DO_MAIN=1
-    ) else if "%%A"=="3" ( set DO_ENGINE=1
-    ) else if "%%A"=="4" ( set DO_TEXTURE=1
-    ) else if "%%A"=="5" ( set DO_CORE=1
-    ) else if "%%A"=="6" ( set DO_PWIDGET=1
-    ) else if "%%A"=="7" ( set DO_PWIDGETRENDERER=1
-    ) else if "%%A"=="8" ( set DO_HUDEDITOR=1
-    ) else (
-        echo [BLAD] Nieprawidlowy wybor: "%%A"
-        goto cleanup_fail
+)
+
+if "%REBUILD%"=="1" (
+    .\BppBuildTool.exe rebuild app hudeditor
+    if errorlevel 1 goto cleanup_fail
+)
+if defined TARGETS (
+    .\BppBuildTool.exe build %TARGETS%
+    if errorlevel 1 goto cleanup_fail
+)
+if "%RUN_TESTS%"=="1" (
+    .\BppBuildTool.exe test
+    if errorlevel 1 goto cleanup_fail
+)
+if "%GENERATE%"=="1" (
+    set "SURE="
+    set /p "SURE=hud.hud zostanie zastapiony domyslnym. Wpisz TAK: "
+    if /i "!SURE!"=="TAK" (
+        .\BppBuildTool.exe run build_hud
+        if errorlevel 1 goto cleanup_fail
     )
 )
-
-if %DO_ALL%==1 (
-    set DO_CORE=1
-    set DO_PWIDGETRENDERER=1
-    set DO_PWIDGET=1
-    set DO_TEXTURE=1
-    set DO_ENGINE=1
-    set DO_MAIN=1
-    set DO_HUDEDITOR=1
-) else if %DO_ALL_DLL%==1 (
-    set DO_CORE=1
-    set DO_PWIDGETRENDERER=1
-    set DO_PWIDGET=1
-    set DO_TEXTURE=1
-    set DO_ENGINE=1
-)
-if %DO_PWIDGETRENDERER%==1 set DO_PWIDGET=1
-if %DO_HUDEDITOR%==1 (
-    if %DO_MAIN%==1 (
-        set DO_CORE=1
-        set DO_PWIDGET=1
-        set DO_PWIDGETRENDERER=1
-    )
-)
-
-if %DO_CORE%==1 (
-    call :build_core_dll
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_PWIDGET%==1 (
-    call :build_pwidget_dll
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_PWIDGETRENDERER%==1 (
-    call :build_pwidget_renderer_dll
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_TEXTURE%==1 (
-    call :build_texture_dll
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_ENGINE%==1 (
-    call :build_engine_dll
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_MAIN%==1 (
-    call :compile_exe
-    if errorlevel 1 goto cleanup_fail
-)
-if %DO_HUDEDITOR%==1 (
-    call :build_hudeditor
-    if errorlevel 1 goto cleanup_fail
-)
-goto end
-
-:build_core_dll
 echo.
-echo === [5] Kompilacja Core.dll ===
-if not exist event.obj (
-    echo [INFO] Kompilowanie event.asm...
-    nasm -f win64 src/Core/event.asm -o event.obj
-    if errorlevel 1 (
-        echo [BLAD] Nie udalo sie skompilowac event.asm. Sprawdz, czy nasm jest w PATH.
-        exit /b 1
-    )
-)
-set "core_files=src/Core/winApi32.cpp src/Core/Logger/Logger.cpp src/Core/Functions.cpp src/Core/Events/Events.cpp"
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBPP_CORE_EXPORTS %core_files% event.obj -o Core.dll %INC% %LIBS% %HUD_SYS_LIBS% -Wl,--out-implib,libCore.a
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji Core.dll
-    exit /b 1
-)
-echo Core.dll skompilowany pomyslnie.
+echo [OK] Gotowe.
+pause
 exit /b 0
 
-:build_pwidget_renderer_dll
-echo.
-echo === [7] Kompilacja PWidgetRenderer.dll ===
-set "pwidget_renderer_files=src/PWidgetRenderer/PWidgetRenderer.cpp"
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBPP_PWIDGET_RENDERER_EXPORTS %pwidget_renderer_files% -o PWidgetRenderer.dll %INC% %LIBS% -lCore -lPWidget %HUD_SYS_LIBS% -Wl,--out-implib,libPWidgetRenderer.a
+rem Pierwsze uruchomienie: narzedzia sa kompilowane jednym poleceniem. Potem same sie aktualizuja.
+:bootstrap
+where g++ >nul 2>nul
 if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji PWidgetRenderer.dll
+    echo [BLAD] Brak g++ w PATH. Zainstaluj MinGW-w64.
     exit /b 1
 )
-echo PWidgetRenderer.dll skompilowany pomyslnie.
-exit /b 0
-
-:build_pwidget_dll
-echo.
-echo === [6] Kompilacja PWidget.dll ===
-set "pwidget_files=src/PWidget/Pannels.cpp src/PWidget/TextEngine.cpp"
-g++ -std=c++17 -O3 -static-libgcc -static-libstdc++ -shared -DBUILD_PANNELS_DLL %pwidget_files% -o PWidget.dll %INC% %LIBS% -lCore %HUD_SYS_LIBS% -Wl,--out-implib,libPWidget.a
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji PWidget.dll
-    exit /b 1
+if not exist BppHeaderTool.exe (
+    echo [INFO] Kompilacja BppHeaderTool.exe
+    set "FILES="
+    for %%F in (tools\HeaderTool\*.cpp) do set "FILES=!FILES! %%F"
+    g++ -std=c++17 -O1 -static -Itools !FILES! -o BppHeaderTool.exe
+    if errorlevel 1 exit /b 1
 )
-echo PWidget.dll skompilowany pomyslnie.
-exit /b 0
-
-:build_texture_dll
-echo.
-echo === [4] Kompilacja TextureEngine.dll ===
-set "texture_files=src/TextureEngine/BC7/BC7.cpp src/TextureEngine/BC7/bc7enc.c src/TextureEngine/TextureLoader.cpp"
-g++ -std=c++17 -O3 -shared -DBPP_TEXTURE_API_EXPORTS %texture_files% -o TextureEngine.dll %INC% %LIBS% -lCore %SYS_LIBS% -Wl,--out-implib,libTextureEngine.a
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji TextureEngine.dll
-    exit /b 1
+if not exist BppBuildTool.exe (
+    echo [INFO] Kompilacja BppBuildTool.exe
+    set "FILES="
+    for %%F in (tools\BuildTool\*.cpp) do set "FILES=!FILES! %%F"
+    g++ -std=c++17 -O1 -static -Itools !FILES! -o BppBuildTool.exe
+    if errorlevel 1 exit /b 1
 )
-echo TextureEngine.dll skompilowany pomyslnie.
-exit /b 0
-
-:build_engine_dll
-echo.
-echo === [3] Kompilacja Engine.dll ===
-set "engine_files=src/Engine/Hud/hud.cpp src/Engine/Engine.cpp src/Engine/fxaa.cpp src/Engine/Objects/Objects.cpp src/Engine/Renderer/SceneRenderer.cpp src/Engine/Renderer/HudRenderer.cpp src/Engine/Renderer/Shajdercompilation.cpp"
-g++ -std=c++17 -O3 -shared -DBPP_ENGINE_EXPORTS %engine_files% -o Engine.dll %INC% %LIBS% -lCore -lPWidget -lPWidgetRenderer -lTextureEngine %SYS_LIBS% -Wl,--out-implib,libEngine.a
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji Engine.dll
-    exit /b 1
-)
-echo Engine.dll skompilowany pomyslnie.
-exit /b 0
-
-:compile_exe
-echo.
-echo === [2] Kompilacja %NAME% ===
-set "exe_files=src/App/main.cpp"
-g++ -std=c++17 -O3 %exe_files% -o %NAME% %INC% %LIBS% -lEngine -lTextureEngine -lPWidget -lPWidgetRenderer -lCore %SYS_LIBS%
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji %NAME%
-    exit /b 1
-)
-echo %NAME% skompilowany pomyslnie.
-exit /b 0
-
-:build_hudeditor
-echo.
-echo === [8] Kompilacja hudeditor.exe ===
-set "hudeditor_files=src/HUDEditor/HudEditor.cpp"
-g++ -std=c++17 -O3 -mwindows %hudeditor_files% -o hudeditor.exe %INC% %LIBS% -lEngine -lTextureEngine -lPWidget -lPWidgetRenderer -lCore %SYS_LIBS%
-if errorlevel 1 (
-    echo [BLAD] Blad podczas kompilacji hudeditor.exe
-    exit /b 1
-)
-echo hudeditor.exe skompilowany pomyslnie.
 exit /b 0
 
 :cleanup_fail
-if exist event.obj del event.obj
+echo.
+echo [BLAD] Budowanie nie powiodlo sie.
 pause
 exit /b 1
-
-:end
-if exist event.obj del event.obj
-echo.
-echo === Gotowe ===
-if %DO_MAIN%==1 (
-    %NAME%
-)
-pause

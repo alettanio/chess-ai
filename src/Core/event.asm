@@ -8,10 +8,11 @@ extern windowshuldclose, boundssize
 extern NwxAlocateHeap, NwxFreeHeap, NwxReAllocHeap
 extern Events
 extern EventBindings
+extern UiHitTree, DispatchUiHit
 extern BroadcastFunc, BroadcastMouseFunc, BroadcastWindowFunc, GetKeyState
 
 section .drectve
-    db "-export:DefultEvent -export:TranslateEvent", 0
+    db "-export:DefultEvent -export:TranslateEvent -export:HitTestUiTree", 0
 
 section .data
 idtable dq 0
@@ -19,6 +20,8 @@ rect dq 0
 adrbox dq 0
 types dq 0
 modstate dd 0                       ; InputFlags: SHIFT=2 CONTROL=4 ALT=8 CAPSLOCK=16
+minWidth dd 0
+minHeight dd 0
 
 section .text
 global WindowProc
@@ -26,28 +29,158 @@ global init
 global destroy
 global TranslateEvent
 global DefultEvent
+global HitTestUiTree
 global iboxImpl
+global iboxClearImpl
+global setMinWindowSizeImpl
 
-; FindBinding (local leaf, no calls)
-; rdx = TBindingTable* (TArray<Entry>: Data +0, ArrayNum +8; Entry = {Key +0, Func +8}, 16 B)
-; r8d = key
-; out: rax = DelegateType* or 0. Preserves rcx, rdx, r8. Clobbers r9, r10, r11.
+; FindBinding — liniowe przeszukiwanie tablicy TBindingTable (od końca do 0)
+; rdx = TBindingTable* (TArray<Entry>: Data +0, ArrayNum +8; Entry = 16 B)
+; r8d = 32-bitowy klucz zdarzenia; zwraca rax = DelegateType* lub 0.
 FindBinding:
     mov r10, [rdx]
-    movsxd r11, dword [rdx+8]
+    movsxd r11, dword [rdx+8]       ; movsxd = rozszerzenie znaku 32-bit -> 64-bit
     test r10, r10
     jz .notfound
 .loop:
     dec r11
-    js .notfound
+    js .notfound                    ; js = skok gdy wynik ujemny (r11 < 0)
     mov r9, r11
-    shl r9, 4
+    shl r9, 4                       ; shl 4 = mnożenie indeksu przez 16 (sizeof Entry)
     cmp dword [r10+r9], r8d
     jne .loop
     mov rax, [r10+r9+8]
     ret
 .notfound:
     xor eax, eax
+    ret
+
+; =============================================================================
+; HitTestUiTree — hierarchiczny hit-test UI z podziałem okna na 4 ćwiartki
+; Wejście (Win64 ABI): ecx = X kursora, edx = Y kursora, r8b = wymagana flaga
+;   (EUiHitFlags: 2 = LeftClick, 4 = RightClick, 8 = Hover)
+; Wyjście: rax = FUiHitNode* o najwyższym ZOrder lub 0 gdy brak trafienia.
+; =============================================================================
+HitTestUiTree:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    sub rsp, 72                     ; lokalny stos DFS (32 x int16_t = 64 B + wyrównanie)
+
+    lea r10, [rel UiHitTree]
+    mov r11, [r10]                  ; r11 = UiHitTree.Nodes
+    test r11, r11
+    jz .ret_null
+    mov eax, dword [r10 + 8]        ; UiHitTree.NodeCount
+    test eax, eax
+    jz .ret_null
+    movsx r12d, word [r10 + 16]     ; movsx = rozszerzenie znaku 16-bit -> 32-bit (RootHead)
+    test r12d, r12d
+    js .ret_null
+
+    ; --- Krok 1: bezgałęziowe wyznaczenie bitu ćwiartki okna (1, 2, 4 lub 8) ---
+    xor eax, eax
+    cmp cx, word [r10 + 12]         ; X >= HalfWidth? (prawa połowa)
+    setge al                        ; setge = ustawia 1 gdy >= (signed), inaczej 0
+    xor r9d, r9d
+    cmp dx, word [r10 + 14]         ; Y >= HalfHeight? (dolna połowa)
+    setge r9b
+    shl r9b, 1                      ; bit 1 = dolna połowa (0 lub 2)
+    or al, r9b                      ; al = numer ćwiartki 0..3 (TL=0, TR=1, BL=2, BR=3)
+    mov ebx, ecx                    ; bx = X kursora (zwalniamy cl pod przesunięcie bitowe)
+    mov cl, al
+    mov r9d, 1
+    shl r9d, cl                     ; r9b = maska 1-bitowa ćwiartki (1, 2, 4 lub 8)
+
+    xor r13, r13                    ; r13 = najlepsze trafienie (FUiHitNode* lub 0)
+    xor r14d, r14d                  ; r14d = najwyższy ZOrder trafionego widgetu
+    xor edi, edi                    ; edi = wskaźnik szczytu lokalnego stosu DFS
+    mov word [rsp], r12w            ; wrzucamy RootHead na stos
+    inc edi
+
+    ; --- Krok 2: iteracyjny DFS Parent -> Child z odrzucaniem po ćwiartce i AABB ---
+.dfs_loop:
+    test edi, edi
+    jz .dfs_done
+    dec edi
+    movsx rax, word [rsp + rdi*2]   ; pobieramy indeks węzła ze stosu DFS
+    cmp eax, dword [r10 + 8]        ; zabezpieczenie przed indeksem poza NodeCount
+    jae .dfs_loop                   ; jae = skok gdy >= (unsigned)
+    shl rax, 5                      ; shl 5 = mnożenie przez 32 (sizeof FUiHitNode)
+    lea rsi, [r11 + rax]            ; rsi = &Nodes[idx]
+
+    ; Najpierw odkładamy NextSibling na stos, aby odwiedzić rodzeństwo po tym poddrzewie
+    movsx ecx, word [rsi + 14]      ; NextSibling (+14)
+    test ecx, ecx
+    js .no_sibling
+    cmp edi, 32
+    jge .no_sibling
+    mov word [rsp + rdi*2], cx
+    inc edi
+.no_sibling:
+    ; Szybkie odrzucenie całego panelu i jego dzieci 1 instrukcją po masce ćwiartki:
+    test byte [rsi + 8], r9b        ; test = logiczne AND bez zapisu (QuadMask & bit ćwiartki)
+    jz .dfs_loop
+    test byte [rsi + 10], 1         ; bit 0 w Flags = Enabled
+    jz .dfs_loop
+
+    ; Sprawdzenie prostokąta AABB węzła (Left +0, Top +2, Right +4, Bottom +6)
+    cmp bx, word [rsi + 0]
+    jl .dfs_loop
+    cmp bx, word [rsi + 4]
+    jg .dfs_loop
+    cmp dx, word [rsi + 2]
+    jl .dfs_loop
+    cmp dx, word [rsi + 6]
+    jg .dfs_loop
+
+    ; Węzeł trafiony: jeśli to interaktywny widget (Kind == 1), sprawdzamy flagę i ZOrder
+    cmp byte [rsi + 9], 1
+    jne .descend_children
+    test byte [rsi + 10], r8b       ; czy obsługuje ten typ zdarzenia (LPM/PPM/Hover)?
+    jz .descend_children
+    test r13, r13
+    jz .take_best
+    cmp dword [rsi + 24], r14d      ; ZOrder (+24): >= wygrywa (dziecko nad rodzicem)
+    jb .descend_children
+.take_best:
+    mov r13, rsi
+    mov r14d, dword [rsi + 24]
+
+.descend_children:
+    ; Schodzimy w głąb hierarchii (Panel -> podpanele -> przyciski) przez FirstChild (+12)
+    movsx ecx, word [rsi + 12]
+    test ecx, ecx
+    js .dfs_loop
+    cmp edi, 32
+    jge .dfs_loop
+    mov word [rsp + rdi*2], cx
+    inc edi
+    jmp .dfs_loop
+
+.dfs_done:
+    mov rax, r13
+    add rsp, 72
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+.ret_null:
+    xor eax, eax
+    add rsp, 72
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
     ret
 
 TranslateEvent:
@@ -74,7 +207,7 @@ k_KeyboardDown:
     cmp r9d, 2                      ; Shift, Ctrl or Alt?
     ja k_Key
     lea r9d, [rax-0x0F]
-    bts dword [modstate], r9d
+    bts dword [modstate], r9d       ; bts = Bit Test and Set (ustawia bit modyfikatora na 1)
     jmp k_Key
 k_KeyboardUP:
     mov r8d, 0x80                   ; KEY_UP
@@ -88,7 +221,7 @@ k_KeyboardUP:
     cmp r9d, 2
     ja k_Key
     lea r9d, [rax-0x0F]
-    btr dword [modstate], r9d
+    btr dword [modstate], r9d       ; btr = Bit Test and Reset (zeruje bit modyfikatora na 0)
 k_Key:
     or r8d, [modstate]
     shl r8d, 8
@@ -96,7 +229,7 @@ k_Key:
     call FindBinding
     test rax, rax
     jnz .hit
-    btr r8d, 12                     ; retry without CAPSLOCK
+    btr r8d, 12                     ; btr 12 = usuwa bit CAPSLOCK i ponawia szukanie
     jnc k_None
     call FindBinding
     test rax, rax
@@ -113,6 +246,58 @@ k_MouseDOWN:
 k_MouseUP:
     mov r8d, 4 << 16
 k_Button:
+    ; Jeśli aktywne jest drzewo UI (UiHitTree.NodeCount > 0), kierujemy LPM/PPM przez HitTestUiTree
+    cmp dword [rel UiHitTree + 8], 0
+    je .btn_fallback
+    movzx r9d, word [rcx+8]         ; numer przycisku myszy (1=LPM, 2=PPM)
+    cmp r9d, 1
+    je .btn_ui_left
+    cmp r9d, 2
+    jne .btn_fallback               ; ŚPM/XButton pomija UI i idzie do EventBindings
+    mov r10d, 4                     ; EUiHitFlags::RightClick
+    jmp .btn_ui_dispatch
+.btn_ui_left:
+    mov r10d, 2                     ; EUiHitFlags::LeftClick
+.btn_ui_dispatch:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 48                     ; shadow space (32 B) + 5. argument Y na [rsp+32]
+    mov rbx, rcx                    ; rbx = Eventpointer*
+    mov r12d, eax                   ; r12d = eventType (3 lub 4)
+    mov r13d, r9d                   ; r13d = button
+    movsx ecx, word [rbx+10]        ; X
+    movsx edx, word [rbx+12]        ; Y
+    mov r8b, r10b                   ; wymagana flaga UI
+    call HitTestUiTree
+    test rax, rax
+    jz .btn_ui_not_consumed
+    mov rcx, rax                    ; 1. arg: FUiHitNode*
+    mov edx, r12d                   ; 2. arg: eventType
+    mov r8d, r13d                   ; 3. arg: button
+    movsx r9d, word [rbx+10]        ; 4. arg: X
+    movsx eax, word [rbx+12]
+    mov dword [rsp+32], eax         ; 5. arg na stosie: Y
+    call DispatchUiHit
+    test eax, eax                   ; 1 = UI skonsumowało kliknięcie
+    jz .btn_ui_not_consumed
+    add rsp, 48
+    pop r13
+    pop r12
+    pop rbx
+    mov eax, 1
+    ret
+.btn_ui_not_consumed:
+    mov rcx, rbx
+    mov eax, r12d
+    add rsp, 48
+    pop r13
+    pop r12
+    pop rbx
+    lea rdx, [EventBindings]
+    mov r8d, eax
+    shl r8d, 16
+.btn_fallback:
     mov r8w, [rcx+8]                ; button
     add rdx, 16                     ; Mouse table
     call FindBinding
@@ -121,7 +306,34 @@ k_Button:
     movsx edx, word [rcx+10]        ; X
     movsx r8d, word [rcx+12]        ; Y
     jmp k_CallMouse
+
 k_MouseMove:
+    ; Aktualizacja hover w drzewie UI (nie blokuje normalnych callbacków MouseMove)
+    cmp dword [rel UiHitTree + 8], 0
+    je .move_bindings
+    push rbx
+    push r12
+    push r13
+    sub rsp, 48
+    mov rbx, rcx
+    movsx ecx, word [rbx+8]         ; X
+    movsx edx, word [rbx+10]        ; Y
+    mov r8b, 8                      ; EUiHitFlags::Hover
+    call HitTestUiTree
+    mov rcx, rax                    ; trafiony widget lub 0 (dla Unhover)
+    mov edx, 5                      ; MouseMove
+    xor r8d, r8d                    ; button = 0
+    movsx r9d, word [rbx+8]         ; X
+    movsx eax, word [rbx+10]
+    mov dword [rsp+32], eax         ; Y
+    call DispatchUiHit
+    mov rcx, rbx
+    add rsp, 48
+    pop r13
+    pop r12
+    pop rbx
+    lea rdx, [EventBindings]
+.move_bindings:
     mov r8d, 5 << 16
     add rdx, 16
     call FindBinding
@@ -134,6 +346,16 @@ k_CallMouse:
     sub rsp, 40
     call BroadcastMouseFunc
     jmp k_Done
+
+k_MouseWheel:
+    mov r8d, 6 << 16
+    add rdx, 16
+    call FindBinding
+    test rax, rax
+    jz k_None
+    movsx edx, word [rcx+8]         ; wheel delta (signed, +/-120 per notch)
+    movsx r8d, word [rcx+10]        ; screen X (optional)
+    jmp k_CallMouse
 
 k_WindowClose:                      ; all window events share one body
 k_WindowSize:
@@ -205,6 +427,20 @@ iboxImpl:
     mov r9, [rcx+8]
     mov [rax+r8+8], r9
 
+    ret
+
+iboxClearImpl:
+    mov rax, [adrbox]
+    test rax, rax
+    jz .done
+    mov word [rax], 2
+.done:
+    ret
+
+setMinWindowSizeImpl:
+    ; rcx = minWidth, rdx = minHeight
+    mov dword [minWidth], ecx
+    mov dword [minHeight], edx
     ret
 
 init:
@@ -295,6 +531,8 @@ init:
     mov [rax + 8*8], rdx
     lea rdx, [s_Close]
     mov [rax + 16*8], rdx
+    lea rdx, [s_GETMINMAXINFO]
+    mov [rax + 36*8], rdx
     lea rdx, [s_NCCALCSIZE]
     mov [rax + 131*8], rdx
     lea rdx, [s_NCHITTEST]
@@ -324,6 +562,8 @@ init:
     mov [rax + 519*8], rdx
     lea rdx, [s_MBUTTONUP]
     mov [rax + 520*8], rdx
+    lea rdx, [s_MOUSEWHEEL]
+    mov [rax + 522*8], rdx
     lea rdx, [s_XBUTTONDOWN]
     mov [rax + 523*8], rdx
     lea rdx, [s_XBUTTONUP]
@@ -356,6 +596,8 @@ init:
     mov [rax + 4*8], rdx
     lea rdx, [k_MouseMove]
     mov [rax + 5*8], rdx
+    lea rdx, [k_MouseWheel]
+    mov [rax + 6*8], rdx
     lea rdx, [k_WindowClose]
     mov [rax + 16*8], rdx
     lea rdx, [k_WindowSize]
@@ -509,33 +751,32 @@ print_decimal:
     pop rdi
     ret
 
+; PushRing — zapisuje 24-bajtowy Eventpointer do bufora kołowego Events (FIFO)
 PushRing:
-    ; rcx type
-    ; rdx timestep
-    ; r8 data
+    ; rcx = type, rdx = timestamp, r8 = data
     push rcx
     push rdx
     mov rax, [rel Events]
-    mov rdx, [rax] ; data Ringarray
+    mov rdx, [rax]                  ; wskaźnik na tablicę Eventpointer[]
     cmp rdx, 0
     je .exit
 
-    mov ecx, dword [rax+8] ; capacity
-    mov r9d, dword [rax+12] ; head
+    mov ecx, dword [rax+8]          ; capacity
+    mov r9d, dword [rax+12]         ; head
 
     push rdx
     push rax
-    xor rdx, rdx
+    xor rdx, rdx                    ; zerowanie górnej części dzielnej RDX:RAX przed div
     mov rax, r9
     inc rax
-    div rcx
+    div rcx                         ; div rcx: RDX = (head + 1) % capacity
     pop rax
-    cmp edx, [rax+16] ; tail
+    cmp edx, [rax+16]               ; jeśli (head + 1) % cap == tail, bufor jest pełny
     je .exit2
     mov [rax+12], edx
     pop rdx
 
-    lea rax, [r9+r9*2]
+    lea rax, [r9+r9*2]              ; r9 * 3, a niżej * 8 => r9 * 24 (sizeof Eventpointer)
     lea rax, [rdx+rax*8]
     pop rdx
     pop rcx
@@ -635,6 +876,23 @@ s_Close: ; id 0x0010 = 16
     pop r10
     ret
 
+s_GETMINMAXINFO: ; id 0x0024 = 36
+    test r9, r9
+    jz .min_done
+    mov eax, dword [minWidth]
+    test eax, eax
+    jz .min_h
+    mov dword [r9 + 24], eax
+.min_h:
+    mov eax, dword [minHeight]
+    test eax, eax
+    jz .min_done
+    mov dword [r9 + 28], eax
+.min_done:
+    xor eax, eax
+    pop r10
+    ret
+
 s_NCCALCSIZE: ; id 0x0083 = 131
     xor eax, eax
     pop r10
@@ -656,13 +914,19 @@ s_NCHITTEST: ; id 0x0084 = 132
     mov rdx, [rect]
 
     sub rsp, 16                 
-    mov eax, dword [rdx]        ; left
+    movzx r8d, byte [rel boundssize] ; resize border thickness (default 8 px)
+    mov eax, dword [rdx]        ; left + boundssize
+    add eax, r8d
     mov dword [rsp], eax
-    mov eax, dword [rdx+4]      ; top
+    mov eax, dword [rdx+4]      ; top + boundssize
+    add eax, r8d
     mov dword [rsp+4], eax
-    mov eax, dword [rdx+8]      ; right
+    mov eax, dword [rdx+8]      ; right - boundssize
+    sub eax, r8d
     mov dword [rsp+8], eax
-    movsxd rax, dword [rdx+12]  ; bottom
+    mov eax, dword [rdx+12]     ; bottom - boundssize
+    sub eax, r8d
+    movsxd rax, eax
 
     cmp rdi, rax                ; bottom
     jge .chek_bottom
@@ -682,13 +946,15 @@ s_NCHITTEST: ; id 0x0084 = 132
     mov eax, dword [rdx+4]
     sub di, ax
 
+    ; Pętla po prostokątach ibox (każdy wpis ma 17 B: 16 B Rect + 1 B kod HT_*).
+    ; Jeśli trafiono HTCAPTION (2), zapamiętujemy w rcx i szukamy dalej (np. HTCLOSE=20 ma priorytet).
     mov r10, [adrbox]
     movzx rax, word [r10]
     push rcx
     sub rax, 2
     mov rcx, 17
     xor rdx, rdx
-    div rcx
+    div rcx                         ; liczba prostokątów = (totalBytes - 2) / 17
     mov rdx, rax
     xor rax, rax
     sub r10, 15
@@ -970,6 +1236,24 @@ s_MBUTTONUP:
     shl r8, 16
     mov r8w, 4 ; data
     mov rcx, 4 ; MouseUP
+    call PushRing
+    xor rax, rax
+    pop r10
+    ret
+
+s_MOUSEWHEEL: ; id 0x020A = 522
+    shr r8d, 16                     ; HIWORD(wParam) = signed wheel delta
+    movzx eax, r8w
+    mov r8d, r9d
+    shl r8, 16
+    mov r8w, ax                     ; data = delta | (screenX << 16) | (screenY << 32)
+    push r8
+    sub rsp, 40
+    call GetMessageTime
+    add rsp, 40
+    pop r8
+    mov edx, eax                    ; timestamp
+    mov rcx, 6                      ; MouseWheel
     call PushRing
     xor rax, rax
     pop r10

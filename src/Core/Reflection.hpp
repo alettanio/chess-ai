@@ -1,0 +1,295 @@
+#pragma once
+
+/*
+ * Reflection data for classes, functions, properties and enums.
+ *
+ * BppHeaderTool.exe reads BppClass()/BppFunction()/BppProperty()/BppEnum() markers and
+ * writes the registration code, so classes normally need nothing besides the markers:
+ *
+ *   BppClass(Category="Player")
+ *   class PlayerController {
+ *   public:
+ *       BppFunction(Tooltip="Starts the game")
+ *       void Play();
+ *       BppFunction()
+ *       void SetVolume(float Volume);
+ *       BppProperty(Min=0, Max=1)
+ *       float Volume = 1.f;
+ *   };
+ *
+ * Calling through reflection resolves the function once and then uses a plain pointer:
+ *
+ *   const BppFunction* fn = PlayerControllerClass->FindFunction("SetVolume");
+ *   BppValue args[] = {0.5f};
+ *   fn->Call(&controller, args, 1);
+ *
+ * BPP_CLASS / BPP_IMPLEMENT_CLASS / BPP_FUNCTION remain for code built without the tool.
+ */
+
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+#include "Core/Containers/array.hpp"
+#include "Core/Value.hpp"
+
+/** @brief Key/value pairs written inside a marker, for example Category="Scene". */
+struct BppMeta {
+    std::vector<std::pair<std::string, std::string>> Entries;
+    const std::string* Find(const std::string& key) const {
+        for (const auto& entry : Entries) if (entry.first == key) return &entry.second;
+        return nullptr;
+    }
+    bool Has(const std::string& key) const { return Find(key) != nullptr; }
+    std::string Get(const std::string& key, const std::string& fallback = {}) const {
+        const auto* value = Find(key);
+        return value ? *value : fallback;
+    }
+};
+
+struct BppParam {
+    std::string Name;
+    EBppType Type = EBppType::None;
+    std::string TypeName;   ///< Spelling used in the header, for example "EBodyMode".
+};
+
+class BppClass;
+
+/** @brief Reflected function (Unreal UFunction). */
+struct BppFunction {
+    using ExecFuncPtr = void(*)(void* Instance, void* Params);
+    using CallFuncPtr = void(*)(void* Instance, const BppValue* Args, size_t Count, BppValue* Result);
+
+    std::string Name;
+    ExecFuncPtr Exec = nullptr;
+    CallFuncPtr Thunk = nullptr;
+    std::vector<BppParam> Params;
+    EBppType ReturnType = EBppType::None;
+    BppMeta Meta;
+    const BppClass* Owner = nullptr;
+
+    /** @brief Legacy entry point for functions taking nothing or one void*. */
+    void Invoke(void* Instance, void* Params_ = nullptr) const {
+        if (!Instance) return;
+        if (Exec) Exec(Instance, Params_);
+        else if (Thunk) Thunk(Instance, nullptr, 0, nullptr);
+    }
+    /**
+     * @brief Call the method directly through its generated thunk.
+     * Missing arguments are passed as default values of the parameter type.
+     * @return False when there is no object or no code to run.
+     */
+    bool Call(void* Instance, const BppValue* Args = nullptr, size_t Count = 0, BppValue* Result = nullptr) const {
+        if (!Instance || (!Thunk && !Exec)) return false;
+        if (Thunk) Thunk(Instance, Args, Count, Result);
+        else Exec(Instance, Count ? Args[0].AsObject() : nullptr);
+        return true;
+    }
+};
+
+/** @brief Reflected member variable (Unreal FProperty). */
+struct BppProperty {
+    using GetFuncPtr = BppValue(*)(const void* Instance);
+    using SetFuncPtr = void(*)(void* Instance, const BppValue& Value);
+
+    std::string Name;
+    EBppType Type = EBppType::None;
+    std::string TypeName;
+    GetFuncPtr Getter = nullptr;
+    SetFuncPtr Setter = nullptr;
+    BppMeta Meta;
+
+    BppValue Get(const void* Instance) const { return Getter && Instance ? Getter(Instance) : BppValue{}; }
+    /** @brief Applies the Min and Max limits declared in the marker. */
+    bool Set(void* Instance, const BppValue& Value) const {
+        if (!Setter || !Instance) return false;
+        if (Type == EBppType::Int || Type == EBppType::Float) {
+            double number = Value.AsFloat();
+            bool limited = false;
+            if (const auto* low = Meta.Find("Min")) { double v = std::strtod(low->c_str(), nullptr); if (number < v) { number = v; limited = true; } }
+            if (const auto* high = Meta.Find("Max")) { double v = std::strtod(high->c_str(), nullptr); if (number > v) { number = v; limited = true; } }
+            if (limited) { Setter(Instance, BppValue(number)); return true; }
+        }
+        Setter(Instance, Value);
+        return true;
+    }
+};
+
+/** @brief Reflected enumeration (Unreal UEnum). */
+struct BppEnumInfo {
+    std::string Name;
+    std::vector<std::pair<std::string, int64_t>> Values;
+    const std::string* NameOf(int64_t value) const {
+        for (const auto& entry : Values) if (entry.second == value) return &entry.first;
+        return nullptr;
+    }
+    bool ValueOf(const std::string& name, int64_t& value) const {
+        for (const auto& entry : Values) if (entry.first == name) { value = entry.second; return true; }
+        return false;
+    }
+};
+
+/** @brief Reflected class metadata (Unreal UClass). */
+class BppClass {
+public:
+    std::string Name;
+    std::string SuperName;
+    Keymapfinder<std::string, BppFunction> Functions;
+    std::vector<BppProperty> Properties;
+    BppMeta Meta;
+    void* (*Create)() = nullptr;          ///< Null for abstract classes or classes without a default constructor.
+    void (*Destroy)(void*) = nullptr;
+
+    BppClass() = default;
+    explicit BppClass(std::string InName) : Name(std::move(InName)) {}
+
+    /** @brief Allow creation by name. Does nothing for classes that need constructor arguments. */
+    template <class T> void SetFactory() {
+        if constexpr (std::is_default_constructible_v<T> && std::is_destructible_v<T>) {
+            Create = []() -> void* { return new T(); };
+            Destroy = [](void* object) { delete static_cast<T*>(object); };
+        }
+    }
+
+    BppFunction* FindFunction(const std::string& FuncName) { return Functions.Find(FuncName); }
+    const BppFunction* FindFunction(const std::string& FuncName) const { return Functions.Find(FuncName); }
+    const BppProperty* FindProperty(const std::string& PropertyName) const {
+        for (const auto& property : Properties) if (property.Name == PropertyName) return &property;
+        return nullptr;
+    }
+    void RegisterFunction(const std::string& FuncName, BppFunction::ExecFuncPtr ExecFn) {
+        BppFunction function;
+        function.Name = FuncName;
+        function.Exec = ExecFn;
+        RegisterFunction(std::move(function));
+    }
+    void RegisterFunction(BppFunction Function) {
+        Function.Owner = this;
+        const std::string key = Function.Name;
+        Functions.Insert(key, std::move(Function));
+    }
+    void RegisterProperty(BppProperty Property) {
+        for (auto& existing : Properties) if (existing.Name == Property.Name) { existing = std::move(Property); return; }
+        Properties.push_back(std::move(Property));
+    }
+};
+
+/**
+ * Global class registry shared by Core.dll, Engine.dll and executables.
+ * Generated code registers everything before main().
+ */
+class BPP_CORE BppClassRegistry {
+public:
+    static BppClassRegistry& Get();
+
+    void RegisterClass(BppClass* Cls) {
+        if (!Cls || Cls->Name.empty()) return;
+        Classes.Insert(Cls->Name, Cls);
+    }
+    void UnregisterClass(const BppClass* Cls) {
+        if (Cls && FindClass(Cls->Name) == Cls) Classes.Remove(Cls->Name);
+    }
+    BppClass* FindClass(const std::string& ClassName) const {
+        BppClass* const* Found = Classes.Find(ClassName);
+        return Found ? *Found : nullptr;
+    }
+    const BppFunction* FindFunction(const std::string& ClassName, const std::string& FunctionName) const {
+        for (const BppClass* cls = FindClass(ClassName); cls; cls = cls->SuperName.empty() ? nullptr : FindClass(cls->SuperName))
+            if (const auto* fn = cls->FindFunction(FunctionName)) return fn;
+        return nullptr;
+    }
+    const Keymapfinder<std::string, BppClass*>& GetAllClasses() const { return Classes; }
+
+    void RegisterEnum(BppEnumInfo* Info) { if (Info && !Info->Name.empty()) Enums.Insert(Info->Name, Info); }
+    const BppEnumInfo* FindEnum(const std::string& EnumName) const {
+        BppEnumInfo* const* found = Enums.Find(EnumName);
+        return found ? *found : nullptr;
+    }
+
+private:
+    BppClassRegistry() = default;
+    Keymapfinder<std::string, BppClass*> Classes;
+    Keymapfinder<std::string, BppEnumInfo*> Enums;
+};
+
+/** Helper structs used by macros and generated code for registration before main(). */
+struct BppClassAutoRegistrar {
+    explicit BppClassAutoRegistrar(BppClass* Cls) { BppClassRegistry::Get().RegisterClass(Cls); }
+};
+struct BppFunctionAutoRegistrar {
+    BppFunctionAutoRegistrar(BppClass* Cls, const char* FuncName, BppFunction::ExecFuncPtr ExecFn) {
+        if (Cls) Cls->RegisterFunction(FuncName, ExecFn);
+    }
+};
+
+/** Adapts both void(T::*)() and void(T::*)(void*) methods into an exec thunk. */
+template<typename ClassType, typename MethodPtr>
+inline void BppInvokeExecAdapter(void* Instance, void* Params, MethodPtr Method) {
+    ClassType* Obj = static_cast<ClassType*>(Instance);
+    if constexpr (std::is_invocable_v<MethodPtr, ClassType*, void*>) {
+        (Obj->*Method)(Params);
+    } else {
+        (void)Params;
+        (Obj->*Method)();
+    }
+}
+
+namespace BppDetail {
+template<class T> using Plain = std::remove_cv_t<std::remove_reference_t<T>>;
+
+template<class R, class C, class... A> struct MethodTraits {
+    using Args = std::tuple<Plain<A>...>;
+    template<class M, size_t... I>
+    static void Call(void* instance, M method, const BppValue* args, size_t count, BppValue* result, std::index_sequence<I...>) {
+        static const BppValue empty;
+        (void)args; (void)count;
+        C* object = static_cast<C*>(instance);
+        if constexpr (std::is_void_v<R>) {
+            (object->*method)(TBppType<Plain<A>>::Get(I < count ? args[I] : empty)...);
+            if (result) *result = BppValue{};
+        } else {
+            auto value = (object->*method)(TBppType<Plain<A>>::Get(I < count ? args[I] : empty)...);
+            if (result) *result = TBppType<Plain<R>>::Make(value);
+        }
+    }
+};
+template<class C, class R, class Base, class... A>
+void CallMethod(void* instance, R (Base::*method)(A...), const BppValue* args, size_t count, BppValue* result) {
+    MethodTraits<R, C, A...>::Call(instance, method, args, count, result, std::index_sequence_for<A...>{});
+}
+template<class C, class R, class Base, class... A>
+void CallMethod(void* instance, R (Base::*method)(A...) const, const BppValue* args, size_t count, BppValue* result) {
+    MethodTraits<R, C, A...>::Call(instance, method, args, count, result, std::index_sequence_for<A...>{});
+}
+}
+
+/** @brief Generated code uses this to build a typed thunk: no parsing and no lookup per call. */
+#define BPP_METHOD_THUNK(ClassName, MethodName) \
+    [](void* Instance, const BppValue* Args, size_t Count, BppValue* Result) { \
+        BppDetail::CallMethod<ClassName>(Instance, &ClassName::MethodName, Args, Count, Result); \
+    }
+
+// ============================================================================
+//  Manual registration macros (used by code compiled without BppHeaderTool)
+// ============================================================================
+
+/** Place inside a class body to expose StaticClass() reflection metadata. */
+#define BPP_CLASS(ClassName) \
+    static BppClass* StaticClass();
+
+/** Place once in a .cpp file to define and auto-register ClassName before main(). */
+#define BPP_IMPLEMENT_CLASS(ClassName) \
+    BppClass* ClassName::StaticClass() { \
+        static BppClass Instance(#ClassName); \
+        return &Instance; \
+    } \
+    static BppClassAutoRegistrar g_BppClassReg_##ClassName(ClassName::StaticClass());
+
+/** Generates execMethodName(void*, void*) thunk and registers it on ClassName before main(). */
+#define BPP_FUNCTION(ClassName, MethodName) \
+    static void exec##ClassName##_##MethodName(void* Instance, void* Params) { \
+        BppInvokeExecAdapter<ClassName>(Instance, Params, &ClassName::MethodName); \
+    } \
+    static BppFunctionAutoRegistrar g_BppFuncReg_##ClassName##_##MethodName( \
+        ClassName::StaticClass(), #MethodName, &exec##ClassName##_##MethodName);

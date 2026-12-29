@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vulkan/vulkan.h>
 #include "PWidget/Pannels.hpp"
+#include "Slate/Types.hpp"
 #include "Core/Core.h"
 
 class BppEngine;
@@ -20,6 +21,21 @@ BPP_ENGINE extern uint32_t worldVertexCount;
 BPP_ENGINE extern uint32_t worldIndexCount;
 /** Number of HUD indices uploaded to the GPU. */
 BPP_ENGINE extern uint32_t hudIndexCount;
+
+/** One world-space vertex with packed normal and half-float UV coordinates. */
+struct Vertex {
+    glm::vec3 pos;      ///< Local 3D position.
+    uint32_t Normal;    ///< Packed normal in VK_FORMAT_A2B10G10R10_UNORM_PACK32.
+    hvec2 uv;
+};
+
+/** Per-object data consumed by the GPU. */
+struct alignas(16) ObjectData {
+    glm::vec3 position{0.f}; float radius = 0.f;
+    glm::vec3 rotation{0.f}; uint32_t texturePair = UINT32_MAX;
+    glm::vec3 scale{1.f}; uint32_t selected = 0;
+};
+static_assert(sizeof(ObjectData) == 48, "ObjectData must match std430 shader layout");
 
 /** GPU buffers used for vertices, indices, and indirect object data. */
 struct BPP_ENGINE ObjectBuffers {
@@ -35,15 +51,32 @@ struct BPP_ENGINE ObjectBuffers {
     VkBuffer ObjectDataBuffer = VK_NULL_HANDLE;
     /** Device memory backing ObjectDataBuffer. */
     VkDeviceMemory ObjectDataBufferMemory = VK_NULL_HANDLE;
-    /** Byte offset of object data within ObjectDataBuffer. */
+    /** Frames that may be processed by the GPU while the next one is prepared. */
+    static constexpr uint32_t FrameSlots = 3;
+    /** Byte offset of object data within the region of one frame. */
     VkDeviceSize objectDataOffset = 0;
-};
-
-/** One world-space vertex with packed normal and half-float UV coordinates. */
-struct Vertex {
-    glm::vec3 pos;      ///< Local 3D position.
-    uint32_t Normal;    ///< Packed normal in VK_FORMAT_A2B10G10R10_UNORM_PACK32.
-    hvec2 uv;
+    /** Every frame has its own commands and object data, so no update waits for the GPU. */
+    VkDeviceSize objectStride = 0;
+    /** Levels of detail of all objects, shared by the frames. */
+    VkDeviceSize lodOffset = 0;
+    /** Current object data. Copied to the region of a frame when the frame begins. */
+    std::vector<ObjectData> objectData;
+    std::vector<Vertex_hud> hudVertexData;
+    std::vector<uint16_t> hudIndexData;
+    std::array<uint32_t, FrameSlots> hudIndexCounts{};
+    /** Frames that still hold old data. */
+    std::array<bool, FrameSlots> objectsPending{}, hudPending{};
+    VkBuffer staging{};
+    VkDeviceMemory stagingMemory{};
+    VkDeviceSize stagingCapacity{},vertexCapacity{},indexCapacity{},objectCapacity{};
+    void *stagingMap{}, *objectMap{};
+    /** Interface buffers use the slots 1 to FrameSlots of vertexBuffers and indexBuffers. */
+    std::array<void*, FrameSlots> hudVertices{}, hudIndices{};
+    /** @brief Reserve coherent upload storage on the render thread. */
+    void reserveStaging(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes);
+    std::array<VkDeviceSize, FrameSlots> hudVertexCapacity{}, hudIndexCapacity{};
+    /** @brief Copy waiting changes to a frame. The GPU must have finished with it. */
+    void Flush(VkDevice device, VkPhysicalDevice physical, uint32_t frame);
 };
 
 /** Result codes returned by GPU buffer creation helpers. */
@@ -52,16 +85,6 @@ enum BufforErorSuces {
     BUFFOR_MEMORY_PROPERTIS_ERROR = UINT32_MAX,
     BUFFOR_MEMORY_ALLOCATE_ERROR = 10,
     BUFFOR_CREATE_ERROR = 2
-};
-
-/** Per-object data consumed by the GPU. */
-struct ObjectData {
-    glm::vec3 position;
-    int32_t rotation;
-    float scale;
-    uint32_t texturePair;
-    float radius;
-    uint32_t padding;
 };
 
 /** Vulkan indirect indexed-draw command. */
@@ -85,11 +108,6 @@ public:
 
     BPP_ENGINE void AddCube(glm::vec3 position, float size = 0.5f);
 };
-
-/** Returns the vertex binding description for HUD geometry. */
-VkVertexInputBindingDescription getBindingDescription_hud();
-/** Returns the vertex attribute descriptions for HUD geometry. */
-std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions_hud();
 
 /** Returns the vertex binding description for world geometry. */
 VkVertexInputBindingDescription getBindingDescription();
@@ -128,3 +146,5 @@ void createbuffers(
     VkQueue transferQueue,
     BppEngine& engine
 );
+// Refresh HUD buffers without touching scene or indirect data.
+void uploadHudBuffers(BppEngine& engine, const BPP::HudDraw& hud, FVector2D screenSize);

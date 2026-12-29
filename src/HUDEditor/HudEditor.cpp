@@ -1,7 +1,7 @@
 // ============================================================================
 // HudEditor.cpp
-// Minimal Vulkan HUD Editor window built on Core.dll (Win32 + ibox),
-// PWidget.dll (title bar + close button), and Engine.dll (Vulkan rendering).
+// Interactive Vulkan HUD Editor built on Core.dll (Win32 + ibox + Events),
+// PWidget.dll (all 12 widget types + OnRightClicked), and Engine.dll.
 // ============================================================================
 
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -9,106 +9,1187 @@
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
 #include "Core/Core.h"
+#include "App/PopupLayouts.hpp"
+#include "App/LegacyHudActions.hpp"
+#include "HUDEditor/Functions.hpp"
+#include "PWidget/WidgetClass.hpp"
+#include "Slate/Application.hpp"
+#include "Slate/Keyboard.hpp"
+#include <tuple>
 #include "Core/Events/Events.hpp"
 #include "Engine/Engine.hpp"
+#include "Engine/Hud/hud.hpp"
 #include "PWidget/Pannels.hpp"
 
 #include <windows.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <fstream>
+#include <functional>
+#include <filesystem>
+#include <iomanip>
 #include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
-constexpr uint32_t kWidth = 1280;
-constexpr uint32_t kHeight = 720;
+
+constexpr uint32_t kInitialWidth = 1280;
+constexpr uint32_t kInitialHeight = 720;
+constexpr uint32_t kMinWindowWidth = 300;
+constexpr uint32_t kMinWindowHeight = 400;
 constexpr uint32_t kFramesInFlight = 3;
 
-constexpr int16_t kTitleBarHeight = 36;
+// Design viewport shared with the runtime HUD.
+constexpr float kDesignWidth = 1920.0f;
+constexpr float kDesignHeight = 1080.0f;
+
+// Leave room for both sidebars when fitting small windows.
+constexpr float kMinZoom = 0.10f;
+constexpr float kMaxZoom = 4.0f;
+
+// Extra space for panning around the canvas.
+constexpr float kPanMargin = 150.0f;
+
+constexpr int16_t kCaptionHeight = 36;
+constexpr int16_t kTitleBarHeight = 60;
 constexpr int16_t kCloseButtonWidth = 48;
+constexpr int16_t kSaveButtonWidth = 64;
+constexpr float kMenuCloseDistancePx = 30.0f;
+constexpr const char* kDefaultHudSavePath = "Engine/assets/hud/hud.hud";
 
-// Win32 WM_NCHITTEST return values used by iboxImpl in event.asm
+// Win32 WM_NCHITTEST return value used by iboxImpl in event.asm (ONLY for top drag bar!)
 constexpr int8_t kHitCaption = 2; // HTCAPTION (drag window)
-constexpr int8_t kHitClose   = 20; // HTCLOSE (close window)
 
-BPP::HudDraw BuildTitleBarHud(uint32_t width, uint32_t height) {
-    (void)height;
+/**
+ * @brief Handle reflected save and close actions for the editor.
+ * Bound to the PWidget Close button to clean up editor state and alarm Event::WindowClose.
+ */
+class HudEditorController {
+public:
+    BPP_CLASS(HudEditorController)
+    BppEngine* EnginePtr = nullptr;
+
+    void OnCloseEditor();
+    void OnSaveEditor();
+};
+BPP_IMPLEMENT_CLASS(HudEditorController)
+BPP_FUNCTION(HudEditorController, OnCloseEditor)
+BPP_FUNCTION(HudEditorController, OnSaveEditor)
+
+HudEditorController GController;
+FunctionLibrary GFunctions;
+
+enum class WidgetType : uint8_t {
+    CanvasPanel = 0,
+    HorizontalBox,
+    GridPanel,
+    ScrollBox,
+    Button,
+    TextBlock,
+    Image,
+    CheckBox,
+    ComboBoxString,
+    EditableTextBox,
+    Slider,
+    ProgressBar,
+    WidgetSwitcher,
+    InvalidationBox,
+    RetainerBox,
+    UserWidget,
+    Border,
+    // The remaining values follow the markers in PWidget/WidgetClass.cpp.
+    VerticalBox,
+    Overlay,
+    SizeBox,
+    ScaleBox,
+    WrapBox,
+    UniformGridPanel
+};
+
+uint8_t WidgetTypeToMarker(WidgetType type) {
+    return static_cast<uint8_t>(static_cast<uint8_t>(type) + 1);
+}
+// Names, child limits and events come from the table shared with the loader.
+const char* WidgetTypeName(WidgetType type) {
+    const auto* info = BPP::FindWidgetClass(WidgetTypeToMarker(type));
+    return info ? info->Name.c_str() : "Widget";
+}
+bool CanHaveChildren(WidgetType type) {
+    const auto* info = BPP::FindWidgetClass(WidgetTypeToMarker(type));
+    return info && info->IsPanel();
+}
+
+enum class ColorFormatMode : uint8_t {
+    RgbaFloat = 0, // RGBA 0.0 - 1.0
+    Rgba255   = 1, // RGBA 0 - 255
+    Rgb255    = 2, // RGB 0 - 255
+    Hex       = 3  // HEX #RRGGBB
+};
+
+const char* ColorFormatName(ColorFormatMode m) {
+    switch (m) {
+        case ColorFormatMode::RgbaFloat: return "RGBA (0-1)";
+        case ColorFormatMode::Rgba255:   return "RGBA (0-255)";
+        case ColorFormatMode::Rgb255:    return "RGB (0-255)";
+        case ColorFormatMode::Hex:       return "HEX (#000000)";
+        default:                         return "RGBA (0-1)";
+    }
+}
+
+ColorFormatMode NextColorFormat(ColorFormatMode m) {
+    return static_cast<ColorFormatMode>((static_cast<uint8_t>(m) + 1) % 4);
+}
+
+// Convert sRGB bytes to linear color for the swapchain.
+BPP::FLinearColor UiCol(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) {
+    auto toLin = [](uint8_t c) -> float {
+        const float s = static_cast<float>(c) / 255.0f;
+        return std::pow(s, 2.2f);
+    };
+    return BPP::FLinearColor{toLin(r), toLin(g), toLin(b), a};
+}
+
+// Format a property without trailing zeroes.
+std::string FormatFloat(float v, int maxDecimals = 4) {
+    if (std::fabs(v) < 1e-6f) return "0";
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(maxDecimals) << v;
+    std::string s = oss.str();
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    if (s == "-0" || s.empty()) return "0";
+    return s;
+}
+
+float DistanceToRect(const FRect& r, float x, float y) {
+    const float dx = std::max({0.0f, r.X - x, x - (r.X + r.Width)});
+    const float dy = std::max({0.0f, r.Y - y, y - (r.Y + r.Height)});
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+struct EditorNode {
+    uint32_t id = 0;
+    uint32_t parentId = 0; // 0 = root design viewport (1920x1080)
+    WidgetType type = WidgetType::Button;
+    std::string name; // Editor-only element name stored in sidecar .names file (never in .hud).
+
+    BPP::FAnchors anchors{0.0f, 0.0f, 0.0f, 0.0f};
+    FVector2D pos{100.0f, 100.0f};
+    FVector2D size{160.0f, 48.0f};
+    FVector2D alignment{0.0f, 0.0f};
+    int32_t zOrder = 0;
+
+    BPP::FLinearColor color{0.24f, 0.48f, 0.78f, 1.0f};
+    float opacity = 1.0f;
+    BPP::Visibility visibility = BPP::Visibility::Visible;
+    bool enabled = true;
+
+    // Border
+    float borderThickness = 0.0f;
+    BPP::FLinearColor borderColor{0.85f, 0.88f, 0.94f, 1.0f};
+
+    // Data fields
+    std::string text, resourceName;
+    std::string fontPath = "segoeui/segoeui.ttf"; // relative to Engine/assets/Fonts/
+    float fontSize = 16.0f;
+    int32_t letterSpacing = 0;
+    uint8_t clickMethod = 0;
+    float percent = 0.6f;
+    float sliderValue = 0.5f;
+    float sliderMin = 0.0f;
+    float sliderMax = 1.0f;
+    int32_t activeIndex=0;
+    uint32_t phaseCount=3;
+    bool canCache=true;
+    BPP::FMargin padding{};
+    BPP::FLinearColor foreground{};
+    BPP::EHorizontalAlignment slotH{},contentH{};
+    BPP::EVerticalAlignment slotV{};
+    BPP::FSlateBrush brush{};
+    FVector2D desiredScale{1,1};
+    bool showDisabled=true;
+    bool checked = false;
+    std::vector<std::string> comboOptions;
+
+    // Event bindings by delegate slot.
+    std::unordered_map<uint8_t, BPP::FHudEventBinding> eventBindings;
+
+    // Slot, transform, tooltip and named properties. Also keeps loaded fields that the editor does not show.
+    BPP::FHudSaveRecord data;
+
+    // Protection against accidental changes. Not stored in the file.
+    bool locked = false, hidden = false;
+
+    // Cached rect in Design Viewport space (0..1920, 0..1080)
+    FRect designRect{};
+    FVector2D layoutScale{1, 1};
+};
+
+enum class SubMenuKind : uint8_t {
+    None = 0,
+    AddRoot,     // opens to the right of "Add"
+    AddChildren, // opens to the left of "Add Children"
+    WrapWith     // panels only
+};
+
+struct ContextMenuItem {
+    std::string label;
+    bool isProperties = false;
+    bool isAdd = false;
+    bool isAddChildren = false;
+    bool isWrap = false;
+    std::string shortcut;
+    std::optional<BPP::FHudEventBinding> preview;
+    std::function<void()> run;
+    uint32_t targetNodeId = 0;
+    FRect rect{};
+};
+
+struct EditorState;
+extern EditorState GEditor;
+
+struct EditorState {
+    uint32_t windowW = kInitialWidth;
+    uint32_t windowH = kInitialHeight;
+
+    // Camera (zoom & middle-mouse pan over the 1920x1080 design viewport)
+    float camZoom = 0.65f;
+    float camPanX = 0.0f;
+    float camPanY = 0.0f;
+    bool isPanning = false;
+    float panStartMouseX = 0.0f;
+    float panStartMouseY = 0.0f;
+    float panStartCamX = 0.0f;
+    float panStartCamY = 0.0f;
+
+
+    std::vector<EditorNode> nodes;
+    uint32_t nextNodeId = 2;
+    uint32_t selectedNodeId = 0;
+    std::vector<uint32_t> selection;
+    std::unordered_set<uint32_t> collapsed;
+    int treeScroll=0,treeMax=0;
+    std::vector<uint32_t> dragRoots;
+    unsigned namingPage=0;
+    bool previewHidden = false;
+
+    ColorFormatMode colorFormat = ColorFormatMode::RgbaFloat;
+    float propScrollY = 0.0f;
+    float propMaxScrollY = 0.0f;
+
+    // Context menu
+    bool menuOpen = false;
+    float menuX = 0.0f;
+    float menuY = 0.0f;
+    float spawnDesignX = 0.0f;
+    float spawnDesignY = 0.0f;
+    FRect menuRect{};
+    std::vector<ContextMenuItem> menuItems;
+    SubMenuKind subMenuKind = SubMenuKind::None;
+    uint32_t addChildrenTargetId = 0;
+    FRect subMenuRect{};
+    std::vector<std::pair<WidgetType, FRect>> subMenuItems;
+    std::vector<std::pair<std::string, FRect>> subMenuHeaders;
+
+    // Left-button widget dragging
+    bool isDragging = false;
+    uint32_t dragNodeId = 0;
+    float dragStartMouseX = 0.0f;
+    float dragStartMouseY = 0.0f;
+
+
+    std::string statusMessage;
+    bool hudDirty = true;
+
+    #include "Selection.inl"
+    #include "TreeDrag.inl"
+    #include "History.inl"
+    #include "Windows.inl"
+    #include "Records.inl"
+    #include "Canvas.inl"
+    #include "Arrange.inl"
+    #include "Editing.inl"
+    #include "Menus.inl"
+    #include "WidgetNames.inl"
+
+    EditorNode* FindNode(uint32_t id) {
+        for (auto& n : nodes) {
+            if (n.id == id) return &n;
+        }
+        return nullptr;
+    }
+
+    const EditorNode* FindNode(uint32_t id) const {
+        for (const auto& n : nodes) {
+            if (n.id == id) return &n;
+        }
+        return nullptr;
+    }
+
+    float GetPropertiesPanelWidth() const {
+
+        const float ideal = static_cast<float>(windowW) * 0.28f;
+        const float maxAllowed = std::max(140.0f, static_cast<float>(windowW) * 0.55f);
+        return std::clamp(ideal, 155.0f, std::min(265.0f, maxAllowed));
+    }
+
+    FRect GetWorkspaceRect() const {
+        const float propW = GetPropertiesPanelWidth();
+        return FRect(
+            TreeWidth(),
+            static_cast<float>(kTitleBarHeight),
+            std::max(1.0f, static_cast<float>(windowW) - propW - TreeWidth()),
+            std::max(1.0f, static_cast<float>(windowH) - static_cast<float>(kTitleBarHeight))
+        );
+    }
+
+    void ClampCamera() {
+        camZoom = std::clamp(camZoom, kMinZoom, kMaxZoom);
+        const FRect ws = GetWorkspaceRect();
+        const float visW = ws.Width / camZoom;
+        const float visH = ws.Height / camZoom;
+
+        // Keep a fixed margin around the design viewport.
+        const float minX = -kPanMargin;
+        const float maxX = kDesignWidth + kPanMargin - visW;
+        if (minX <= maxX) {
+            camPanX = std::clamp(camPanX, minX, maxX);
+        } else {
+            camPanX = std::clamp(camPanX, maxX, minX);
+        }
+
+        const float minY = -kPanMargin;
+        const float maxY = kDesignHeight + kPanMargin - visH;
+        if (minY <= maxY) {
+            camPanY = std::clamp(camPanY, minY, maxY);
+        } else {
+            camPanY = std::clamp(camPanY, maxY, minY);
+        }
+    }
+
+    FVector2D DesignToScreen(FVector2D p) const {
+        const FRect ws = GetWorkspaceRect();
+        return FVector2D(
+            ws.X + (p.X - camPanX) * camZoom,
+            ws.Y + (p.Y - camPanY) * camZoom
+        );
+    }
+
+    FRect DesignToScreenRect(const FRect& r) const {
+        const FVector2D tl = DesignToScreen(FVector2D(r.X, r.Y));
+        return FRect(tl.X, tl.Y, r.Width * camZoom, r.Height * camZoom);
+    }
+
+    FVector2D ScreenToDesign(float sx, float sy) const {
+        const FRect ws = GetWorkspaceRect();
+        return FVector2D(
+            camPanX + (sx - ws.X) / camZoom,
+            camPanY + (sy - ws.Y) / camZoom
+        );
+    }
+
+    void ZoomAt(float sx, float sy, float factor) {
+        const FRect ws = GetWorkspaceRect();
+        const float newZoom = std::clamp(camZoom * factor, kMinZoom, kMaxZoom);
+        if (std::fabs(newZoom - camZoom) < 1e-4f) return;
+
+        // Keep the design point under the cursor stationary while zooming
+        const FVector2D before = ScreenToDesign(sx, sy);
+        camZoom = newZoom;
+        camPanX = before.X - (sx - ws.X) / camZoom;
+        camPanY = before.Y - (sy - ws.Y) / camZoom;
+        ClampCamera();
+        hudDirty = true;
+    }
+
+    FRect GetParentDesignRectFor(const EditorNode& node) const {
+        if (const auto* parent = FindNode(node.parentId)) return ContentRect(*parent);
+        return FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight);
+    }
+
+    /** @brief Resize the widget while preserving its anchor mode. */
+    void SetWidgetSize(EditorNode& node, float newW, float newH) {
+        ComputeAllNodeRects();
+        const FRect parentRect = GetParentDesignRectFor(node);
+        const float parentW = std::max(1.0f, parentRect.Width);
+        const float parentH = std::max(1.0f, parentRect.Height);
+
+        const float clampedW = std::clamp(std::round(newW),1.f,parentW);
+        const float clampedH = std::clamp(std::round(newH),1.f,parentH);
+        node.size.X = node.anchors.Maximum.X > node.anchors.Minimum.X
+            ? parentW*(node.anchors.Maximum.X-node.anchors.Minimum.X)-node.pos.X-clampedW : clampedW;
+        node.size.Y = node.anchors.Maximum.Y > node.anchors.Minimum.Y
+            ? parentH*(node.anchors.Maximum.Y-node.anchors.Minimum.Y)-node.pos.Y-clampedH : clampedH;
+        hudDirty = true;
+    }
+
+    /**
+     * @brief Snap anchors to the current widget bounds.
+     * Reset the temporary offsets after computing normalized coordinates.
+     */
+    void SnapAnchorToCurrentPosition(EditorNode& node) {
+        ComputeAllNodeRects();
+        const FRect parentRect = GetParentDesignRectFor(node);
+        if (parentRect.Width <= 1.0f || parentRect.Height <= 1.0f) return;
+
+        const float localX = node.designRect.X - parentRect.X;
+        const float localY = node.designRect.Y - parentRect.Y;
+        const float localW = std::max(8.0f, node.designRect.Width);
+        const float localH = std::max(8.0f, node.designRect.Height);
+
+        const float minX = std::clamp(localX / parentRect.Width, 0.0f, 1.0f);
+        const float minY = std::clamp(localY / parentRect.Height, 0.0f, 1.0f);
+        const float maxX = std::clamp((localX + localW) / parentRect.Width, minX, 1.0f);
+        const float maxY = std::clamp((localY + localH) / parentRect.Height, minY, 1.0f);
+
+        node.alignment = FVector2D(0.0f, 0.0f);
+        node.pos = FVector2D(0.0f, 0.0f);
+        node.size = FVector2D(0.0f, 0.0f);
+        node.anchors = BPP::FAnchors(minX, minY, maxX, maxY);
+        hudDirty = true;
+    }
+
+    /** @brief Measure UTF-8 labels with the same font used by the inspector. */
+    static FVector2D TextSize(const EditorNode& node) {
+        const std::string& txt = node.text.empty() ? std::string("A") : node.text;
+        const float fontSize = std::max(8.0f, node.fontSize);
+
+        float maxLineW = 0.0f;
+        int lineCount = 1;
+
+        HDC hdc = CreateCompatibleDC(nullptr);
+        if (hdc) {
+            LOGFONTW lf{};
+            lf.lfHeight = -static_cast<int>(std::round(fontSize));
+            lf.lfWeight = FW_NORMAL;
+            lf.lfCharSet = DEFAULT_CHARSET;
+            lf.lfQuality = ANTIALIASED_QUALITY;
+            if (node.fontPath.find("consola") != std::string::npos) {
+                std::wcsncpy(lf.lfFaceName, L"Consolas", LF_FACESIZE - 1);
+            } else if (node.fontPath.find("arial") != std::string::npos || node.fontPath.find("ARIAL") != std::string::npos) {
+                std::wcsncpy(lf.lfFaceName, L"Arial", LF_FACESIZE - 1);
+            } else {
+                std::wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
+            }
+
+            HFONT hFont = CreateFontIndirectW(&lf);
+            HGDIOBJ oldFont = hFont ? SelectObject(hdc, hFont) : nullptr;
+
+            size_t start = 0;
+            lineCount = 0;
+            while (start <= txt.size()) {
+                size_t nl = txt.find('\n', start);
+                std::string line = (nl == std::string::npos) ? txt.substr(start) : txt.substr(start, nl - start);
+                ++lineCount;
+
+                int wLen = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0);
+                std::wstring wline(static_cast<size_t>(std::max(0, wLen)), L'\0');
+                if (wLen > 0) {
+                    MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), wline.data(), wLen);
+                }
+
+                SIZE sz{0, 0};
+                if (!wline.empty()) {
+                    GetTextExtentPoint32W(hdc, wline.c_str(), static_cast<int>(wline.size()), &sz);
+                }
+                const float spacingExtra = (wline.size() > 1)
+                    ? static_cast<float>(node.letterSpacing) * static_cast<float>(wline.size() - 1)
+                    : 0.0f;
+                maxLineW = std::max(maxLineW, static_cast<float>(sz.cx) + spacingExtra);
+
+                if (nl == std::string::npos) break;
+                start = nl + 1;
+            }
+
+            if (oldFont) SelectObject(hdc, oldFont);
+            if (hFont) DeleteObject(hFont);
+            DeleteDC(hdc);
+        }
+
+        const float padX = (node.type == WidgetType::EditableTextBox) ? 16.0f : 6.0f;
+        const float padY = (node.type == WidgetType::EditableTextBox) ? 10.0f : 6.0f;
+        const float targetW = std::max(16.0f, std::ceil(maxLineW + padX));
+        const float targetH = std::max(16.0f, std::ceil(static_cast<float>(lineCount) * fontSize * 1.25f + padY));
+        return {targetW,targetH};
+    }
+    void FitSizeToText(EditorNode& node){
+        if(node.type!=WidgetType::TextBlock&&node.type!=WidgetType::EditableTextBox)return;
+        auto size=TextSize(node);
+        SetWidgetSize(node,size.X,size.Y);
+    }
+
+    void CloseMenu() {
+        if (menuOpen || subMenuKind != SubMenuKind::None) {
+            menuOpen = false;
+            subMenuKind = SubMenuKind::None;
+            menuItems.clear();
+            subMenuItems.clear();
+            hudDirty = true;
+        }
+    }
+
+    /** @brief New widget with default values. Extra properties keep the defaults of the class. */
+    static EditorNode DefaultNode(WidgetType type) {
+        EditorNode node;
+        node.type = type;
+        const auto* info = BPP::FindWidgetClass(WidgetTypeToMarker(type));
+        node.size = info->DefaultSize;
+        node.data.bAutoSize = false;
+        switch (type) {
+            case WidgetType::Border: node.padding = BPP::FMargin(6); node.color = {.075f, .10f, .14f, 1}; break;
+            case WidgetType::Button: node.color = {0.22f, 0.48f, 0.78f, 1.0f}; break;
+            case WidgetType::TextBlock: node.color = {0.95f, 0.95f, 0.97f, 1.0f}; node.text = "Text"; break;
+            case WidgetType::Image: node.color = {0.32f, 0.56f, 0.44f, 1.0f}; break;
+            case WidgetType::CheckBox: node.size = {32, 32}; node.color = {0.90f, 0.90f, 0.90f, 1.0f}; node.checked = true; break;
+            case WidgetType::ComboBoxString: node.color = {0.22f, 0.24f, 0.28f, 1.0f}; node.comboOptions = {"Option 1", "Option 2"}; break;
+            case WidgetType::EditableTextBox: node.color = {0.14f, 0.16f, 0.20f, 1.0f}; break;
+            case WidgetType::Slider: node.color = {0.30f, 0.65f, 0.95f, 1.0f}; break;
+            case WidgetType::ProgressBar: node.color = {0.20f, 0.68f, 0.42f, 1.0f}; node.percent = 0.65f; break;
+            default: node.color = {0.18f, 0.21f, 0.27f, 0.85f}; break;
+        }
+        // Lists and menus start with visible examples instead of an empty box.
+        if (info->FindProperty("Items")) SetProperty(node, "Items", BppValue(info->Name == "TreeView" ? "Parent/Child 1\nParent/Child 2" : "Item 1\nItem 2\nItem 3"));
+        if (info->IsGeneric()) if (const auto* text = info->FindProperty("Text"); text && text->Get(*info->Create()).AsString().empty()) SetProperty(node, "Text", BppValue(info->Name));
+        return node;
+    }
+
+    uint32_t CreateWidget(WidgetType type, uint32_t parentId, float designX, float designY) {
+        ComputeAllNodeRects();
+        EditorNode node = DefaultNode(type);
+        if(type==WidgetType::UserWidget)return 0;
+        if(!parentId&&DocumentId())parentId=DocumentId();
+        if(parentId&&!CanAppend(parentId)){statusMessage="Choose a panel that accepts children";hudDirty=true;return 0;}
+        node.id = AllocateId();
+        if(page)for(const auto& other:nodes)if(OnPage(other))node.zOrder=std::max(node.zOrder,other.zOrder+1);
+        if(!node.id)return 0;
+        node.parentId = parentId;
+        if(!parentId&&page>=6)node.anchors={.5f,.5f,.5f,.5f};
+        const FRect parentRect = (parentId != 0 && FindNode(parentId))
+            ? FindNode(parentId)->designRect
+            : FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight);
+
+        if(parentId&&parentId==DocumentId()){
+            node.pos={0,0};node.size={0,0};node.anchors={0,0,1,1};
+        }else if (parentId != 0) {
+            node.pos = {16.0f, 16.0f};
+            node.size.X = std::min(node.size.X, std::max(32.0f, parentRect.Width - 32.0f));
+            node.size.Y = std::min(node.size.Y, std::max(24.0f, parentRect.Height - 32.0f));
+        } else {
+            node.pos.X = std::round(std::clamp(designX - parentRect.X, 0.0f, std::max(0.0f, kDesignWidth - node.size.X)));
+            node.pos.Y = std::round(std::clamp(designY - parentRect.Y, 0.0f, std::max(0.0f, kDesignHeight - node.size.Y)));
+        }
+
+        if(!parentId&&page>=6){node.pos.X-=kDesignWidth/2;node.pos.Y-=kDesignHeight/2;}
+        if(auto* p=FindNode(parentId);p&&p->type==WidgetType::WidgetSwitcher)
+            p->activeIndex=int(std::count_if(nodes.begin(),nodes.end(),[&](auto& child){return child.parentId==parentId;}));
+        nodes.push_back(std::move(node));
+        Select(nodes.back().id,false);
+        collapsed.erase(parentId);
+        hudDirty = true;
+        return selectedNodeId;
+    }
+
+    void AdjustSwitcherOnRemoval(uint32_t id) {
+        if(auto* child=FindNode(id)){
+            auto* p=FindNode(child->parentId);
+            if(p&&p->type==WidgetType::WidgetSwitcher){
+                int index=0,count=0;
+                for(auto& sibling:nodes)if(sibling.parentId==p->id){
+                    if(sibling.id==id)index=count;
+                    ++count;
+                }
+                p->activeIndex=std::clamp(p->activeIndex-int(index<p->activeIndex),0,std::max(0,count-2));
+            }
+        }
+    }
+    void DeleteNodeRecursive(uint32_t id) {
+        if(page&&id==PopupLayouts::Base(page)){DeleteWindow();return;}
+        AdjustSwitcherOnRemoval(id);
+        std::vector<uint32_t> toDelete{id};
+        for (size_t i = 0; i < toDelete.size(); ++i) {
+            for (const auto& n : nodes) {
+                if (n.parentId == toDelete[i]) toDelete.push_back(n.id);
+            }
+        }
+        nodes.erase(
+            std::remove_if(nodes.begin(), nodes.end(), [&](const EditorNode& n) {
+                return std::find(toDelete.begin(), toDelete.end(), n.id) != toDelete.end();
+            }),
+            nodes.end()
+        );
+        if (std::find(toDelete.begin(), toDelete.end(), selectedNodeId) != toDelete.end()) {
+            Select(0,false);
+        }
+        CancelInlineEdit();
+        hudDirty = true;
+    }
+
+    std::vector<uint32_t> HitTestNodesScreen(float sx, float sy) const {
+        const FVector2D dp = ScreenToDesign(sx, sy);
+        std::vector<uint32_t> hits;
+        for (int i = static_cast<int>(nodes.size()) - 1; i >= 0; --i) {
+            if (nodes[i].locked||nodes[i].hidden||!PreviewVisible(nodes[i]))continue;
+            if(!page&&!previewHidden&&(nodes[i].visibility==BPP::Visibility::Hidden||
+               nodes[i].visibility==BPP::Visibility::Collapsed))continue;
+            if (nodes[i].designRect.Contains(dp)) {
+                hits.push_back(nodes[i].id);
+            }
+        }
+        return hits;
+    }
+
+    /** @brief Scroll complete tabs without changing the current selection. */
+    void ScrollTabs(int delta){
+        if(delta>0&&firstTab)--firstTab;
+        if(delta<0&&moreTabs)++firstTab;
+        revealTab=false;hudDirty=true;
+    }
+    void HandleMouseWheel(int delta) {
+        auto [lastMouseX,lastMouseY]=GetMousePosition();
+        if (delta == 0) return;
+        if(picker.open){picker.scroll=std::max(0,picker.scroll+(delta>0?-3:3));hudDirty=true;return;}
+
+        if(lastMouseY>=kCaptionHeight&&lastMouseY<kTitleBarHeight){
+            ScrollTabs(delta);return;
+        }
+        if(lastMouseX<TreeWidth()&&lastMouseY>=kTitleBarHeight){
+            treeScroll=std::clamp(treeScroll+(delta>0?-3:3),0,treeMax);hudDirty=true;return;
+        }
+        const float propW = GetPropertiesPanelWidth();
+        if (propW > 0.0f && lastMouseX >= windowW-propW && lastMouseY >= static_cast<float>(kTitleBarHeight)) {
+            const float step = (delta > 0) ? -32.0f : 32.0f;
+            propScrollY = std::clamp(propScrollY + step, 0.0f, propMaxScrollY);
+            hudDirty = true;
+            return;
+        }
+
+        // Otherwise zoom canvas toward cursor
+        const float factor = (delta > 0) ? 1.12f : (1.0f / 1.12f);
+        ZoomAt(lastMouseX, lastMouseY, factor);
+    }
+
+    void HandleMiddleDown(int x, int y) {
+        if (!GetWorkspaceRect().Contains({float(x),float(y)})) return;
+        isPanning = true;
+        panStartMouseX = static_cast<float>(x);
+        panStartMouseY = static_cast<float>(y);
+        panStartCamX = camPanX;
+        panStartCamY = camPanY;
+    }
+
+    void HandleMiddleUp(int, int) {
+        isPanning = false;
+    }
+
+    void HandleMouseMove(int x, int y) {
+        if(branchId){
+            branchPointer={float(x),float(y)};
+            if(std::abs(x-branchStart.X)>=4||std::abs(y-branchStart.Y)>=4)branchMoving=true;
+            hudDirty=true;return;
+        }
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+
+
+        // Close context menu if cursor moves > 30px away from all menu edges
+        if (menuOpen) {
+            float dist = DistanceToRect(menuRect, fx, fy);
+            if (subMenuKind != SubMenuKind::None) {
+                dist = std::min(dist, DistanceToRect(subMenuRect, fx, fy));
+            }
+            if (dist > kMenuCloseDistancePx) {
+                CloseMenu();
+            }
+        }
+
+        // Middle-mouse panning clamped to target game window (1920x1080)
+        if (isPanning) {
+            const float dxDesign = (fx - panStartMouseX) / camZoom;
+            const float dyDesign = (fy - panStartMouseY) / camZoom;
+            camPanX = panStartCamX - dxDesign;
+            camPanY = panStartCamY - dyDesign;
+            ClampCamera();
+            hudDirty = true;
+            return;
+        }
+
+        if (scrub) UpdateScrub(fx);
+        else if (resizing != Grip::None) UpdateResize(fx, fy);
+        else if (isDragging) UpdateDrag(fx, fy);
+        else if (marqueePossible) UpdateMarquee(fx, fy);
+    }
+
+    void HandleLeftUp(int x, int y) {
+        if(branchId){FinishBranch(float(x),float(y));return;}
+        FinishMarquee();
+        EndGesture();
+    }
+
+    bool SaveToFile(const std::string& path) {
+        CommitInlineEdit();
+        EnsureWidgetIds();
+        const auto records = DocumentRecords();
+        std::error_code error;
+        // Keep the previous version, so a save can always be taken back.
+        if (std::filesystem::exists(path, error)) {
+            std::filesystem::create_directories("build/Backup", error);
+            std::filesystem::copy_file(path, std::filesystem::path("build/Backup") / std::filesystem::path(path).filename(), std::filesystem::copy_options::overwrite_existing, error);
+        }
+        const bool hudOk = BPP::SaveHud(path, records);
+        const bool namesOk = hudOk && SaveWidgetNames(path);
+        const bool ok = hudOk && namesOk;
+        if (ok) savedNodes = nodes;
+        statusMessage = ok ? "Saved!" : "Save ERR";
+        if (ok) LOG_OUT("Saved HUD to " + path + " (names: " + WidgetNamesPath(path) + ")", true);
+        else LOG_ERR("Failed to save HUD to " + path);
+        hudDirty = true;
+        return ok;
+    }
+
+    bool LoadFromFile(const std::string& path) {
+        std::vector<BPP::FHudSaveRecord> records;
+        if (!BPP::LoadHudRecords(path, records) || records.empty()) {
+            return false;
+        }
+
+        // Current files are authoritative even if only the Settings tab remains.
+        std::ifstream header(path,std::ios::binary);
+        uint16_t version=0;
+        header.seekg(4);
+        header.read(reinterpret_cast<char*>(&version),sizeof(version));
+        if(version<1704)PopupLayouts::Expand(records);
+        // Older files stored numbers. From here on every action has the name of its function.
+        const int upgraded = LegacyHudActions::Upgrade(records);
+        nodes.clear();past.clear();future.clear();page=0;
+        nextNodeId = 2;
+        selection.clear();selectedNodeId=0;collapsed.clear();treeScroll=0;
+        CancelInlineEdit();
+
+        // Find root CanvasPanel ID (ParentId == 0 && TypeMarker == 1) so its direct children become parentId = 0
+        uint32_t rootSavedId = 0;
+        for (const auto& rec : records) {
+            if (rec.ParentId == 0 && rec.TypeMarker == 1) {
+                rootSavedId = rec.WidgetId;
+                break;
+            }
+        }
+
+        Keymapfinder<uint32_t, uint32_t> savedToEditorId;
+        for (const auto& rec : records) {
+            if (rec.WidgetId == rootSavedId && rec.ParentId == 0) continue;
+            if (!BPP::FindWidgetClass(rec.TypeMarker)) continue;
+
+            EditorNode n = FromRecord(rec);
+            if(!PopupLayouts::Custom(n.id) && n.id < UINT32_MAX) nextNodeId = std::max<uint32_t>(nextNodeId, static_cast<uint32_t>(n.id + 1));
+            if (rec.ParentId == 0 || rec.ParentId == rootSavedId) {
+                n.parentId = 0;
+            } else if (uint32_t* mappedParent = savedToEditorId.Find(rec.ParentId)) {
+                n.parentId = *mappedParent;
+            } else {
+                n.parentId = 0;
+            }
+            savedToEditorId.Insert(rec.WidgetId, n.id);
+            nodes.push_back(std::move(n));
+        }
+
+        // Restore editor-only widget names from the sibling .names file (never read by app.exe).
+        EnsureWidgetIds();
+        LoadWidgetNames(path);
+        savedNodes = nodes;
+
+        // Recompute all rectangles before fitting the camera.
+        ComputeAllNodeRects();
+        ZoomToFit();
+        baseline=Current();
+        statusMessage = upgraded ? "Loaded, " + std::to_string(upgraded) + " old actions now use functions" : "Loaded";
+        hudDirty = true;
+        return true;
+    }
+
+    void CleanupBeforeExit() {
+        CancelInlineEdit();
+        CloseMenu();
+        EndGesture();
+        isPanning = false;
+        FUiHitTreeBuilder::ClearPublishedTree();
+    }
+};
+
+EditorState GEditor;
+
+void HudEditorController::OnCloseEditor() {
+    if (!GEditor.ConfirmDiscard()) return;
+    GEditor.CleanupBeforeExit();
+    if (EnginePtr) {
+        // Signal the main loop to release graphics and window resources.
+        EnginePtr->flags.Set(Event::WindowClose);
+    } else {
+        RequestExit();
+    }
+}
+
+void HudEditorController::OnSaveEditor() {
+    GEditor.SaveToFile(GEditor.filePath);
+}
+
+#include "Preview.inl"
+
+// ============================================================================
+// HUD builder and input hit tree
+// ============================================================================
+
+struct HudBuilder {
     BPP::HudDraw hud;
+    BPP::CanvasPanel* root = nullptr;
+    FUiHitTreeBuilder hitTree;
+    int16_t currentPanelIdx = -1;
 
-    auto root = std::make_unique<BPP::CanvasPanel>();
-    BPP::CanvasPanel* rootPtr = root.get();
-
-    // 1. Pasek górny (spójny wymiarowo z ibox HTCAPTION)
-    auto titleBar = std::make_unique<BPP::Image>();
-    titleBar->Brush.TintColor = BPP::FLinearColor{0.13f, 0.14f, 0.18f, 1.0f};
-    titleBar->ColorAndOpacity = BPP::FLinearColor{1.0f, 1.0f, 1.0f, 1.0f};
-    if (BPP::CanvasPanelSlot* slot = rootPtr->AddChildToCanvas(titleBar.get())) {
-        slot->SetAnchors(BPP::FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
-        slot->SetPosition(FVector2D(0.0f, 0.0f));
-        slot->SetSize(FVector2D(static_cast<float>(width), static_cast<float>(kTitleBarHeight)));
-        slot->SetZOrder(0);
+    HudBuilder(uint32_t w, uint32_t h) {
+        NewLayer();
+        hitTree.Reset(w, h);
     }
 
-    // 2. Przycisk zamknięcia (spójny wymiarowo z ibox HTCLOSE)
-    auto closeBtn = std::make_unique<BPP::Button>();
-    closeBtn->BackgroundColor = BPP::FLinearColor{0.78f, 0.18f, 0.22f, 1.0f};
-    if (BPP::CanvasPanelSlot* slot = rootPtr->AddChildToCanvas(closeBtn.get())) {
-        slot->SetAnchors(BPP::FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
-        slot->SetPosition(FVector2D(static_cast<float>(width - kCloseButtonWidth), 0.0f));
-        slot->SetSize(FVector2D(static_cast<float>(kCloseButtonWidth), static_cast<float>(kTitleBarHeight)));
-        slot->SetZOrder(1);
+    /** @brief Following widgets are drawn above everything added so far, whatever their order. */
+    void NewLayer() {
+        auto r = std::make_unique<BPP::CanvasPanel>();
+        r->SetOwnsChildren(false);
+        root = r.get();
+        hud.rootWidgets.push_back(root);
+        hud.allWidgets.push_back(std::move(r));
     }
 
-    // Etykieta "X" na przycisku zamknięcia
-    auto closeLabel = std::make_unique<BPP::TextBlock>();
-    closeLabel->SetText("X");
-    closeLabel->ColorAndOpacity = BPP::FLinearColor{1.0f, 1.0f, 1.0f, 1.0f};
-    closeLabel->Font.Size = 18.0f;
-    if (BPP::CanvasPanelSlot* slot = rootPtr->AddChildToCanvas(closeLabel.get())) {
-        slot->SetAnchors(BPP::FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
-        slot->SetPosition(FVector2D(
-            static_cast<float>(width - kCloseButtonWidth) + 18.0f,
-            8.0f
-        ));
-        slot->SetSize(FVector2D(16.0f, 20.0f));
-        slot->SetZOrder(2);
+    int16_t BeginHitPanel(const FRect& r, uint32_t zOrder, int16_t parentIdx = -1) {
+        return hitTree.AddPanel(
+            parentIdx,
+            static_cast<int16_t>(std::round(r.X)),
+            static_cast<int16_t>(std::round(r.Y)),
+            static_cast<int16_t>(std::round(r.X + r.Width)),
+            static_cast<int16_t>(std::round(r.Y + r.Height)),
+            zOrder
+        );
     }
 
-    hud.rootWidgets.push_back(rootPtr);
-    hud.allWidgets.push_back(std::move(root));
-    hud.allWidgets.push_back(std::move(titleBar));
-    hud.allWidgets.push_back(std::move(closeBtn));
-    hud.allWidgets.push_back(std::move(closeLabel));
-    return hud;
+    template<typename T>
+    T* Add(const FRect& rect, int32_t zOrder) {
+        auto w = std::make_unique<T>();
+        T* ptr = w.get();
+        if (BPP::CanvasPanelSlot* slot = root->AddChildToCanvas(ptr)) {
+            slot->SetAnchors(BPP::FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+            slot->SetPosition(FVector2D(rect.X, rect.Y));
+            slot->SetSize(FVector2D(rect.Width, rect.Height));
+            slot->SetZOrder(zOrder);
+        }
+        hud.allWidgets.push_back(std::move(w));
+        return ptr;
+    }
+
+    /**
+     * @brief Add an invisible right-click target to the hit tree.
+     * @param r Screen bounds of the target.
+     */
+    void InvisibleRightClickButton(const FRect& r, int32_t z, int16_t panelIdx,std::function<void()> custom={}) {
+        if (r.Width <= 0.0f || r.Height <= 0.0f) return;
+        auto* btn = Add<BPP::Button>(r, z);
+        btn->RenderOpacity = 0.0f; // Input only.
+        btn->BackgroundColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        hitTree.AddWidget(
+            panelIdx,
+            static_cast<int16_t>(std::round(r.X)),
+            static_cast<int16_t>(std::round(r.Y)),
+            static_cast<int16_t>(std::round(r.X + r.Width)),
+            static_cast<int16_t>(std::round(r.Y + r.Height)),
+            static_cast<uint32_t>(std::max(0, z + 100)),
+            EUiHitFlags::RightClick,
+            btn,
+            [custom](uint32_t evType, uint32_t button, int32_t x, int32_t y) -> bool {
+                if (evType == MouseDOWN && button == 2) {
+                    if(custom){custom();return true;}
+                    GEditor.OpenContextMenu(static_cast<float>(x), static_cast<float>(y));
+                    return true;
+                }
+                return false;
+            }
+        );
+    }
+
+    void RectFill(const FRect& r, const BPP::FLinearColor& col, int32_t z) {
+        if (r.Width <= 0.0f || r.Height <= 0.0f) return;
+        auto* img = Add<BPP::Image>(r, z);
+        img->Brush.TintColor = col;
+        img->ColorAndOpacity = {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+
+    void RectOutline(const FRect& r, float t, const BPP::FLinearColor& col, int32_t z) {
+        if (t <= 0.0f || r.Width <= 0.0f || r.Height <= 0.0f) return;
+        RectFill(FRect(r.X, r.Y, r.Width, t), col, z);
+        RectFill(FRect(r.X, r.Y + r.Height - t, r.Width, t), col, z);
+        RectFill(FRect(r.X, r.Y, t, r.Height), col, z);
+        RectFill(FRect(r.X + r.Width - t, r.Y, t, r.Height), col, z);
+    }
+
+    void Label(const FRect& r, const std::string& text, float size,
+               const BPP::FLinearColor& col, int32_t z) {
+        if (text.empty()) return;
+        auto* tb = Add<BPP::TextBlock>(r, z);
+        tb->SetText(text);
+        tb->Font.Size = size;
+        tb->ColorAndOpacity = col;
+    }
+
+    void UiButton(const FRect& r, const std::string& text, const BPP::FLinearColor& bg,
+                  int32_t z, std::function<void()> onClick, float fontSize = 12.0f,
+                  bool centered = false, const BPP::FLinearColor* borderCol = nullptr) {
+        auto* btn = Add<BPP::Button>(r, z);
+        btn->BackgroundColor = bg;
+        if (borderCol) {
+            RectOutline(r, 1.0f, *borderCol, z + 1);
+        }
+        if (!text.empty()) {
+            const float padY = std::max(1.0f, (r.Height - fontSize) * 0.30f);
+            float padX = 6.0f;
+            if (centered) {
+                const float approxW = static_cast<float>(text.size()) * fontSize * 0.52f;
+                padX = std::max(2.0f, (r.Width - approxW) * 0.5f);
+            }
+            Label(FRect(r.X + padX, r.Y + padY, std::max(1.0f, r.Width - padX - 2.0f), r.Height),
+                  text, fontSize, UiCol(236, 240, 248), z + 1);
+        }
+        if (onClick) {
+            hitTree.AddWidget(
+                currentPanelIdx,
+                static_cast<int16_t>(std::round(r.X)),
+                static_cast<int16_t>(std::round(r.Y)),
+                static_cast<int16_t>(std::round(r.X + r.Width)),
+                static_cast<int16_t>(std::round(r.Y + r.Height)),
+                static_cast<uint32_t>(std::max(0, z + 100)),
+                EUiHitFlags::LeftClick,
+                btn,
+                [fn = std::move(onClick)](uint32_t evType, uint32_t button, int32_t, int32_t) -> bool {
+                    if (evType == MouseDOWN && button == 1) {
+                        fn();
+                        GEditor.Track();
+                        return true;
+                    }
+                    return false;
+                }
+            );
+        }
+    }
+};
+
+#include "Inspector.inl"
+#include "Overlays.inl"
+#include "Sidebars.inl"
+
+BPP::HudDraw BuildEditorHud() {
+    GEditor.ClampCamera();
+    GEditor.ComputeAllNodeRects();
+
+    HudBuilder b(GEditor.windowW, GEditor.windowH);
+
+    const float w = static_cast<float>(GEditor.windowW);
+    const float h = static_cast<float>(GEditor.windowH);
+    const FRect ws = GEditor.GetWorkspaceRect();
+
+    // 1. Outer editor workspace background (deep dark slate)
+    b.RectFill(FRect(0.0f, static_cast<float>(kTitleBarHeight), w,
+                     std::max(1.0f, h - static_cast<float>(kTitleBarHeight))),
+               UiCol(15, 17, 22), -20);
+
+    // Design viewport frame.
+    const FRect designFrame = GEditor.DesignToScreenRect(FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight));
+    b.RectFill(designFrame, BPP::FLinearColor{0.012f,0.016f,0.023f,1.f}, -10);
+    b.RectOutline(designFrame, 2.0f, UiCol(66, 76, 96), -9);
+
+    // Canvas and right-click targets.
+    const int16_t workspacePanelIdx = b.BeginHitPanel(ws, 10);
+    b.InvisibleRightClickButton(ws, 1, workspacePanelIdx);
+    for (const auto& node : GEditor.nodes) {
+        if(!GEditor.PreviewVisible(node))continue;
+        b.InvisibleRightClickButton(GEditor.DesignToScreenRect(node.designRect), 12 + std::clamp(node.zOrder, -100, 100), workspacePanelIdx);
+    }
+    b.NewLayer();
+    BuildLivePage(b);
+    b.NewLayer();
+    BuildCanvasOverlay(b);
+
+    BuildSidebars(b,w,h);
+
+    // 5. Title bar + Save button + Close button (always on top, synced with ibox)
+    b.currentPanelIdx = b.BeginHitPanel(FRect(0.0f, 0.0f, w, static_cast<float>(kTitleBarHeight)), 500);
+    b.RectFill(FRect(0.0f, 0.0f, w, static_cast<float>(kTitleBarHeight)),
+               UiCol(22, 25, 32), 400);
+    b.RectFill(FRect(0.0f, static_cast<float>(kTitleBarHeight) - 1.0f, w, 1.0f),
+               UiCol(52, 58, 72), 401);
+
+    // Import and library share one browser tab, but retain their saved layouts.
+    auto pages=GEditor.Pages();
+    pages.erase(std::remove(pages.begin(),pages.end(),7u),pages.end());
+    const unsigned activePage=GEditor.page==7?8:GEditor.page;
+    auto& first=GEditor.firstTab;
+    first=std::min(first,unsigned(pages.size()-1));
+    float right=w-106.f;
+    auto width=[&](unsigned index){
+        EditorNode label;label.type=WidgetType::TextBlock;label.fontSize=11.f;
+        label.text=GEditor.Title(pages[index]);
+        return std::min(right-6.f,EditorState::TextSize(label).X+6.f);
+    };
+    if(GEditor.revealTab){
+        unsigned index=unsigned(std::find(pages.begin(),pages.end(),activePage)-pages.begin());
+        if(index<pages.size()){
+            first=std::min(first,index);
+            float space=right-6.f-width(index);
+            while(index>first&&space>=width(index-1)+2.f){space-=width(--index)+2.f;}
+            first=index;
+        }
+        GEditor.revealTab=false;
+    }
+    float x=6;
+    GEditor.moreTabs=false;
+    for(unsigned i=first;i<pages.size();++i){
+        float size=width(i);
+        if(x+size>right){GEditor.moreTabs=true;break;}
+        auto page=pages[i];
+        b.UiButton(FRect(x,37,size,20),GEditor.Title(page),
+            page==activePage?UiCol(32,112,119):UiCol(42,49,62),404,
+            [page]{GEditor.SwitchPage(page);},11.f);
+        if(page>=PopupLayouts::Tabs)b.InvisibleRightClickButton({x,37,size,20},406,b.currentPanelIdx,[page]{
+            GEditor.SwitchPage(page);GEditor.namingPage=page;
+            GEditor.StartInlineEdit("renameTab",GEditor.Title(page),false);
+        });
+        x+=size+2;
+    }
+    b.UiButton({right+2,37,22,20},"<",UiCol(42,49,62),404,[]{GEditor.ScrollTabs(120);},11,true);
+    b.UiButton({right+27,37,22,20},">",UiCol(42,49,62),404,[]{GEditor.ScrollTabs(-120);},11,true);
+    b.UiButton({right+52,37,22,20},"+",UiCol(32,112,119),404,[]{GEditor.CloseMenu();GEditor.StartInlineEdit("newTab","",false);},13,true);
+    b.UiButton({right+77,37,22,20},"-",!GEditor.page?UiCol(42,49,62):UiCol(133,57,62),404,[]{GEditor.DeleteWindow();},13,true);
+    if(GEditor.activeEditKey=="newTab"||GEditor.activeEditKey=="renameTab"||GEditor.activeEditKey=="saveAs"){
+        b.RectFill({0,36,right,23},UiCol(26,60,78),408);
+        b.Label({10,39,right-12,19},std::string(GEditor.activeEditKey=="newTab"?"New UserWidget: ":GEditor.activeEditKey=="saveAs"?"File name: ":"Rename: ")+GEditor.EditDisplay(60)+"    [Enter / Esc]",12,UiCol(235,240,245),409);
+    }
+    const int zoomPct = static_cast<int>(std::round(GEditor.camZoom * 100.0f));
+    std::string titleText = std::filesystem::path(GEditor.filePath).filename().string() + (GEditor.IsModified() ? " *" : "") + "   " + std::to_string(zoomPct) + "%";
+    if (!GEditor.statusMessage.empty()) titleText += "   " + GEditor.statusMessage;
+    const float saveX = std::max(0.0f, w - static_cast<float>(kCloseButtonWidth + kSaveButtonWidth + 10));
+    const float titleWidth = std::max(1.0f, ToolbarLeft(w) - 16.0f);
+    b.Label(FRect(12.0f, 9.0f, titleWidth, 20.0f),
+            Inspector::Fit(titleText, titleWidth, 13.0f), 13.0f, UiCol(228, 234, 244), 401);
+
+    BuildToolbar(b, w);
+
+    // Dispatch the reflected save action.
+    b.UiButton(FRect(saveX, 6.0f, static_cast<float>(kSaveButtonWidth), 24.0f),
+               "Save", UiCol(38, 128, 78), 402, [] {
+                   if (BppClass* cls = BppClassRegistry::Get().FindClass("HudEditorController")) {
+                       if (BppFunction* fn = cls->FindFunction("OnSaveEditor")) {
+                           fn->Invoke(&GController);
+                       }
+                   }
+               }, 12.5f, true);
+
+    // Bind the close button to the controller.
+
+    const float closeX = std::max(0.0f, w - static_cast<float>(kCloseButtonWidth));
+    const FRect closeRect(closeX, 0.0f, static_cast<float>(kCloseButtonWidth), static_cast<float>(kCaptionHeight));
+    auto* closeBtn = b.Add<BPP::Button>(closeRect, 402);
+    closeBtn->BackgroundColor = UiCol(192, 46, 54);
+    closeBtn->OnClicked.AddDynamic(&GController, &HudEditorController::OnCloseEditor);
+    b.Label(FRect(closeX + 18.0f, 7.0f, 16.0f, 20.0f),
+            "X", 17.0f, UiCol(248, 248, 252), 403);
+    b.hitTree.AddWidget(
+        b.currentPanelIdx,
+        static_cast<int16_t>(std::round(closeRect.X)),
+        static_cast<int16_t>(std::round(closeRect.Y)),
+        static_cast<int16_t>(std::round(closeRect.X + closeRect.Width)),
+        static_cast<int16_t>(std::round(closeRect.Y + closeRect.Height)),
+        510,
+        EUiHitFlags::LeftClick,
+        closeBtn,
+        [closeBtn](uint32_t evType, uint32_t button, int32_t, int32_t) -> bool {
+            if (evType == MouseDOWN && button == 1) {
+                closeBtn->OnClicked.Broadcast();
+                return true;
+            }
+            return false;
+        }
+    );
+    b.currentPanelIdx = -1;
+
+    // 6. Right-click Context Menu (+ Add / Add Children submenus)
+    BuildContextMenu(b);
+    BuildPicker(b);
+
+    // Publish the hit tree for the input dispatcher.
+    b.hitTree.Commit();
+
+    return std::move(b.hud);
 }
 
 void RegisterTitleBarHitBoxes(uint32_t width) {
-    // Pasek górny do przeciągania okna (HTCAPTION = 2)
+    // Reserve native caption dragging for the title strip.
+    // Save and close are ordinary widgets.
+    const int16_t captionRight = static_cast<int16_t>(std::max(0.0f, ToolbarLeft(static_cast<float>(width))));
+
     Rect titleBarRect{
         {0, 0},
         {0, 0},
-        {static_cast<int16_t>(width - kCloseButtonWidth), 0},
-        {0, kTitleBarHeight}
+        {captionRight, 0},
+        {0, kCaptionHeight}
     };
     ibox(&titleBarRect, kHitCaption);
-
-    // Przycisk zamknięcia okna (HTCLOSE = 20)
-    Rect closeButtonRect{
-        {static_cast<int16_t>(width - kCloseButtonWidth), 0},
-        {0, 0},
-        {static_cast<int16_t>(width), 0},
-        {0, kTitleBarHeight}
-    };
-    ibox(&closeButtonRect, kHitClose);
 }
 
-void RunRenderLoop(BppEngine& engine) {
-    // Obsługujemy tylko potrzebne komunikaty okna: zamknięcie i zmianę rozmiaru.
+void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
+    // Listen for close and resize events.
     engine.flags.Bind(Event::WindowClose);
     engine.flags.Bind(Event::WindowSize);
     engine.flags.Bind(Event::WindowExitResize);
 
+    // While the preview runs, all input belongs to the previewed widgets.
+    std::unique_ptr<PreviewSession> preview;
+    FInputComponent input;
+    // The hit tree handles right-clicks before canvas input.
+    input.BindMouseButton(EKeys::LeftMouseButton, IE_Pressed, [&](int32_t x, int32_t y) {
+        if (preview) preview->Input().OnMouseDown({float(x), float(y)});
+        else GEditor.HandleLeftDown(x, y);
+    });
+    input.BindMouseButton(EKeys::LeftMouseButton, IE_Released, [&](int32_t x, int32_t y) {
+        if (preview) preview->Input().OnMouseUp({float(x), float(y)});
+        else GEditor.HandleLeftUp(x, y);
+    });
+    input.BindMouseButton(EKeys::MiddleMouseButton, IE_Pressed, [&](int32_t x, int32_t y) { if (!preview) GEditor.HandleMiddleDown(x, y); });
+    input.BindMouseButton(EKeys::MiddleMouseButton, IE_Released, [&](int32_t x, int32_t y) { GEditor.HandleMiddleUp(x, y); });
+    input.BindMouseButton(EKeys::RightMouseButton, IE_Pressed, [&](int32_t, int32_t) { if (!preview && GEditor.picker.open) GEditor.ClosePicker(); });
+    input.BindMouseMove([&](int x, int y) {
+        if (preview) preview->Input().OnMouseMove({float(x), float(y)});
+        else GEditor.HandleMouseMove(x, y);
+    });
+    input.BindMouseWheel([&](int32_t delta) {
+        const auto [x, y] = GetMousePosition();
+        if (preview) preview->Input().OnMouseWheel({float(x), float(y)}, float(delta) / 120.0f);
+        else GEditor.HandleMouseWheel(delta);
+    });
+    BPP::Slate::FKeyboardPump keyboard;
+    keyboard.OnCharacter = [](uint32_t c) { return GEditor.HandleCharacter(c); };
+    keyboard.OnKey = [](const BPP::FKeyEvent& event) { GEditor.HandleKey(event); };
+    auto nextLibraryCheck = std::chrono::steady_clock::now();
+
     uint32_t frame = 0;
+    std::vector<VkFence> imageFences;
 
     while (engine.flags != Event::WindowClose && !windowshuldclose) {
         NwxPollEvents();
@@ -127,9 +1208,51 @@ void RunRenderLoop(BppEngine& engine) {
             }
             vkDeviceWaitIdle(engine.device);
             engine.recswapchain();
+
+            GEditor.windowW = engine.swapChainExtent.width;
+            GEditor.windowH = engine.swapChainExtent.height;
+            iboxClear();
+            if (!preview) RegisterTitleBarHitBoxes(GEditor.windowW);
+            else preview->Input().Invalidate();
+            GEditor.CloseMenu();
+            GEditor.ClampCamera();
+            GEditor.hudDirty = true;
+
             engine.flags.Clear(Event::WindowSize);
             engine.flags.Clear(Event::WindowExitResize);
             continue;
+        }
+
+        if(GEditor.branchId&&GetCapture()!=engine.window)GEditor.CancelBranch();
+        if(GEditor.InGesture()&&GetCapture()!=engine.window)GEditor.HandleLeftUp(0,0);
+        if (!preview) keyboard.Poll([] { return !GEditor.activeEditKey.empty(); });
+        if (const auto now = std::chrono::steady_clock::now(); now >= nextLibraryCheck) {
+            nextLibraryCheck = now + std::chrono::seconds(1);
+            if (GFunctions.Refresh()) GEditor.hudDirty = true;
+        }
+        if (GEditor.previewRequested) {
+            GEditor.previewRequested = false;
+            GEditor.CommitInlineEdit();
+            GEditor.CloseMenu();
+            GEditor.Track();
+            preview = std::make_unique<PreviewSession>(GEditor, engine.window);
+            FUiHitTreeBuilder::ClearPublishedTree();
+            iboxClear();
+        }
+        if (preview) {
+            const bool changed = preview->Tick();
+            if (preview->IsFinished()) {
+                preview.reset();
+                RegisterTitleBarHitBoxes(GEditor.windowW);
+                GEditor.hudDirty = true;
+            } else if (changed) engine.updateHud(preview->Draw());
+        }
+        if (!preview && GEditor.hudDirty) {
+            GEditor.Track();
+            // Building may ask for another pass, for example after a scroll limit changed.
+            GEditor.hudDirty = false;
+            hud = BuildEditorHud();
+            engine.updateHud(hud);
         }
 
         vkWaitForFences(engine.device, 1, &engine.inFlightFences[frame], VK_TRUE, UINT64_MAX);
@@ -153,6 +1276,10 @@ void RunRenderLoop(BppEngine& engine) {
             break;
         }
 
+        // The commands of this image may still belong to an earlier frame.
+        imageFences.resize(engine.swapChainImages.size(), VK_NULL_HANDLE);
+        if (imageFences[imageIndex] != VK_NULL_HANDLE) vkWaitForFences(engine.device, 1, &imageFences[imageIndex], VK_TRUE, UINT64_MAX);
+        imageFences[imageIndex] = engine.inFlightFences[frame];
         vkResetFences(engine.device, 1, &engine.inFlightFences[frame]);
 
         VkCommandBuffer gfxCmd = engine.commandBuffers[imageIndex];
@@ -196,41 +1323,65 @@ void RunRenderLoop(BppEngine& engine) {
 
     vkDeviceWaitIdle(engine.device);
 }
+
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    wchar_t exePath[32768]{};
+    if(GetModuleFileNameW(nullptr,exePath,32768)) { std::error_code ec; std::filesystem::current_path(std::filesystem::path(exePath).parent_path(),ec); }
     Nwxinit();
     LOG_INITLOGGER("hudeditorlogs.txt");
     LOG_OUT("HudEditor initialized", true);
 
     BppEngine engine{};
+    engine.aaMode = EAntiAliasingMode::MSAA; // Smooth editor edges.
     engine.objectscount = 0;
-    engine.window = NwxCreateWindow(kWidth, kHeight, L"BPP HUD Editor");
+    GController.EnginePtr = &engine;
+    BPP::FHudReflection::BindInstance("HudEditorController", &GController);
+    // The game code is not part of this program, so its functions are listed but never resolved.
+    BPP::FHudReflection::SetReportMissing(false);
+    GFunctions.Refresh();
+
+    engine.window = NwxCreateWindow(kInitialWidth, kInitialHeight, L"BPP HUD Editor");
     if (!engine.window) {
         LOG_ERR("HudEditor: NwxCreateWindow failed");
         NwxDestroy();
         return 1;
     }
 
-    // Tylko pasek górny (trzymanie) i przycisk zamknięcia przez ibox -> iboxImpl
-    RegisterTitleBarHitBoxes(kWidth);
+    // Minimum editor dimensions.
+    NwxSetMinWindowSize(kMinWindowWidth, kMinWindowHeight);
 
-    // Bez żadnych obiektów 3D — rysujemy wyłącznie pasek górny i przycisk zamknięcia z PWidget.dll
+    // Keep caption dragging separate from the close button.
+    RegisterTitleBarHitBoxes(kInitialWidth);
+
+    // The editor draws widgets only.
     std::vector<Object> objects;
-    BPP::HudDraw hud = BuildTitleBarHud(kWidth, kHeight);
+    GEditor.windowW = kInitialWidth;
+    GEditor.windowH = kInitialHeight;
+    GEditor.ClampCamera();
+
+    // Restore the previous layout.
+    GEditor.LoadFromFile(kDefaultHudSavePath);
+
+    BPP::HudDraw hud = BuildEditorHud();
+    GEditor.hudDirty = false;
 
     try {
         engine.initEngine(objects, hud);
-        RunRenderLoop(engine);
-        engine.cleanup();
+        RunRenderLoop(engine, hud);
+        GEditor.CleanupBeforeExit();
+        BPP::FHudReflection::UnbindInstance("HudEditorController");
+        engine.cleanup(); // Also destroys the native window.
     } catch (const std::exception& e) {
         LOG_ERR("HudEditor error: %s", e.what());
+        GEditor.CleanupBeforeExit();
+        BPP::FHudReflection::UnbindInstance("HudEditorController");
         NwxDestroyWindow(engine.window);
         NwxDestroy();
         return 1;
     }
 
-    NwxDestroyWindow(engine.window);
     NwxDestroy();
     return 0;
 }

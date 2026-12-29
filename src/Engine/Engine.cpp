@@ -8,8 +8,11 @@
 #include "Engine/Objects/Objects.hpp"
 #include "Core/Core.h"
 #include "Engine/Engine.hpp"
+#include "Engine/Renderer/CacheFiles.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
-#include "Engine/fxaa.hpp"
+#include "Engine/AntiAliasing.hpp"
+#include "PWidget/TextEdit.hpp"
+#include "Slate/Painter.hpp"
 #include "TextureEngine/TextureLoader.hpp"
 
 #include <chrono>
@@ -36,7 +39,7 @@ const std::vector<const char*> validationLayers = {
     "VK_LAYER_KHRONOS_validation"
 };
 
-const int MAX_FRAMES_IN_FLIGHT = 3;
+const int MAX_FRAMES_IN_FLIGHT = int(ObjectBuffers::FrameSlots);
 
 struct SwapChainSupportDetails {
     VkSurfaceCapabilitiesKHR capabilities;
@@ -169,6 +172,8 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createSurface();
     pickPhysicalDevice();
     createLogicalDevice();
+    pipelineCache = BPP::Cache::LoadPipelines(device, phyDevice);
+    gpuProfiler.Create(device, phyDevice, findQueueFamilies(phyDevice).graphicsFamily.value(), MAX_FRAMES_IN_FLIGHT);
     imageHeap.init(phyDevice, device, MAX_FRAMES_IN_FLIGHT, maxTextureCount);
     createSwapChain();
     createImageViews();
@@ -182,9 +187,15 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
             {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
             VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
 
-        fxaaInit(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
-                 swapChainExtent.width, swapChainExtent.height,
-                 swapChainImageViews, depthImageView);
+        if (aaMode == EAntiAliasingMode::MSAA) {
+            msaaInit(msaa, device, phyDevice, swapChainImageFormat, depthFormat,
+                     swapChainExtent.width, swapChainExtent.height,
+                     swapChainImageViews, VK_SAMPLE_COUNT_4_BIT);
+        } else {
+            fxaaInit(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
+                     swapChainExtent.width, swapChainExtent.height,
+                     swapChainImageViews, depthImageView);
+        }
     }
 
     // The scene render pass is now available to both graphics pipelines.
@@ -203,7 +214,29 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
         LOG_ERR("failed to allocate compute command buffers!");
     }
 
-    createTransferCommandPool(); 
+    createTransferCommandPool();
+    // Load crisp default font atlas (Segoe UI if present, else Arial) before building HUD geometry.
+    hudFontAtlas = BPP::LoadFontAtlasWithFamily(
+        *this,
+        "Engine/assets/Fonts/segoeui/segoeui.ttf",
+        {11.0f, 11.5f, 12.0f, 12.5f, 13.0f, 14.5f, 15.0f, 16.0f, 17.0f, 18.0f},
+        {},
+        L"Segoe UI"
+    );
+    if (!hudFontAtlas.fontMemResource) {
+        hudFontAtlas = BPP::LoadFontAtlasWithFamily(
+            *this,
+            "Engine/assets/Fonts/arial/ARIAL.TTF",
+            {11.0f, 11.5f, 12.0f, 12.5f, 13.0f, 14.5f, 15.0f, 16.0f, 17.0f, 18.0f},
+            {},
+            L"Arial"
+        );
+    }
+    // Layout and text fields measure text with the same glyph advances that are drawn.
+    BPP::SetTextMeasure([](const char* text, size_t length, const BPP::FSlateFontInfo& font, void* context) {
+        auto& engine = *static_cast<BppEngine*>(context);
+        return BPP::MeasureAtlasText(engine, engine.hudFontAtlas, text, length, font);
+    }, this);
     createbuffers(device, phyDevice, objects, hud, objbuffers, objectscount,
         FVector2D(static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height)),
         transferCommandPool, transferQueue, *this);
@@ -213,6 +246,28 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createDescriptorSets();
     createFramebuffers();
     createSyncObjects();
+    // Four 16px R8 masks, sampled with the same filtering as the glyph atlas.
+    std::array<uint8_t,64*16> masks{};
+    for(int y=0;y<16;++y) for(int x=0;x<16;++x){
+        auto box=[&](int a,int b,int c,int d){
+            return x>=a&&x<=c&&y>=b&&y<=d&&(x==a||x==c||y==b||y==d);
+        };
+        auto* pixel=masks.data()+64*y+x;
+        if(x>=3&&x<=12&&(x==y||x+y==15)) pixel[0]=255;
+        if(y==10&&x>=3&&x<=12) pixel[16]=255;
+        if(box(3,3,12,12)) pixel[32]=255;
+        if(box(3,5,10,12)||(box(5,3,12,10)&&(x>10||y<5))) pixel[48]=255;
+    }
+    windowIcons=uploadFontTexture(masks.data(),64,16,UINT32_MAX);
+    // Image widgets name a file. It is loaded once, when the widget is painted for the first time.
+    BPP::Slate::SetTextureResolver([](const std::string& path, void* context) {
+        auto& engine = *static_cast<BppEngine*>(context);
+        const auto known = engine.hudTextures.find(path);
+        if (known != engine.hudTextures.end()) return known->second;
+        // Descriptor sets may only change while no frame uses them.
+        vkDeviceWaitIdle(engine.device);
+        return engine.hudTextures[path] = engine.loadCachedTextureFromGPU(path);
+    }, this);
 
     return ENGINE_SUCES_EXIT;
 }
@@ -229,9 +284,15 @@ void BppEngine::recswapchain(){
         {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
         VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
 
-    fxaaResize(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
-               swapChainExtent.width, swapChainExtent.height,
-               swapChainImageViews, depthImageView);
+    if (aaMode == EAntiAliasingMode::MSAA) {
+        msaaResize(msaa, device, phyDevice, swapChainImageFormat, depthFormat,
+                   swapChainExtent.width, swapChainExtent.height,
+                   swapChainImageViews);
+    } else {
+        fxaaResize(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
+                   swapChainExtent.width, swapChainExtent.height,
+                   swapChainImageViews, depthImageView);
+    }
     
     createFramebuffers();
 }
@@ -248,45 +309,91 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
     if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
         LOG_ERR("failed to begin recording command buffer!");
     }
+    beginFrame(currentFrame);
+    gpuProfiler.Reset(commandBuffer, currentFrame, FGpuProfiler::Scene, 2);
 
-    VkRenderPassBeginInfo renderPassInfo{};
-    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    renderPassInfo.renderPass = fxaa.sceneRenderPass;
-    renderPassInfo.framebuffer = fxaa.offscreenFramebuffer;
-    renderPassInfo.renderArea.offset = {0, 0};
-    renderPassInfo.renderArea.extent = swapChainExtent;
+    if (aaMode == EAntiAliasingMode::MSAA) {
+        VkRenderPassBeginInfo msaaRpInfo{};
+        msaaRpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        msaaRpInfo.renderPass = msaa.renderPass;
+        msaaRpInfo.framebuffer = msaa.framebuffers[imageIndex];
+        msaaRpInfo.renderArea.offset = {0, 0};
+        msaaRpInfo.renderArea.extent = swapChainExtent;
 
-    std::array<VkClearValue, 2> clearValues{};
-    clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    clearValues[1].depthStencil = {1.0f, 0};
+        std::array<VkClearValue, 2> clearValues{};
+        clearValues[0].color = {{0.012f, 0.016f, 0.023f, 1.0f}};
+        clearValues[1].depthStencil = {1.0f, 0};
+        msaaRpInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+        msaaRpInfo.pClearValues = clearValues.data();
 
-    renderPassInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-    renderPassInfo.pClearValues = clearValues.data();
+        vkCmdBeginRenderPass(commandBuffer, &msaaRpInfo, VK_SUBPASS_CONTENTS_INLINE);
 
-    vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width  = static_cast<float>(swapChainExtent.width);
+        viewport.height = static_cast<float>(swapChainExtent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
 
-    // Both graphics pipelines use dynamic viewport and scissor state.
-    VkViewport viewport{};
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width  = static_cast<float>(swapChainExtent.width);
-    viewport.height = static_cast<float>(swapChainExtent.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = swapChainExtent;
+        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
-    VkRect2D scissor{};
-    scissor.offset = {0, 0};
-    scissor.extent = swapChainExtent;
-    vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+        recordScenePass(commandBuffer, currentFrame);
+        recordHudPass(commandBuffer, currentFrame);
 
-    // Scene and HUD recording are implemented in separate renderer translation units.
-    recordScenePass(commandBuffer, currentFrame);
-    recordHudPass(commandBuffer);
+        vkCmdEndRenderPass(commandBuffer);
+    } else {
+        VkRenderPassBeginInfo renderPassInfo{};
+        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        renderPassInfo.renderPass = fxaa.sceneRenderPass;
+        renderPassInfo.framebuffer = fxaa.offscreenFramebuffer;
+        renderPassInfo.renderArea.offset = {0, 0};
+        renderPassInfo.renderArea.extent = swapChainExtent;
 
-    vkCmdEndRenderPass(commandBuffer);
+        std::array<VkClearValue, 2> clearValues{};
+        clearValues[0].color = {{0.012f, 0.016f, 0.023f, 1.0f}};
+        clearValues[1].depthStencil = {1.0f, 0};
 
-    fxaaRecordPass(fxaa, commandBuffer, imageIndex);
+        renderPassInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+        renderPassInfo.pClearValues = clearValues.data();
+
+        vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width  = static_cast<float>(swapChainExtent.width);
+        viewport.height = static_cast<float>(swapChainExtent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = swapChainExtent;
+        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+        // Scene renders into the offscreen target for FXAA.
+        recordScenePass(commandBuffer, currentFrame);
+
+        vkCmdEndRenderPass(commandBuffer);
+
+        // Run FXAA on the 3D scene, then draw HUD/text directly on top so FXAA does not blur text.
+        VkRenderPassBeginInfo fxaaRpInfo{};
+        fxaaRpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        fxaaRpInfo.renderPass = fxaa.renderPass;
+        fxaaRpInfo.framebuffer = fxaa.framebuffers[imageIndex];
+        fxaaRpInfo.renderArea = {{0, 0}, {fxaa.width, fxaa.height}};
+
+        vkCmdBeginRenderPass(commandBuffer, &fxaaRpInfo, VK_SUBPASS_CONTENTS_INLINE);
+        fxaaDrawFullscreen(fxaa, commandBuffer);
+        recordHudPass(commandBuffer, currentFrame);
+        vkCmdEndRenderPass(commandBuffer);
+    }
 
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
         LOG_ERR("failed to record command buffer!");
@@ -299,135 +406,194 @@ uint32_t BppEngine::uploadFontTexture(
     uint32_t height,
     uint32_t existingTextureID)
 {
+    return uploadHudTexture(pixelData,width,height,existingTextureID,false);
+}
+uint32_t BppEngine::uploadHudTexture(const void* pixelData,uint32_t width,uint32_t height,uint32_t existingTextureID,bool rgba){
     if (!pixelData || width == 0 || height == 0) {
         LOG_ERR("Invalid font texture data for GPU upload");
         return UINT32_MAX;
     }
+    // The upload buffer and the bindless descriptors are shared by all frames.
+    vkDeviceWaitIdle(device);
 
-    // One byte per pixel: an alpha/grayscale mask in R8_UNORM format.
-    constexpr VkFormat kFontFormat = VK_FORMAT_R8_UNORM;
-    const VkDeviceSize imageSize = static_cast<VkDeviceSize>(width) * height;
+    const VkFormat kFontFormat=rgba?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R8_UNORM;
+    const VkDeviceSize imageSize=VkDeviceSize(width)*height*(rgba?4:1);
 
-    // 1. Create the staging buffer and fill it.
-    VkBuffer stagingBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
-    if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuffer, stagingBufferMemory) != BUFFOR_SUCES_PASS) {
-        LOG_ERR("Failed to create staging buffer for the font texture");
-        return UINT32_MAX;
-    }
-
-    auto destroyStaging = [&]() {
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingBufferMemory, nullptr);
-        stagingBuffer = VK_NULL_HANDLE;
-        stagingBufferMemory = VK_NULL_HANDLE;
-    };
-
-    void* data = nullptr;
-    if (vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data) != VK_SUCCESS || !data) {
-        LOG_ERR("vkMapMemory nie powiodl sie dla staging buffera fontu");
-        destroyStaging();
-        return UINT32_MAX;
-    }
-    memcpy(data, pixelData, static_cast<size_t>(imageSize));
-    vkUnmapMemory(device, stagingBufferMemory);
+    // 1. Reuse the mapped upload buffer after the previous submission.
+    try { objbuffers.reserveStaging(device,phyDevice,imageSize); }
+    catch(const std::exception& e){LOG_ERR("%s",e.what());return UINT32_MAX;}
+    auto stagingBuffer=objbuffers.staging;
+    std::memcpy(objbuffers.stagingMap,pixelData,static_cast<size_t>(imageSize));
 
     // 2. Get the GPU image from the heap.
     //    - existing ID: the old image goes to the deferred-destroy queue
     //      (frames in flight may still be sampling it), the slot stays alive,
     //    - otherwise: a new slot is taken from the free-slot stack.
-    uint32_t targetID = UINT32_MAX;
+    uint32_t targetID = INVALID_IMAGE;
     if (imageHeap.isValid(existingTextureID)) {
-        targetID = imageHeap.recreate(existingTextureID, width, height, kFontFormat, frameCounter);
+        if (imageHeap.recreate(existingTextureID, width, height, kFontFormat, frameCounter)) {
+            targetID = existingTextureID;
+        }
     } else {
         targetID = imageHeap.create(width, height, kFontFormat);
     }
 
     if (targetID == INVALID_IMAGE) {
         LOG_ERR("ImageHeap nie zdolal utworzyc obrazu fontu");
-        destroyStaging();
+
         return UINT32_MAX;
     }
 
     const VkImage     textureImage     = imageHeap.image(targetID);
     const VkImageView textureImageView = imageHeap.view(targetID);
 
-    // 3. Copy the staging buffer into the GPU image.
-    transitionImageLayout(textureImage, kFontFormat,
+    auto upload=beginSingleTimeCommands();
+    transitionImageLayout(upload,textureImage, kFontFormat,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    copyBufferToImage(stagingBuffer, textureImage, width, height);
-    transitionImageLayout(textureImage, kFontFormat,
+    copyBufferToImage(upload,stagingBuffer, textureImage, width, height);
+    transitionImageLayout(upload,textureImage, kFontFormat,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    // The helpers above wait on the queue, so the staging buffer is safe to destroy here.
-    destroyStaging();
+    endSingleTimeCommands(upload);
 
-    // 4. Assign the texture to the bindless descriptor array.
-    VkDescriptorImageInfo imageInfo{};
-    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    imageInfo.imageView   = textureImageView;
-    imageInfo.sampler     = textureSampler;
+    // 4. Assign the texture to the bindless descriptor array (when descriptors already exist).
+    if (!descriptorSets.empty() && textureSampler != VK_NULL_HANDLE) {
+        VkDescriptorImageInfo imageInfo{};
+        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imageInfo.imageView   = textureImageView;
+        imageInfo.sampler     = textureSampler;
 
-    VkWriteDescriptorSet descriptorWrite{};
-    descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrite.dstBinding      = 2;
-    descriptorWrite.dstArrayElement = targetID;
-    descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    descriptorWrite.descriptorCount = 1;
-    descriptorWrite.pImageInfo      = &imageInfo;
+        VkWriteDescriptorSet descriptorWrite{};
+        descriptorWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        descriptorWrite.dstBinding      = 2;
+        descriptorWrite.dstArrayElement = targetID;
+        descriptorWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        descriptorWrite.descriptorCount = 1;
+        descriptorWrite.pImageInfo      = &imageInfo;
 
-    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        descriptorWrite.dstSet = descriptorSets[i];
-        vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
+        for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            descriptorWrite.dstSet = descriptorSets[i];
+            vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
+        }
     }
 
-    LOG_OUT("Single-channel font atlas updated on GPU: [" + std::to_string(width) + "x" + std::to_string(height) + "] -> ID: " + std::to_string(targetID), true);
+    if(!rgba)LOG_OUT("Single-channel font atlas updated on GPU: [" + std::to_string(width) + "x" + std::to_string(height) + "] -> ID: " + std::to_string(targetID), true);
     return targetID;
 }
 
+void BppEngine::updateHud(const BPP::HudDraw& hud) {
+    if (device == VK_NULL_HANDLE) return;
+
+    imageHeap.collect(frameCounter);
+    uploadHudBuffers(*this, hud, FVector2D(static_cast<float>(swapChainExtent.width),
+                                          static_cast<float>(swapChainExtent.height)));
+}
+
+void BppEngine::rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud) {
+    vkDeviceWaitIdle(device);
+    objectscount = static_cast<uint32_t>(objects.size());
+    createbuffers(device, phyDevice, objects, hud, objbuffers, objectscount,
+        FVector2D(static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height)),
+        transferCommandPool, transferQueue, *this);
+    if (!objectscount) return;
+    bindSceneData();
+}
+
+void BppEngine::bindSceneData() {
+    if (!objectscount || objbuffers.ObjectDataBuffer == VK_NULL_HANDLE) return;
+    const auto write = [&](VkDescriptorSet set, uint32_t binding, VkDeviceSize offset, VkDeviceSize range) {
+        const VkDescriptorBufferInfo info{objbuffers.ObjectDataBuffer, offset, range};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = set; w.dstBinding = binding; w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    };
+    for (size_t i = 0; i < descriptorSets.size(); ++i) {
+        const auto region = objbuffers.objectStride * i;
+        write(descriptorSets[i], 1, region + objbuffers.objectDataOffset, sizeof(ObjectData) * objectscount);
+        write(computeDescriptorSets[i], 0, region + objbuffers.objectDataOffset, sizeof(ObjectData) * objectscount);
+        write(computeDescriptorSets[i], 1, region, sizeof(DrawIndexedIndirectCommand) * objectscount);
+        write(computeDescriptorSets[i], 2, objbuffers.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
+    }
+}
+
 void BppEngine::updateObjects(const std::vector<Object>& objects) {
-    if (objbuffers.ObjectDataBuffer == VK_NULL_HANDLE || objects.empty() || objectscount == 0) return;
+    const size_t count = std::min(objects.size(), objbuffers.objectData.size());
+    for (size_t i = 0; i < count; ++i) objbuffers.objectData[i] = objects[i].data;
+    if (count) objbuffers.objectsPending.fill(true);
+}
 
-    const size_t count = std::min(objects.size(), static_cast<size_t>(objectscount));
-    if (count == 0) return;
-
-    std::vector<ObjectData> dataToUpload;
-    dataToUpload.reserve(count);
-    for (size_t i = 0; i < count; ++i) dataToUpload.push_back(objects[i].data);
-
-    const VkDeviceSize dataSize = sizeof(ObjectData) * dataToUpload.size();
-    VkBuffer stagingBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
-    if (createBuffer(dataSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuffer, stagingBufferMemory) != BUFFOR_SUCES_PASS) {
-        LOG_ERR("failed to create object update staging buffer");
-        return;
+void BppEngine::beginFrame(uint32_t frame) {
+    gpuProfiler.Collect(frame);
+    if (collectSceneStats && objbuffers.objectMap && objectscount) {
+        const auto* map = static_cast<const char*>(objbuffers.objectMap);
+        std::vector<DrawIndexedIndirectCommand> commands(objectscount);
+        std::vector<MeshLod> lods(size_t(objectscount) * MaxMeshLods);
+        std::memcpy(commands.data(), map + objbuffers.objectStride * frame, sizeof(DrawIndexedIndirectCommand) * commands.size());
+        std::memcpy(lods.data(), map + objbuffers.lodOffset, sizeof(MeshLod) * lods.size());
+        sceneStats = {};
+        sceneStats.objects = objectscount;
+        for (size_t i = 0; i < commands.size(); ++i) {
+            const auto* levels = &lods[i * MaxMeshLods];
+            sceneStats.fullTriangles += levels[0].indexCount / 3;
+            if (!commands[i].instanceCount) continue;
+            ++sceneStats.visible;
+            sceneStats.triangles += commands[i].indexCount / 3;
+            uint32_t level = 0;
+            while (level + 1 < MaxMeshLods && levels[level].indexCount != commands[i].indexCount) ++level;
+            ++sceneStats.lods[level];
+        }
     }
+    objbuffers.Flush(device, phyDevice, frame);
+}
 
-    void* dataMap = nullptr;
-    if (vkMapMemory(device, stagingBufferMemory, 0, dataSize, 0, &dataMap) != VK_SUCCESS) {
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingBufferMemory, nullptr);
-        LOG_ERR("failed to map object update staging buffer");
-        return;
+VkCommandBuffer BppEngine::recordCulling(uint32_t frame, const CullingView& view) {
+    const VkCommandBuffer cmd = computeCmdBuffers[frame];
+    vkResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) LOG_ERR("could not begin the culling commands");
+    if (objectscount && objbuffers.ObjectDataBuffer) {
+        gpuProfiler.Reset(cmd, frame, FGpuProfiler::Culling, 1);
+        gpuProfiler.Begin(cmd, frame, FGpuProfiler::Culling);
+        CullingView constants = view;
+        constants.objects = objectscount;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, computePipelineLayout, 0, 1, &computeDescriptorSets[frame], 0, nullptr);
+        vkCmdPushConstants(cmd, computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof constants, &constants);
+        vkCmdDispatch(cmd, (objectscount + 255) / 256, 1, 1);
+        VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_HOST_READ_BIT;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = objbuffers.ObjectDataBuffer;
+        barrier.offset = objbuffers.objectStride * frame;
+        barrier.size = sizeof(DrawIndexedIndirectCommand) * objectscount;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                             0, 0, nullptr, 1, &barrier, 0, nullptr);
+        gpuProfiler.End(cmd, frame, FGpuProfiler::Culling);
     }
-    std::memcpy(dataMap, dataToUpload.data(), static_cast<size_t>(dataSize));
-    vkUnmapMemory(device, stagingBufferMemory);
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) LOG_ERR("could not end the culling commands");
+    return cmd;
+}
 
-    VkCommandBuffer cmd = beginSingleTimeCommands();
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = objbuffers.objectDataOffset;
-    copyRegion.size = dataSize;
-    vkCmdCopyBuffer(cmd, stagingBuffer, objbuffers.ObjectDataBuffer, 1, &copyRegion);
-    endSingleTimeCommands(cmd);
-
-    vkDestroyBuffer(device, stagingBuffer, nullptr);
-    vkFreeMemory(device, stagingBufferMemory, nullptr);
+bool BppEngine::reloadShaders() {
+    const struct { const char* path; shaderc_shader_kind kind; } shaders[]{
+        {"src/shaders/shader.vert", shaderc_vertex_shader}, {"src/shaders/shader.frag", shaderc_fragment_shader},
+        {"src/shaders/shader_hud.vert", shaderc_vertex_shader}, {"src/shaders/shader_hud.frag", shaderc_fragment_shader},
+        {"src/shaders/compute.comp", shaderc_compute_shader}};
+    // The results are cached, so creating the pipelines does not compile them again.
+    for (const auto& shader : shaders) if (Shejdercompile(NwxReadFile(shader.path), shader.kind, shader.path).empty()) return false;
+    vkDeviceWaitIdle(device);
+    for (auto* pipeline : {&graphicsPipeline, &hudPipeline, &computePipeline}) { vkDestroyPipeline(device, *pipeline, nullptr); *pipeline = VK_NULL_HANDLE; }
+    for (auto* layout : {&graphicspipelineLayout, &hudPipelineLayout, &computePipelineLayout}) { vkDestroyPipelineLayout(device, *layout, nullptr); *layout = VK_NULL_HANDLE; }
+    // Existing descriptor sets stay valid with the new layout, because it has the same content.
+    vkDestroyDescriptorSetLayout(device, computeDescriptorSetLayout, nullptr);
+    createGraphicsPipeline();
+    createHudPipeline();
+    createComputePipeline();
+    return true;
 }
 
 // end public
@@ -437,9 +603,9 @@ void BppEngine::createInstance() {
     // the platform/surface extensions used by this renderer.
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "Hello Triangle";
+    appInfo.pApplicationName = "BPP Studio";
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-    appInfo.pEngineName = "No Engine";
+    appInfo.pEngineName = "BPP Engine";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.apiVersion = VK_API_VERSION_1_2;
 
@@ -852,7 +1018,7 @@ void BppEngine::createDescriptorSetLayout() {
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     bindings[0].pImmutableSamplers = nullptr;
 
     bindings[1].binding = 1;
@@ -1101,13 +1267,13 @@ void BppEngine::createDescriptorPool() {
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     poolSizes[1].descriptorCount = static_cast<uint32_t>(maxTextureCount * MAX_FRAMES_IN_FLIGHT);
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT + 2; 
+    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 4; // object data for graphics; object data, commands and levels for culling
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());;
     poolInfo.pPoolSizes = poolSizes.data();
-    poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) + 1; // Graphics sets plus one compute set.
+    poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 2; // A graphics and a compute set per frame.
 
     if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
         LOG_ERR("failed to create descriptor pool!");
@@ -1134,6 +1300,20 @@ void BppEngine::createTextureSampler() {
     if (vkCreateSampler(device, &samplerInfo, nullptr, &textureSampler) != VK_SUCCESS) {
         LOG_ERR("failed to create texture sampler!");
     }
+}
+
+/** @brief Copy both mesh streams in one submission before reusing the staging arena. */
+void BppEngine::submitGeometry(VkDeviceSize vertices,VkDeviceSize indices){
+    auto cmd=beginSingleTimeCommands();
+    VkBufferCopy v{0,0,vertices},i{vertices,0,indices};
+    if(vertices)vkCmdCopyBuffer(cmd,objbuffers.staging,objbuffers.vertexBuffers[0],1,&v);
+    if(indices)vkCmdCopyBuffer(cmd,objbuffers.staging,objbuffers.indexBuffers[0],1,&i);
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+        0,1,&barrier,0,nullptr,0,nullptr);
+    endSingleTimeCommands(cmd);
 }
 
 VkCommandBuffer BppEngine::beginSingleTimeCommands() {
@@ -1172,10 +1352,10 @@ void BppEngine::endSingleTimeCommands(VkCommandBuffer commandBuffer) {
     vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
 }
 
-void BppEngine::transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout) {
+void BppEngine::transitionImageLayout(VkCommandBuffer commandBuffer,VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout) {
     // A pipeline barrier makes image writes visible to later stages and changes
     // the layout required by the next operation.
-    VkCommandBuffer commandBuffer = beginSingleTimeCommands();
+
 
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1201,7 +1381,6 @@ void BppEngine::transitionImageLayout(VkImage image, VkFormat format, VkImageLay
         (oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!supportedTransition) {
         LOG_ERR("unsupported layout transition!");
-        endSingleTimeCommands(commandBuffer);
         return;
     }
 
@@ -1218,13 +1397,13 @@ void BppEngine::transitionImageLayout(VkImage image, VkFormat format, VkImageLay
     }
 
     vkCmdPipelineBarrier(commandBuffer, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-    endSingleTimeCommands(commandBuffer);
+
 }
 
-void BppEngine::copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height) {
+void BppEngine::copyBufferToImage(VkCommandBuffer commandBuffer,VkBuffer buffer, VkImage image, uint32_t width, uint32_t height) {
     // Copy tightly packed staging-buffer data into the image while it is in the
     // transfer-destination layout.
-    VkCommandBuffer commandBuffer = beginSingleTimeCommands();
+
 
     VkBufferImageCopy region{};
     region.bufferOffset = 0;
@@ -1238,7 +1417,7 @@ void BppEngine::copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width
     region.imageExtent = {width, height, 1};
 
     vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    endSingleTimeCommands(commandBuffer);
+
 }
 
 uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
@@ -1275,54 +1454,33 @@ uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) {
     }
 
     // 1. Staging buffer.
-    VkBuffer stagingBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
-    if (createBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuffer, stagingBufferMemory) != BUFFOR_SUCES_PASS) {
-        LOG_ERR("Failed to create staging buffer for BC7");
-        return UINT32_MAX;
-    }
-
-    auto destroyStaging = [&]() {
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingBufferMemory, nullptr);
-        stagingBuffer = VK_NULL_HANDLE;
-        stagingBufferMemory = VK_NULL_HANDLE;
-    };
-
-    void* data = nullptr;
-    if (vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data) != VK_SUCCESS || !data) {
-        LOG_ERR("vkMapMemory failed for BC7 staging buffer: " + filepath);
-        destroyStaging();
-        return UINT32_MAX;
-    }
-    memcpy(data, pixelData, static_cast<size_t>(imageSize));
-    vkUnmapMemory(device, stagingBufferMemory);
+    try { objbuffers.reserveStaging(device,phyDevice,imageSize); }
+    catch(const std::exception& e){LOG_ERR("%s",e.what());return UINT32_MAX;}
+    auto stagingBuffer=objbuffers.staging;
+    std::memcpy(objbuffers.stagingMap,pixelData,static_cast<size_t>(imageSize));
 
     // 2. GPU image from the shared heap. The handle is also the bindless texture ID.
     const uint32_t textureID = imageHeap.create(static_cast<uint32_t>(width),
                                                 static_cast<uint32_t>(height), kFormat);
     if (textureID == INVALID_IMAGE) {
         LOG_ERR("ImageHeap could not create BC7 image: " + filepath);
-        destroyStaging();
+
         return UINT32_MAX;
     }
 
     const VkImage     textureImage     = imageHeap.image(textureID);
     const VkImageView textureImageView = imageHeap.view(textureID);
 
-    // 3. Staging -> image.
-    transitionImageLayout(textureImage, kFormat,
+    auto upload=beginSingleTimeCommands();
+    transitionImageLayout(upload,textureImage, kFormat,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    copyBufferToImage(stagingBuffer, textureImage,
+    copyBufferToImage(upload,stagingBuffer, textureImage,
                       static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-    transitionImageLayout(textureImage, kFormat,
+    transitionImageLayout(upload,textureImage, kFormat,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    // The helpers above wait on the queue, so the staging buffer is safe to destroy here.
-    destroyStaging();
+    endSingleTimeCommands(upload);
 
     // 4. Publish in the bindless array for every frame.
     VkDescriptorImageInfo imageInfo{};
@@ -1383,12 +1541,7 @@ void BppEngine::createDescriptorSets() {
         bufferInfo.offset = 0;
         bufferInfo.range = sizeof(UniformBufferObject);
 
-        VkDescriptorBufferInfo objectDataInfo{};
-        objectDataInfo.buffer = objbuffers.ObjectDataBuffer;
-        objectDataInfo.offset = objbuffers.objectDataOffset;
-        objectDataInfo.range  = sizeof(ObjectData) * objectscount;
-
-        std::array<VkWriteDescriptorSet, 2> writes{};
+        std::array<VkWriteDescriptorSet, 1> writes{};
 
         // Binding 0 supplies view/projection matrices to the vertex shader.
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1399,64 +1552,45 @@ void BppEngine::createDescriptorSets() {
         writes[0].descriptorCount = 1;
         writes[0].pBufferInfo = &bufferInfo;
 
-        uint32_t writeCount = 1;
-        if (objectscount > 0 && objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
-            // Binding 1 exposes per-object records to the vertex shader.
-            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[1].dstSet = descriptorSets[i];
-            writes[1].dstBinding = 1;
-            writes[1].dstArrayElement = 0;
-            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[1].descriptorCount = 1;
-            writes[1].pBufferInfo = &objectDataInfo;
-            writeCount = 2;
-        }
-
-        vkUpdateDescriptorSets(device, writeCount, writes.data(), 0, nullptr);
+        vkUpdateDescriptorSets(device, 1, writes.data(), 0, nullptr);
     }
 
-    // The compute set reads object records and writes indexed-indirect commands.
+    // The first HUD pass can upload both font and retained images before descriptor allocation.
+    auto initialImages=retainedImages;
+    initialImages.push_back(hudFontAtlas.textureID);
+    for(auto id:initialImages){
+        if(!imageHeap.isValid(id)||textureSampler==VK_NULL_HANDLE)continue;
+        VkDescriptorImageInfo fontImageInfo{};
+        fontImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        fontImageInfo.imageView   = imageHeap.view(id);
+        fontImageInfo.sampler     = textureSampler;
+
+        VkWriteDescriptorSet fontWrite{};
+        fontWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        fontWrite.dstBinding      = 2;
+        fontWrite.dstArrayElement = id;
+        fontWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        fontWrite.descriptorCount = 1;
+        fontWrite.pImageInfo      = &fontImageInfo;
+
+        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            fontWrite.dstSet = descriptorSets[i];
+            vkUpdateDescriptorSets(device, 1, &fontWrite, 0, nullptr);
+        }
+    }
+
+    // The compute sets read object records and levels of detail and write indexed-indirect commands.
+    const std::vector<VkDescriptorSetLayout> computeLayouts(MAX_FRAMES_IN_FLIGHT, computeDescriptorSetLayout);
+    computeDescriptorSets.resize(MAX_FRAMES_IN_FLIGHT);
     VkDescriptorSetAllocateInfo computeAllocInfo{};
     computeAllocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    computeAllocInfo.descriptorPool = descriptorPool; 
-    computeAllocInfo.descriptorSetCount = 1;
-    computeAllocInfo.pSetLayouts = &computeDescriptorSetLayout; 
-
-    if (vkAllocateDescriptorSets(device, &computeAllocInfo, &computeDescriptorSet) != VK_SUCCESS) {
-        LOG_ERR("failed to allocate compute descriptor set!");
+    computeAllocInfo.descriptorPool = descriptorPool;
+    computeAllocInfo.descriptorSetCount = uint32_t(computeLayouts.size());
+    computeAllocInfo.pSetLayouts = computeLayouts.data();
+    if (vkAllocateDescriptorSets(device, &computeAllocInfo, computeDescriptorSets.data()) != VK_SUCCESS) {
+        LOG_ERR("failed to allocate compute descriptor sets!");
     }
-
-    if (objectscount > 0 && objbuffers.ObjectDataBuffer != VK_NULL_HANDLE) {
-        VkDescriptorBufferInfo objectDataBufferInfo{};
-        objectDataBufferInfo.buffer = objbuffers.ObjectDataBuffer;
-        objectDataBufferInfo.offset = objbuffers.objectDataOffset;
-        objectDataBufferInfo.range  = sizeof(ObjectData) * objectscount;
-
-        VkDescriptorBufferInfo indirectBufferInfo{};
-        indirectBufferInfo.buffer = objbuffers.ObjectDataBuffer;
-        indirectBufferInfo.offset = 0;
-        indirectBufferInfo.range  = sizeof(DrawIndexedIndirectCommand) * objectscount;
-
-        VkWriteDescriptorSet computeWrites[2]{};
-
-        computeWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        computeWrites[0].dstSet = computeDescriptorSet;
-        computeWrites[0].dstBinding = 0;
-        computeWrites[0].dstArrayElement = 0;
-        computeWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        computeWrites[0].descriptorCount = 1;
-        computeWrites[0].pBufferInfo = &objectDataBufferInfo;
-
-        computeWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        computeWrites[1].dstSet = computeDescriptorSet;
-        computeWrites[1].dstBinding = 1;
-        computeWrites[1].dstArrayElement = 0;
-        computeWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        computeWrites[1].descriptorCount = 1;
-        computeWrites[1].pBufferInfo = &indirectBufferInfo;
-
-        vkUpdateDescriptorSets(device, 2, computeWrites, 0, nullptr);
-    }
+    bindSceneData();
 }
 
 void BppEngine::createFramebuffers() {
@@ -1474,9 +1608,7 @@ void BppEngine::createFramebuffers() {
         LOG_ERR("failed to allocate static command buffers!");
     }
 
-    for (size_t i = 0; i < commandBuffers.size(); ++i) {
-        recordCommandBuffer(commandBuffers[i], static_cast<uint32_t>(i), 0);
-    }
+    // Each frame records commands for its acquired image and current descriptors.
 }
 
 void BppEngine::createSyncObjects() {
@@ -1547,6 +1679,8 @@ void BppEngine::cleanup() {
     // Release GPU objects in dependency order: frame resources, descriptors,
     // images, pipelines, command pools, device, then instance-level objects.
     cleanupSwapChain();
+    BPP::SetTextMeasure(nullptr, nullptr);
+    BPP::Slate::SetTextureResolver(nullptr, nullptr);
     BPP::DestroyFontAtlas(hudFontAtlas);
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -1582,6 +1716,10 @@ void BppEngine::cleanup() {
     }
 
     imageHeap.shutdown();
+    gpuProfiler.Destroy();
+    BPP::Cache::SavePipelines(device, phyDevice, pipelineCache);
+    if (pipelineCache) vkDestroyPipelineCache(device, pipelineCache, nullptr);
+    pipelineCache = VK_NULL_HANDLE;
 
     textureImages.clear();
     textureImageViews.clear();
@@ -1610,6 +1748,7 @@ void BppEngine::cleanup() {
     vkDestroyCommandPool(device, commandPool, nullptr);
 
     fxaaDestroy(fxaa, device);
+    msaaDestroy(msaa, device);
 
     vkDestroyDevice(device, nullptr);
 

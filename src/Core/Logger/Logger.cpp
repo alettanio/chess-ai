@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstdio>
+#include <string>
 
 namespace BPP::logger {
     static HANDLE g_file_handle = INVALID_HANDLE_VALUE;
@@ -46,9 +47,13 @@ namespace BPP::logger {
             NULL
         );
 
-        if (g_file_handle == INVALID_HANDLE_VALUE) {
-            MessageBoxA(NULL, "Failed to initialize log file!", "Logger Error", MB_ICONERROR);
-            return;
+        if (g_file_handle == INVALID_HANDLE_VALUE && GetLastError()==ERROR_SHARING_VIOLATION) {
+            std::string fallback=std::string(filename)+"."+std::to_string(GetCurrentProcessId())+".log";
+            g_file_handle=CreateFileA(fallback.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,
+                                      CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        }
+        if(g_file_handle==INVALID_HANDLE_VALUE){
+            OutputDebugStringA("BPP: log file unavailable. Using console output.\n");
         }
 
         g_heap_handle = GetProcessHeap();
@@ -200,8 +205,7 @@ namespace BPP::logger {
             SecureZeroMemory(g_log_buffer, BUFFER_SIZE);
         }
 
-        MessageBoxA(NULL, "A critical error occurred in the application!\nCheck the log file.",
-                    "Critical Application Error", MB_ICONERROR | MB_OK | MB_SYSTEMMODAL);
+        OutputDebugStringA("BPP: error recorded in the engine log.\n");
     }
 }
 

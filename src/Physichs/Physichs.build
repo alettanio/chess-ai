@@ -1,0 +1,4 @@
+[Physichs]
+Type = SharedLibrary
+Sources = *.cpp
+Defines = BPP_PHYSICHS_EXPORTS

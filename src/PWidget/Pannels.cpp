@@ -1,4 +1,5 @@
 #include "PWidget/Pannels.hpp"
+#include "PWidget/Widgets.hpp"
 #include "Core/Core.h"
 
 namespace BPP {
@@ -466,6 +467,13 @@ FRect CalculateChildGeometry(
     const float SafeParentWidth = (std::max)(0.0f, ParentSize.X);
     const float SafeParentHeight = (std::max)(0.0f, ParentSize.Y);
 
+    // DefaultDesiredSize belongs to the child being placed. Its neighbours must be measured on their own.
+    auto AutomaticWidth = [&](const HorizontalBoxSlot& Other, const Widget* Child)
+    {
+        if (Other.DesiredSize.X > 0.0f) return Other.DesiredSize.X;
+        return &Other == &Slot || !Child ? DefaultDesiredSize.X : Child->ComputeDesiredSize().X;
+    };
+
     float TotalAutoWidth = 0.0f;
     float TotalFillWeight = 0.0f;
 
@@ -482,9 +490,7 @@ FRect CalculateChildGeometry(
 
         if (HSlot->Size.SizeRule == ESlateSizeRule::Automatic)
         {
-            const float DesiredW = HSlot->DesiredSize.X > 0.0f
-                ? HSlot->DesiredSize.X
-                : DefaultDesiredSize.X;
+            const float DesiredW = AutomaticWidth(*HSlot, Child);
             TotalAutoWidth += (std::max)(0.0f, DesiredW) + HSlot->Padding.Left + HSlot->Padding.Right;
         }
         else
@@ -516,9 +522,7 @@ FRect CalculateChildGeometry(
         float SlotWidth = 0.0f;
         if (HSlot->Size.SizeRule == ESlateSizeRule::Automatic)
         {
-            const float DesiredW = HSlot->DesiredSize.X > 0.0f
-                ? HSlot->DesiredSize.X
-                : DefaultDesiredSize.X;
+            const float DesiredW = AutomaticWidth(*HSlot, Child);
             SlotWidth = (std::max)(0.0f, DesiredW) + HSlot->Padding.Left + HSlot->Padding.Right;
         }
         else if (TotalFillWeight > 0.0f)
@@ -577,6 +581,19 @@ FRect CalculateChildGeometry(
     return Result;
 }
 
+FRect Border::ContentRect(FVector2D size,FVector2D desired) const{
+    auto width=std::max(0.f,size.X-Padding.Left-Padding.Right);
+    auto height=std::max(0.f,size.Y-Padding.Top-Padding.Bottom);
+    float x=Padding.Left;
+    if(HorizontalAlignment!=EHorizontalAlignment::HAlign_Fill){
+        auto child=std::clamp(desired.X*DesiredSizeScale.X,0.f,width);
+        if(HorizontalAlignment==EHorizontalAlignment::HAlign_Right)x+=width-child;
+        if(HorizontalAlignment==EHorizontalAlignment::HAlign_Center)x+=(width-child)*.5f;
+        width=child;
+    }
+    return {x,Padding.Top,width,height};
+}
+
 FRect CalculateChildGeometry(
     FVector2D ParentSize,
     const PanelSlot* Slot,
@@ -585,6 +602,17 @@ FRect CalculateChildGeometry(
     if (!Slot)
         return FRect();
 
+    if(auto* border=dynamic_cast<const Border*>(Slot->Parent))
+        return border->ContentRect(ParentSize,ChildDesiredSize);
+    if (const auto* Arranged = dynamic_cast<const ArrangedPanel*>(Slot->Parent))
+        return Arranged->ChildRect(ParentSize, Slot);
+    if (const auto* Scroll = dynamic_cast<const ScrollBox*>(Slot->Parent))
+    {
+        std::vector<FRect> Rects;
+        Scroll->Arrange(ParentSize, Rects);
+        for (int32 i = 0; i < Scroll->GetChildrenCount(); ++i)
+            if (Scroll->GetChildAt(i) == Slot->Content) return Rects[static_cast<size_t>(i)];
+    }
     if (const auto* CanvasSlot = dynamic_cast<const CanvasPanelSlot*>(Slot))
     {
         FRect Result = CalculateChildGeometry(ParentSize, CanvasSlot->LayoutData);
@@ -1070,3 +1098,4 @@ void ProgressBar::SetFillColorAndOpacity(FLinearColor InColor)
 }
 
 } // namespace BPP
+#include "Viewport.inl"

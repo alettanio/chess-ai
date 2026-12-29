@@ -19,6 +19,7 @@
 #include <cmath>
 #include <memory>
 #include "Core/Core.h"
+#include "PWidget/WidgetEvents.hpp"
 
 // Standard UI Button Event Delegates
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnButtonClickedEvent);
@@ -105,6 +106,8 @@ struct FRect
     }
 };
 
+#include "PWidget/Input.hpp"
+
 namespace BPP {
 
 // --- ENUMS & STYLES ---
@@ -118,6 +121,7 @@ class GridSlot;
 class HorizontalBox;
 class HorizontalBoxSlot;
 class ScrollBoxSlot;
+class ArrangedPanel;
 
 /**
  * @brief Specifies automatic child arrangement direction for sequential layout panels.
@@ -375,10 +379,10 @@ struct FWidgetTransform
     /** Multiplier scale along X and Y axes (1.0 = 100%). */
     FVector2D Scale{ 1.0f, 1.0f };
 
-    /** Stored skew/shear coefficients along X and Y axes (not currently applied by PWidgetrenderer). */
+    /** Stored skew/shear coefficients along X and Y axes (not currently applied by Slate). */
     FVector2D Shear{ 0.0f, 0.0f };
 
-    /** Stored rotation angle (not currently applied by PWidgetrenderer). */
+    /** Stored rotation angle (not currently applied by Slate). */
     float Angle = 0.0f;
 };
 
@@ -722,7 +726,7 @@ public:
     /** Visual 2D transformation (translation, scale, shear, angle). */
     FWidgetTransform RenderTransform;
 
-    /** Stored normalized transform pivot [0..1] (default: center 0.5, 0.5; not currently used by PWidgetrenderer). */
+    /** Stored normalized transform pivot [0..1] (default: center 0.5, 0.5; not currently used by Slate). */
     FVector2D RenderTransformPivot{ 0.5f, 0.5f };
 
     /** Overall alpha multiplier [0.0 .. 1.0] applied during rendering. */
@@ -734,7 +738,68 @@ public:
     /** Mouse cursor shape shown when hovering over this widget. */
     NwxMouseCursor::Type Cursor = NwxMouseCursor::Default;
 
+    /** Text shown after the mouse rests on this widget. */
+    std::string ToolTipText;
+    /** Line drawn along the edges of any widget. Zero hides it. */
+    float FrameThickness = 0.0f;
+    FLinearColor FrameColor{0.85f, 0.88f, 0.94f, 1.0f};
+
+    /** Interaction state maintained by FSlateApplication and used while painting. */
+    bool bIsHovered = false, bIsPressed = false, bHasKeyboardFocus = false;
+
     virtual ~Widget() = default;
+
+    // ---- Events ------------------------------------------------------------
+    /** @brief Delegate for a serialized event slot, or null when the widget has no such event. */
+    virtual FMulticastDelegate* FindEvent(EHudEventSlot) { return nullptr; }
+    /** @brief Current value passed to a bound function that asks for one more parameter. */
+    virtual BppValue EventValue(EHudEventSlot) const { return {}; }
+    bool Broadcast(EHudEventSlot slot);
+    virtual ArrangedPanel* AsArrangedPanel() { return nullptr; }
+
+    // ---- Layout ------------------------------------------------------------
+    /** @brief Size requested from an automatic slot. */
+    virtual FVector2D ComputeDesiredSize() const { return {100.0f, 32.0f}; }
+
+    // ---- Input -------------------------------------------------------------
+    /** @brief Widgets that react to the mouse. Others let clicks pass to whatever lies below them. */
+    virtual bool IsInteractive() const { return SupportsKeyboardFocus() || !ToolTipText.empty(); }
+    virtual FReply OnMouseButtonDown(const FPointerEvent&) { return FReply::Unhandled(); }
+    virtual FReply OnMouseButtonUp(const FPointerEvent&) { return FReply::Unhandled(); }
+    virtual FReply OnMouseMove(const FPointerEvent&) { return FReply::Unhandled(); }
+    virtual FReply OnMouseWheel(const FPointerEvent&) { return FReply::Unhandled(); }
+    virtual void OnMouseEnter() {}
+    virtual void OnMouseLeave() {}
+    virtual FReply OnKeyDown(const FKeyEvent&) { return FReply::Unhandled(); }
+    virtual bool SupportsKeyboardFocus() const { return false; }
+    virtual void OnFocusChanged(bool) {}
+
+    // ---- Text editing ------------------------------------------------------
+    virtual bool GetTextEdit(FTextEditTarget&) { return false; }
+    virtual void OnTextEdited() {}
+    virtual void OnTextCommit(ETextCommit) {}
+    /** @brief Byte offset below a window position. */
+    virtual size_t TextPositionAt(const FPointerEvent&) const { return 0; }
+
+    // ---- Popup list --------------------------------------------------------
+    /** @brief Number of rows in the open popup, or 0 when it is closed. */
+    virtual int PopupItemCount() const { return 0; }
+    virtual std::string PopupItem(int) const { return {}; }
+    virtual bool PopupItemEnabled(int) const { return true; }
+    virtual int PopupSelectedItem() const { return -1; }
+    virtual float PopupItemHeight() const { return 22.0f; }
+    virtual float PopupMaxHeight() const { return 330.0f; }
+    virtual void PopupSelect(int) {}
+    virtual void PopupClose() {}
+    int PopupHighlight = -1;
+    float PopupScroll = 0.0f;
+
+    // ---- Drag and drop -----------------------------------------------------
+    virtual bool OnDragDetected(FDragDropOperation&) { return false; }
+    /** @brief Return true to accept the item at this place. */
+    virtual bool OnDragOver(const FDragDropOperation&, const FPointerEvent&) { return false; }
+    virtual void OnDragLeave() {}
+    virtual bool OnDrop(const FDragDropOperation&, const FPointerEvent&) { return false; }
 
     /**
      * @brief Updates the rendering and hit-testing visibility mode of this widget.
@@ -771,6 +836,11 @@ public:
  */
 class PANNELS_API Panel : public Widget
 {
+public:
+    Panel()=default;
+    /** @brief Copy presentation state only. The viewport reconnects cloned children. */
+    Panel(const Panel& other):Widget(other){Slot=nullptr;}
+    Panel& operator=(const Panel&)=delete;
 protected:
     /** Array of active child slots managed by this panel. */
     TArray<PanelSlot*> Slots;
@@ -942,6 +1012,7 @@ public:
      * @param Coefficient Fill weight (values > 0 share height proportionally).
      */
     void SetRowFill(int32 RowIndex, float Coefficient);
+    FVector2D ComputeDesiredSize() const override;
 };
 
 /**
@@ -998,6 +1069,7 @@ public:
      * @return Pointer to HorizontalBoxSlot, or nullptr if Index is out of range.
      */
     const HorizontalBoxSlot* GetHorizontalBoxSlotAt(int32 Index) const;
+    FVector2D ComputeDesiredSize() const override;
 };
 
 /**
@@ -1008,6 +1080,8 @@ public:
 class PANNELS_API ScrollBoxSlot : public PanelSlot
 {
 public:
+    /** Positive components replace the measured size of the child. */
+    FVector2D DesiredSize{0.0f, 0.0f};
     FMargin Padding;
     EHorizontalAlignment HorizontalAlignment = EHorizontalAlignment::HAlign_Fill;
     EVerticalAlignment VerticalAlignment = EVerticalAlignment::VAlign_Fill;
@@ -1061,6 +1135,24 @@ public:
      * @param ContentExtent Total scrollable content length minus viewport length.
      */
     void ScrollToEnd(float ContentExtent = 0.0f);
+    // FSlateApplication interface
+    FMulticastDelegate OnUserScrolled;
+    /** Extents written by the layout pass: full content and visible part along the scroll axis. */
+    mutable float ContentExtent = 0.0f, ViewExtent = 0.0f;
+    float MaxScrollOffset() const { return (std::max)(0.0f, ContentExtent - ViewExtent); }
+    void ScrollWidgetIntoView(const Widget* widget);
+    /** @brief Stack children along the scroll axis. Fills one rectangle per child. */
+    void Arrange(FVector2D size, std::vector<FRect>& out) const;
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override { return slot == EHudEventSlot::OnScrolled ? &OnUserScrolled : nullptr; }
+    BppValue EventValue(EHudEventSlot) const override { return BppValue(ScrollOffset); }
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseMove(const FPointerEvent& event) override;
+    FReply OnMouseWheel(const FPointerEvent& event) override;
+private:
+    bool IsInteractive() const override { return true; }
+    float DragStart = 0.0f, DragOffset = 0.0f;
+
 };
 
 /**
@@ -1095,6 +1187,15 @@ public:
      * @brief Toggles between Checked and Unchecked and broadcasts OnCheckStateChanged.
      */
     void ToggleCheckedState();
+    // FSlateApplication interface
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
+    BppValue EventValue(EHudEventSlot slot) const override;
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseButtonUp(const FPointerEvent& event) override;
+    FReply OnKeyDown(const FKeyEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return true; }
+
 };
 
 /**
@@ -1189,6 +1290,22 @@ public:
 
     /** @brief Returns whether the dropdown list is currently open. */
     bool IsOpen() const;
+    // FSlateApplication interface
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
+    BppValue EventValue(EHudEventSlot slot) const override;
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseWheel(const FPointerEvent& event) override;
+    FReply OnKeyDown(const FKeyEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return true; }
+    int PopupItemCount() const override { return bIsOpen ? GetOptionCount() : 0; }
+    std::string PopupItem(int index) const override { return GetOptionAtIndex(index); }
+    int PopupSelectedItem() const override { return SelectedIndex; }
+    float PopupItemHeight() const override { return FontSize + 10.0f; }
+    float PopupMaxHeight() const override { return MaxListHeight; }
+    void PopupSelect(int index) override { SetSelectedIndex(index); Close(); }
+    void PopupClose() override { Close(); }
+
 };
 
 /**
@@ -1233,6 +1350,27 @@ public:
 
     /** @brief Triggers the OnTextCommitted delegate. */
     void CommitText();
+    // FSlateApplication interface
+    FTextCursor TextCursor;
+    float TextScroll = 0.0f;        ///< Horizontal scroll that keeps the caret visible.
+    int32_t MaxLength = 0;
+    bool bSelectAllOnFocus = false;
+    bool bClearOnEscape = false;
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
+    BppValue EventValue(EHudEventSlot slot) const override;
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseMove(const FPointerEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return true; }
+    void OnFocusChanged(bool focused) override;
+    bool GetTextEdit(FTextEditTarget& target) override;
+    void OnTextEdited() override { OnTextChanged.Broadcast(); }
+    void OnTextCommit(ETextCommit) override { OnTextCommitted.Broadcast(); }
+    size_t TextPositionAt(const FPointerEvent& event) const override;
+    /** @brief Text as painted: bullets for a password. */
+    std::string DisplayText() const;
+    FSlateFontInfo TextFont() const;
+
 };
 
 /**
@@ -1283,6 +1421,19 @@ public:
 
     /** @brief Sets the step increment used when stepping the slider. */
     void SetStepSize(float InStepSize);
+    // FSlateApplication interface
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
+    BppValue EventValue(EHudEventSlot slot) const override;
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseMove(const FPointerEvent& event) override;
+    FReply OnMouseWheel(const FPointerEvent& event) override;
+    FReply OnKeyDown(const FKeyEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return !bLocked; }
+    bool IsInteractive() const override { return true; }
+private:
+    void SetFromPointer(const FPointerEvent& event);
+
 };
 
 /**
@@ -1314,6 +1465,8 @@ public:
 
     /** @brief Sets the fill color and opacity multiplier. */
     void SetFillColorAndOpacity(FLinearColor InColor);
+    FVector2D ComputeDesiredSize() const override { return {200.0f, 20.0f}; }
+
 };
 
 /**
@@ -1348,6 +1501,21 @@ public:
 
     /** Broadcast when mouse cursor leaves the button's bounding area. */
     FOnButtonHoverEvent OnUnhovered;
+    // FSlateApplication interface
+    FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
+    FVector2D ComputeDesiredSize() const override;
+    FReply OnMouseButtonDown(const FPointerEvent& event) override;
+    FReply OnMouseButtonUp(const FPointerEvent& event) override;
+    void OnMouseEnter() override { OnHovered.Broadcast(); }
+    void OnMouseLeave() override { OnUnhovered.Broadcast(); }
+    FReply OnKeyDown(const FKeyEvent& event) override;
+    bool SupportsKeyboardFocus() const override { return bIsFocusable; }
+    bool IsInteractive() const override { return true; }
+    bool bIsFocusable = true;
+    float CornerRadius = 4.0f;
+private:
+    FVector2D PressPosition;
+
 };
 
 /**
@@ -1382,6 +1550,13 @@ public:
 
     /** @brief Updates the font information (size, path, outline, etc.). */
     void SetFont(const FSlateFontInfo& InFontInfo);
+    /** Wraps at the slot width when enabled. */
+    bool bAutoWrapText = false;
+    /** 0 left, 1 center, 2 right. */
+    int32_t Justification = 0;
+    float LineHeightPercentage = 1.0f;
+    FVector2D ComputeDesiredSize() const override;
+
 };
 
 /**
@@ -1401,6 +1576,10 @@ public:
      * @param InBrush Brush configuration containing resource name, size, and tint.
      */
     void SetBrush(const FSlateBrush& InBrush);
+    FVector2D ComputeDesiredSize() const override { return Brush.ImageSize; }
+    /**  Corner rounding of a solid color image. */
+    float CornerRadius = 0.0f;
+
 };
 
 /**
@@ -1409,12 +1588,133 @@ public:
 * Owns all created Widget instances in `allWidgets` to prevent memory leaks.
 * Top-level widgets without parents are accessible via `rootWidgets`.
 */
+namespace Slate { struct SLayer; }
 struct HudDraw {
+    std::vector<Slate::SLayer*> slateLayers;
     std::vector<std::unique_ptr<Widget>> allWidgets; ///< Complete owner storage for all UI nodes.
     std::vector<Widget*> rootWidgets;               ///< Non-owning pointers to top-level root widgets.
-    // Parallel to allWidgets. The binary HUD format stores these IDs before each
-    // widget record; tools can preserve them without parsing the file twice.
     std::vector<uint32_t> widgetIds;
+    HudDraw()=default;
+    HudDraw(HudDraw&&)=default;
+    HudDraw& operator=(HudDraw&& other) noexcept {
+        slateLayers.swap(other.slateLayers);
+        allWidgets.swap(other.allWidgets);rootWidgets.swap(other.rootWidgets);widgetIds.swap(other.widgetIds);
+        return *this;
+    }
+    ~HudDraw(){
+        // Detach non-owning slots while every child is still alive.
+        for(auto& w:allWidgets)if(auto p=dynamic_cast<Panel*>(w.get()))p->ClearChildren();
+    }
+};
+
+using FSlateColor=FLinearColor;
+
+/** @brief A single-child panel with a tinted background and padded content. */
+class PANNELS_API Border : public ContentWidget {
+public:
+    FSlateBrush Brush{};
+    FLinearColor BrushColor{},ContentColorAndOpacity{};
+    FMargin Padding{};
+    EHorizontalAlignment HorizontalAlignment=EHorizontalAlignment::HAlign_Fill;
+    FVector2D DesiredSizeScale{1,1};
+    bool bShowEffectWhenDisable=true;
+    /** @brief Change the background tint without changing the child color. */
+    void SetBrushColor(FLinearColor InBrushColor){BrushColor=InBrushColor;}
+    void SetPadding(FMargin InPadding){Padding=InPadding;}
+    PanelSlot* AddChild(Widget* child) override{
+        return GetChildrenCount()?nullptr:Panel::AddChild(child);
+    }
+    FRect ContentRect(FVector2D size,FVector2D desired) const;
+    FVector2D ComputeDesiredSize() const override;
+    float CornerRadius=0.f;
+    float OutlineThickness=0.f;
+    FLinearColor OutlineColor{.33f,.38f,.46f,1.f};
+};
+
+/** @brief A canvas whose active child is the only visible page. */
+class PANNELS_API WidgetSwitcher : public CanvasPanel {
+public:
+    int32_t ActiveWidgetIndex=0;
+    Widget* GetActiveWidget() const {return GetChildAt(ActiveWidgetIndex);}
+    bool SetActiveWidgetIndex(int32_t index){
+        if(!GetChildAt(index))return false;
+        ActiveWidgetIndex=index;return true;
+    }
+    bool SetActiveWidget(Widget* target){
+        for(int i=0;i<GetChildrenCount();++i)if(GetChildAt(i)==target)return SetActiveWidgetIndex(i);
+        return false;
+    }
+};
+
+/** @brief Cache child layout until geometry or widget properties change. */
+class PANNELS_API InvalidationBox : public CanvasPanel {
+public:
+    bool CanCache=true;
+    uint64_t Generation=0;
+    std::shared_ptr<void> LayoutCache;
+    void InvalidateCache(){LayoutCache.reset();++Generation;}
+};
+
+/** @brief Flatten child drawing into a reusable RGBA image at a chosen frame interval. */
+class PANNELS_API RetainerBox : public CanvasPanel {
+public:
+    uint32_t PhaseCount=3;
+    uint64_t LastFrame=UINT64_MAX;
+    uint32_t TextureId=UINT32_MAX,Width=0,Height=0;
+    std::vector<uint32_t> Pixels;
+    void RequestRender(){LastFrame=UINT64_MAX;}
+    bool NeedsRender(uint64_t frame) const {
+        return LastFrame==UINT64_MAX||frame-LastFrame>=std::max(1u,PhaseCount);
+    }
+};
+
+/** @brief Non-owning index of the widgets owned by a UserWidget. */
+struct WidgetTree {
+    Widget* RootWidget=nullptr;
+    TArray<Widget*> AllWidgets;
+};
+
+class Viewport;
+
+class PANNELS_API UserWidget : public CanvasPanel {
+    BPP::WidgetTree tree;
+    std::unique_ptr<Slate::SLayer> live;
+    Viewport* viewport=nullptr;
+    friend class Viewport;
+public:
+    BPP::WidgetTree* WidgetTree=&tree;
+    HudDraw Content;
+    FLinearColor ColorAndOpacity{};
+    FSlateColor ForegroundColor{};
+    FMargin Padding{};
+    int32_t ZOrder=0;
+    ~UserWidget() override;
+    void RebuildTree();
+    /** @brief Compile the Slate hierarchy on first attachment and sort it by layer. */
+    Slate::SLayer* AddToViewport(int32_t z_order=0);
+    Slate::SLayer* AddToViewport(Viewport& target,int32_t z_order=0);
+    void RemoveFromParent();
+    bool IsInViewport() const{return viewport!=nullptr;}
+    Slate::SLayer* GetViewportInstance() const{return live.get();}
+};
+
+/** @brief Ordered display list. Source widgets own their live instances. */
+class PANNELS_API Viewport {
+    std::vector<UserWidget*> layers;
+    HudDraw draw;
+    void Rebuild();
+    friend class UserWidget;
+public:
+    static Viewport& Get();
+    ~Viewport();
+    void Clear();
+    HudDraw& Draw(){return draw;}
+    size_t Num() const{return layers.size();}
+    /** @brief Resolve buttons from front to back, including active switcher pages. */
+    Button* HitTest(FVector2D point,FVector2D size,uint32_t first=0,uint32_t last=UINT32_MAX) const;
+    void Invalidate(){++Revision;}
+    uint64_t Revision=0;
 };
 
 } // namespace BPP
+#include "Slate/Tree.hpp"

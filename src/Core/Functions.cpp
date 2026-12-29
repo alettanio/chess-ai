@@ -1,4 +1,10 @@
 #include "Core/Functions.hpp"
+#include "Core/Core.h"
+
+BppClassRegistry& BppClassRegistry::Get() {
+    static BppClassRegistry Instance;
+    return Instance;
+}
 
 union uif32
 	{

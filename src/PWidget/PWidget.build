@@ -1,0 +1,7 @@
+[PWidget]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = Core
+Defines = BUILD_PANNELS_DLL
+StaticRuntime = true
+Libraries = user32, kernel32, gdi32, winmm
