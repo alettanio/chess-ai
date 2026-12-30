@@ -118,6 +118,9 @@ void HelpWindow::OnRefresh() {
     add("Mouse", "Alt+Left button", "Select a loop in Edit Mode, with Ctrl a ring");
     add("Mouse", "Drag", "Rectangle in Edit Mode or from an empty place");
     add("Mouse", "0-9 . -", "Exact value while something moves");
+    add("Mouse", "Corner of an area", "Drag inside to split, onto a neighbor to join, with Ctrl to swap");
+    add("Mouse", "Border of an area", "Drag to resize, right button for a menu");
+    add("Mouse", "Header of an area", "Double click maximizes, right button for a menu");
     for (const auto* command : Studio().commands.Ordered()) if (command->Chord.IsValid()) add(command->Category, command->Chord.ToString(), command->Label);
     // Both columns get about the same number of lines.
     size_t total = 0, used = 0;
@@ -144,6 +147,14 @@ void ScriptWindow::Setup(EAction next) {
     Notice->Text.clear();
     NameBox->Text = action == EAction::Rename ? old : std::string();
     SetShown(NameBox, action != EAction::Delete);
+    SetShown(Kind, action == EAction::Create);
+    SetShown(KindInfo, action == EAction::Create);
+    KindChanged();
+}
+void ScriptWindow::KindChanged() {
+    const char* const infos[] = {"Runs on an object. Add it in Details, Scripts, or create it with SpawnActor", "Walks, jumps and has a camera already. Add it to a capsule", "Exists once and starts together with Play", "Page made in HudEditor, shown with CreateWidget and AddToViewport"};
+    KindInfo->Text = infos[std::clamp(Kind->SelectedIndex, 0, 3)];
+    Studio().dirty = true;
 }
 void ScriptWindow::Apply() {
     auto& studio = Studio();
@@ -155,8 +166,11 @@ void ScriptWindow::Apply() {
             if (!ScriptFiles::Writable(studio.assetPath)) throw std::runtime_error("Only Content is writable");
             for (const char c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != ' ') throw std::runtime_error("Use letters, digits, spaces, - and _");
             if (!fs::create_directory(studio.assetPath / fs::u8path(name))) throw std::runtime_error("This folder already exists");
+        } else if (action == EAction::Create) {
+            ScriptFiles::CreateClass(studio.assetPath, name, ScriptFiles::EKind(std::clamp(Kind->SelectedIndex, 0, 3)));
+            OpenInCodeEditor(studio.assetPath / (name + ".cpp"));
         } else ScriptFiles::Change(studio.assetPath, action == EAction::Create ? std::string() : studio.selectedScript, action == EAction::Delete ? std::string() : name);
-        studio.Notify(action == EAction::Folder ? "Folder created" : action == EAction::Create ? "Class " + name + " created. Build the project to use it" : action == EAction::Rename ? "Class renamed" : "Class moved to build/Trash", Slate::ENotification::Success);
+        studio.Notify(action == EAction::Folder ? "Folder created" : action == EAction::Create ? "Class " + name + " created. It is ready in a moment" : action == EAction::Rename ? "Class renamed" : "Class moved to build/Trash", Slate::ENotification::Success);
         studio.selectedScript.clear();
         studio.ReloadAssets();
         Close();

@@ -1,6 +1,10 @@
 #version 450
 // Halves a depth image. Every result is the largest of the four values below it, so nothing visible is called hidden.
+#ifdef MULTISAMPLED
+layout(set = 0, binding = 0) uniform sampler2DMS source;
+#else
 layout(set = 0, binding = 0) uniform sampler2D source;
+#endif
 layout(set = 0, binding = 1, r32f) uniform writeonly image2D result;
 layout(push_constant) uniform Constants {
     ivec2 offset;       // corner of the viewport in the depth image, zero for the other steps
@@ -8,13 +12,22 @@ layout(push_constant) uniform Constants {
 } pc;
 layout(local_size_x = 8, local_size_y = 8) in;
 
+float depthAt(ivec2 place) {
+#ifdef MULTISAMPLED
+    float farthest = 0.0;
+    for (int i = 0; i < textureSamples(source); ++i) farthest = max(farthest, texelFetch(source, place, i).r);
+    return farthest;
+#else
+    return texelFetch(source, place, 0).r;
+#endif
+}
+
 void main() {
     ivec2 target = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(target, (pc.size + 1) / 2))) return;
     ivec2 low = target * 2, high = min(low + 1, pc.size - 1);
     low += pc.offset;
     high += pc.offset;
-    float a = texelFetch(source, low, 0).r, b = texelFetch(source, ivec2(high.x, low.y), 0).r;
-    float c = texelFetch(source, ivec2(low.x, high.y), 0).r, d = texelFetch(source, high, 0).r;
+    float a = depthAt(low), b = depthAt(ivec2(high.x, low.y)), c = depthAt(ivec2(low.x, high.y)), d = depthAt(high);
     imageStore(result, target, vec4(max(max(a, b), max(c, d))));
 }

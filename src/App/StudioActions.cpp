@@ -1,7 +1,9 @@
 // Functions of the editor. Each one is reflected, so HudEditor can connect any button to it by name.
 #include "App/StudioUI.hpp"
+#include "App/Areas.hpp"
 #include "App/SceneFile.hpp"
 #include "App/ScriptFiles.hpp"
+#include "App/UI/InputWindow.hpp"
 #include "App/UI/Menus.hpp"
 #include "App/UI/SettingsWindow.hpp"
 #include "App/UI/Windows.hpp"
@@ -45,6 +47,7 @@ void StudioUI::OpenContentMenu() {
 }
 void StudioUI::OpenSettings() { Begin(); OpenPage<SettingsWindow>(); }
 void StudioUI::OpenKeyBindings() { Begin(); if (auto* page = OpenPage<SettingsWindow>()) page->ShowCategory("Key Bindings"); }
+void StudioUI::OpenProjectInput() { Begin(); OpenPage<InputWindow>(); }
 void StudioUI::OpenImport() { Begin(); OpenPage<ImportWindow>(); }
 void StudioUI::OpenLibrary() { Begin(); OpenPage<TextureWindow>(); }
 void StudioUI::OpenHelp() { Begin(); OpenPage<HelpWindow>(); }
@@ -114,17 +117,37 @@ void StudioUI::PhysicsDemo() {
 void StudioUI::TogglePlay() {
     Begin();
     LeaveEditMode();
-    if (scene.playing) scene.playing = false; else scene.BeginPlay();
-    status = scene.playing ? "Physics is running" : "Physics is paused";
+    if (game.IsWaiting()) { game.Stop(); status = "Play was cancelled"; return; }
+    if (!scene.HasPlayState()) { game.Play(); status = game.IsWaiting() ? "The game starts when the scripts are ready" : "Playing"; return; }
+    scene.playing = !scene.playing;
+    status = scene.playing ? "Playing" : "Paused";
 }
-void StudioUI::StopPlay() { Begin(); status = scene.StopPlay() ? "Physics stopped, scene restored" : "Physics is not running"; }
+void StudioUI::StopPlay() {
+    Begin();
+    const bool playing = scene.HasPlayState();
+    game.Stop();
+    status = playing ? "Stopped, the scene is restored" : "Nothing is playing";
+}
+void StudioUI::ReloadScripts() { Begin(); game.Reload(); status = "Building scripts"; }
+bool StudioUI::LoadLevel(const std::string& name) {
+    auto path = fs::path("Engine/Content") / fs::u8path(name);
+    if (path.extension() != ".scene") path += ".scene";
+    std::error_code error;
+    if (!fs::exists(path, error)) return false;
+    ReadScene(path.string());
+    return true;
+}
 void StudioUI::StepPlay() {
     Begin();
     LeaveEditMode();
-    if (!scene.HasPlayState()) scene.BeginPlay();
+    if (!scene.HasPlayState()) { scene.BeginPlay(); game.Tick(0, false); }
+    if (!game.IsRunning()) return;
+    // One frame of 1/60 second with scripts and physics.
+    scene.playing = true;
+    game.Tick(1.f / 60, false);
+    for (int i = 0; i < 2 && game.IsRunning(); ++i) { game.BeforeStep(1.f / 120); scene.Step(1.f / 120); game.AfterStep(); }
     scene.playing = false;
-    for (int i = 0; i < 2; ++i) scene.Step(1.f / 120);
-    status = "One step of physics";
+    status = "One frame";
 }
 void StudioUI::TogglePreview() {
     Begin();
@@ -240,7 +263,7 @@ void StudioUI::ToggleOrtho() { Begin(); scene.camera.ortho = !scene.camera.ortho
 void StudioUI::CycleViewMode() { Begin(); viewMode = (viewMode + 1) % 3; SettingsChanged(); }
 
 // ---- Content browser -------------------------------------------------------
-void StudioUI::ToggleDrawer() { Begin(); drawer = !drawer; Resize(); SettingsChanged(); }
+void StudioUI::ToggleDrawer() { Begin(); areas->ToggleEditor("Content"); }
 void StudioUI::ToggleEngineFolder() {
     Begin();
     showEngine = !showEngine;
@@ -293,8 +316,10 @@ void StudioUI::OpenAsset(const fs::path& chosen) {
     if (extension == ".scene") { ReadScene(path.string()); return; }
     if (extension == ".cpp" && IsInputKeyDown(EKeys::Shift) && fs::exists(fs::path(path).replace_extension(".hpp"), error)) path.replace_extension(".hpp");
     status = path.filename().u8string();
+    // A visible text editor shows the file. Without one the program of the computer opens it.
+    if (!IsInputKeyDown(EKeys::Control) && areas->OpenText(path)) return;
     if (extension != ".cpp" && extension != ".hpp") return;
-    if (INT_PTR(ShellExecuteW(engine.window, L"open", path.c_str(), nullptr, nullptr, SW_SHOW)) > 32) return;
+    if (OpenInCodeEditor(path)) return;
     const auto argument = L"\"" + path.wstring() + L"\"";
     if (INT_PTR(ShellExecuteW(engine.window, L"open", L"notepad.exe", argument.c_str(), nullptr, SW_SHOW)) <= 32) Notify("No program can open this file", ENotification::Error);
 }
@@ -354,14 +379,23 @@ fs::path StudioUI::ImportFile(const fs::path& path) {
     return fs::absolute(library / (name + ".bc7"));
 }
 
+// ---- Areas -----------------------------------------------------------------
+void StudioUI::ShowEditor(const std::string& type) { Begin(); areas->ShowEditor(type); }
+
 // ---- Developer tools and settings ------------------------------------------
 void StudioUI::ToggleConsole() { console.Toggle(); }
 void StudioUI::ToggleProfiler() {
     profiler.SetVisible(!profiler.IsVisible());
-    // Scopes cost almost nothing while nobody looks at them.
-    FProfiler::Get().SetEnabled(profiler.IsVisible());
-    engine.collectSceneStats = profiler.IsVisible();
+    UpdateProfiler();
     dirty = true;
+}
+void StudioUI::UpdateProfiler() {
+    // Scopes cost almost nothing while nobody looks at them.
+    const bool wanted = profiler.IsVisible() || areas->IsShown("Statistics");
+    if (wanted == profiling) return;
+    profiling = wanted;
+    FProfiler::Get().SetEnabled(wanted);
+    engine.collectSceneStats = wanted;
 }
 void StudioUI::RunCommand(std::string line) { FConsole::Get().Execute(line); }
 void StudioUI::SetOption(std::string name, float value) {

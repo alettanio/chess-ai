@@ -59,12 +59,128 @@ inline bool LoadMeshes(std::istream& f,Scene& scene){
     }
     return true;
 }
+// Things that were added to objects, since version 3. Every line starts with a word, and unknown ones are skipped.
+inline void writeValue(std::ostream& f,const BppValue& v){
+    char number[40];
+    std::snprintf(number,sizeof number,"%.17g",v.AsFloat());
+    f<<' '<<int(v.Type())<<' '<<std::quoted(v.Type()==EBppType::Float?std::string(number):v.AsString());
+}
+inline bool readValue(std::istream& f,BppValue& v){
+    int type;std::string text;
+    if(!(f>>type>>std::quoted(text))||type<0||type>int(EBppType::String))return false;
+    v=BppValue::Parse(EBppType(type),text);
+    return true;
+}
+inline void SaveExtras(std::ostream& f,const Scene& scene){
+    f<<"EXTRAS\n";
+    const auto& e=scene.environment;
+    f<<"SUN "<<e.sunHeight<<' '<<e.sunTurn<<' '<<e.sunPower<<' ';
+    writeVec(f,e.sunColor);
+    f<<e.sunAlways<<' '<<e.sunSize<<"\nSKY "<<e.sky<<' ';
+    writeVec(f,e.skyTop);writeVec(f,e.horizon);writeVec(f,e.ground);
+    f<<"\nFOG "<<e.fog<<' ';
+    writeVec(f,e.fogColor);
+    f<<e.fogHeight<<' '<<e.fogFalloff<<' '<<e.fogFromSky<<'\n';
+    for(size_t i=0;i<scene.components.size();++i){
+        const auto& c=scene.components[i];
+        if(const auto& m=scene.objects[i].material;m!=ObjectMaterial{})
+            f<<"MATERIAL "<<i<<' '<<m.color.r<<' '<<m.color.g<<' '<<m.color.b<<' '<<m.color.a<<' '<<m.roughness<<' '<<m.metallic<<' '<<m.emission<<' '<<m.flags<<' '
+             <<m.tiling.x<<' '<<m.tiling.y<<' '<<m.offset.x<<' '<<m.offset.y<<'\n';
+        if(c.shape!=EBodyShape::Automatic||c.body.lockMove||c.body.lockTurn)f<<"BODY "<<i<<' '<<int(c.shape)<<' '<<int(c.body.lockMove)<<' '<<int(c.body.lockTurn)<<'\n';
+        if(!c.tags.empty()){
+            f<<"TAGS "<<i<<' '<<c.tags.size();
+            for(const auto& tag:c.tags)f<<' '<<std::quoted(tag);
+            f<<'\n';
+        }
+        if(const auto& lod=scene.objects[i].lod;lod!=FLodSettings{}){
+            f<<"LOD "<<i<<' '<<int(lod.method)<<' '<<std::quoted(lod.builder)<<' '<<int(lod.transition)<<' '<<lod.levels<<' '<<lod.areaWeighted<<' '<<lod.bias<<' '<<lod.forcedLevel<<' '<<lod.maxDrawDistance;
+            for(const float share:lod.share)f<<' '<<share;
+            for(const float distance:lod.distance)f<<' '<<distance;
+            f<<'\n';
+        }
+        for(const auto& m:c.modifiers){
+            f<<"MODIFIER "<<i<<' '<<std::quoted(m.type)<<' '<<m.enabled<<' '<<m.inEditMode<<' '<<m.expanded<<' '<<m.values.size();
+            for(const auto& v:m.values)f<<' '<<std::quoted(v.first)<<' '<<v.second;
+            f<<'\n';
+        }
+        for(const auto& s:c.scripts){
+            f<<"SCRIPT "<<i<<' '<<std::quoted(s.className)<<' '<<s.enabled<<' '<<s.values.size();
+            for(const auto& v:s.values){f<<' '<<std::quoted(v.first);writeValue(f,v.second);}
+            f<<'\n';
+        }
+    }
+    for(size_t i=0;i<scene.world.JointCount();++i)if(const auto& j=*scene.world.JointAt(i);j.limited)f<<"LIMIT "<<i<<' '<<j.minAngle<<' '<<j.maxAngle<<'\n';
+    f<<"END\n";
+}
+inline bool LoadExtras(std::istream& f,Scene& scene){
+    constexpr size_t most=4096;
+    const auto object=[&](size_t& i){return bool(f>>i)&&i<scene.components.size();};
+    std::string word;
+    while(f>>word){
+        size_t i=0,count=0;
+        if(word=="END"){
+            for(size_t k=0;k<scene.components.size();++k)scene.UpdateModifiers(int(k));
+            return true;
+        }
+        if(word=="BODY"){
+            int shape,move,turn;
+            if(!object(i)||!(f>>shape>>move>>turn)||shape<0||shape>int(EBodyShape::Capsule)||move<0||move>7||turn<0||turn>7)return false;
+            scene.components[i].shape=EBodyShape(shape);
+            scene.components[i].body.lockMove=uint8_t(move);scene.components[i].body.lockTurn=uint8_t(turn);
+        }else if(word=="MATERIAL"){
+            ObjectMaterial m;
+            if(!object(i)||!(f>>m.color.r>>m.color.g>>m.color.b>>m.color.a>>m.roughness>>m.metallic>>m.emission>>m.flags>>m.tiling.x>>m.tiling.y>>m.offset.x>>m.offset.y))return false;
+            scene.objects[i].material=m;
+        }else if(word=="SUN"){
+            auto& e=scene.environment;
+            if(!(f>>e.sunHeight>>e.sunTurn>>e.sunPower)||!readVec(f,e.sunColor)||!(f>>e.sunAlways>>e.sunSize))return false;
+        }else if(word=="SKY"){
+            auto& e=scene.environment;
+            if(!(f>>e.sky)||!readVec(f,e.skyTop)||!readVec(f,e.horizon)||!readVec(f,e.ground))return false;
+        }else if(word=="FOG"){
+            auto& e=scene.environment;
+            if(!(f>>e.fog)||!readVec(f,e.fogColor)||!(f>>e.fogHeight>>e.fogFalloff>>e.fogFromSky))return false;
+        }else if(word=="TAGS"){
+            if(!object(i)||!(f>>count)||count>most)return false;
+            auto& tags=scene.components[i].tags;
+            tags.resize(count);
+            for(auto& tag:tags)if(!(f>>std::quoted(tag)))return false;
+        }else if(word=="MODIFIER"){
+            FModifier m;
+            if(!object(i)||!(f>>std::quoted(m.type)>>m.enabled>>m.inEditMode>>m.expanded>>count)||count>most)return false;
+            m.values.resize(count);
+            for(auto& v:m.values)if(!(f>>std::quoted(v.first)>>v.second))return false;
+            if(IsMesh(scene.components[i].kind))scene.components[i].modifiers.push_back(std::move(m));
+        }else if(word=="SCRIPT"){
+            FScriptSlot s;
+            if(!object(i)||!(f>>std::quoted(s.className)>>s.enabled>>count)||count>most)return false;
+            s.values.resize(count);
+            for(auto& v:s.values)if(!(f>>std::quoted(v.first))||!readValue(f,v.second))return false;
+            scene.components[i].scripts.push_back(std::move(s));
+        }else if(word=="LOD"){
+            FLodSettings lod;
+            int method,transition;
+            if(!object(i)||!(f>>method>>std::quoted(lod.builder)>>transition>>lod.levels>>lod.areaWeighted>>lod.bias>>lod.forcedLevel>>lod.maxDrawDistance))return false;
+            // A newer version may know more methods. Those fall back to the usual one.
+            lod.method=ELodMethod(std::clamp(method,0,255));lod.transition=ELodTransition(std::clamp(transition,0,255));
+            for(float& share:lod.share)if(!(f>>share))return false;
+            for(float& distance:lod.distance)if(!(f>>distance))return false;
+            scene.SetLodSettings(int(i),lod);
+        }else if(word=="LIMIT"){
+            float low,high;
+            if(!(f>>i>>low>>high)||i>=scene.world.JointCount()||!(low<=high))return false;
+            auto* joint=scene.world.FindJoint(scene.world.JointAt(i)->handle);
+            joint->limited=true;joint->minAngle=low;joint->maxAngle=high;
+        }else std::getline(f,word);
+    }
+    return false;
+}
 // Store filenames, never transient descriptor indices.
 template<class Lookup> bool Save(const Scene& scene,const std::filesystem::path& path,Lookup lookup){
     auto temp=path;temp+=".tmp";
     std::ofstream f(temp);
     if(!f)return false;
-    f<<std::setprecision(9)<<"BPP_SCENE_2 "<<scene.objects.size()<<' ';
+    f<<std::setprecision(9)<<"BPP_SCENE_3 "<<scene.objects.size()<<' ';
     writeVec(f,scene.gravity);writeVec(f,scene.camera.target);
     f<<scene.camera.yaw<<' '<<scene.camera.pitch<<' '<<scene.camera.distance<<' '<<scene.camera.ortho<<'\n';
     for(size_t i=0;i<scene.objects.size();++i){
@@ -87,6 +203,7 @@ template<class Lookup> bool Save(const Scene& scene,const std::filesystem::path&
          <<j.stiffness<<' '<<j.damping<<' '<<j.motorSpeed<<' '<<j.motorTorque<<' '<<j.breakImpulse<<' '<<j.collide<<'\n';
     }
     SaveMeshes(f,scene);
+    SaveExtras(f,scene);
     f.close();
     return f&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
 }
@@ -103,7 +220,7 @@ template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path
     next.undoLimit=scene.undoLimit;next.physics=scene.physics;
     std::string header;
     int count;
-    if(!(f>>header>>count)||(header!="BPP_SCENE_1"&&header!="BPP_SCENE_2")||count<1||count>int(MaxObjects)||
+    if(!(f>>header>>count)||(header!="BPP_SCENE_1"&&header!="BPP_SCENE_2"&&header!="BPP_SCENE_3")||count<1||count>int(MaxObjects)||
        !readVec(f,next.gravity)||!readVec(f,cam.target)||
        !(f>>cam.yaw>>cam.pitch>>cam.distance>>cam.ortho)||!(cam.distance>0&&cam.distance<1e6f))return false;
     std::unordered_set<std::string> names;
@@ -148,11 +265,11 @@ template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path
             next.world.AddJoint(j);
         }
         // Joints are stored for the present shapes, so nothing may move them while the meshes are set.
-        const auto anchors=next.world;
-        if(header!="BPP_SCENE_1"){
-            if(!(f>>section)||section!="MESHES"||!LoadMeshes(f,next))return false;
-            next.world=anchors;
-        }
+        std::vector<BPP::Physics::Joint> anchors;
+        for(size_t i=0;i<next.world.JointCount();++i)anchors.push_back(*next.world.JointAt(i));
+        if(header!="BPP_SCENE_1"&&(!(f>>section)||section!="MESHES"||!LoadMeshes(f,next)))return false;
+        if(header=="BPP_SCENE_3"&&(!(f>>section)||section!="EXTRAS"||!LoadExtras(f,next)))return false;
+        for(const auto& joint:anchors)if(auto* j=next.world.FindJoint(joint.handle)){j->anchorA=joint.anchorA;j->anchorB=joint.anchorB;}
     }
     next.Select(-1,false);
     for(int i=0;i<count;i++)if(!textures[i].empty()){

@@ -142,7 +142,7 @@ void Commands() {
     const auto chord = FKeyChord::Parse("ctrl+Shift+s");
     CHECK(chord.Key == 'S' && chord.Ctrl && chord.Shift && !chord.Alt && chord.ToString() == "Ctrl+Shift+S");
     CHECK(FKeyChord::Parse("F12").Key == VK_F12 && FKeyChord::Parse("Alt+PageUp").ToString() == "Alt+PageUp");
-    CHECK(!FKeyChord::Parse("Ctrl").IsValid() && !FKeyChord::Parse("Ctrl+A+B").IsValid() && !FKeyChord::Parse("F99").IsValid());
+    CHECK(FKeyChord::Parse("Ctrl").Key == VK_CONTROL && !FKeyChord::Parse("Ctrl+Shift").IsValid() && !FKeyChord::Parse("Ctrl+A+B").IsValid() && !FKeyChord::Parse("F99").IsValid());
     FUICommandList list;
     int saved = 0, opened = 0;
     bool allowed = false;

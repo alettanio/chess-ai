@@ -35,6 +35,7 @@ struct Target {
     std::vector<std::string> defines, publicDefines, includes, libraries, compilerFlags, linkerFlags;
     std::vector<std::string> reflect;       ///< Folders read by BppHeaderTool.
     std::vector<std::string> runArguments;
+    std::string precompiledHeader;          ///< Compiled once and included first in every C++ source.
     std::string category;
     std::string outputFolder, libraryFolder; ///< Empty means the project folder.
     bool scripts = false, staticRuntime = false, windowed = false, optimizeAlways = false;

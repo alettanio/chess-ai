@@ -19,7 +19,7 @@ void BppEngine::createHudPipeline() {
     const VkShaderModule fragmentModule = createShaderModule(fragmentCode, device);
 
     const bool multisampled=aaMode==EAntiAliasingMode::MSAA;
-    const auto result=BPP::Slate::CreatePipeline(device,multisampled?msaa.renderPass:fxaa.renderPass,
+    const auto result=BPP::Slate::CreatePipeline(device,multisampled?msaa.renderPass:targets.OutputPass(),
         multisampled?msaa.sampleCount:VK_SAMPLE_COUNT_1_BIT,descriptorSetLayout,vertexModule,fragmentModule,
         hudPipelineLayout,hudPipeline);
     vkDestroyShaderModule(device,fragmentModule,nullptr);

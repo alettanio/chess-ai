@@ -294,7 +294,7 @@ bool ParseHeader(const std::string& file, const std::string& source, Module& mod
     return Parser(file, source, module, diagnostics).Run();
 }
 
-void Validate(Module& module, Diagnostics& diagnostics) {
+void Validate(Module& module, const std::vector<const Module*>& all, Diagnostics& diagnostics) {
     std::map<std::string, const EnumInfo*> enums;
     for (const auto& info : module.enums) {
         if (!enums.emplace(info.name, &info).second) diagnostics.Error(info.file, info.line, "Duplicate enum " + info.name);
@@ -304,6 +304,10 @@ void Validate(Module& module, Diagnostics& diagnostics) {
     for (const auto& info : module.classes)
         if (auto [it, added] = classes.emplace(info.name, &info); !added)
             diagnostics.Error(info.file, info.line, "Duplicate class " + info.name + ", first declared in " + it->second->file);
+    for (const auto* other : all) if (other != &module && !other->unlisted) {
+        for (const auto& info : other->classes) classes.emplace(info.name, &info);
+        for (const auto& info : other->enums) { enums.emplace(info.name, &info); enums.emplace(info.Qualified(), &info); }
+    }
     auto resolve = [&](std::string& type, const std::string& spelling, const std::string& what, const std::string& file, int line) {
         if (type.empty()) { diagnostics.Error(file, line, what + " has unsupported type '" + spelling + "'"); return; }
         if (type[0] != '?') return;
@@ -337,9 +341,11 @@ void Validate(Module& module, Diagnostics& diagnostics) {
         std::set<std::string> visited;
         for (const ClassInfo* base = &info; base;) {
             if (!visited.insert(base->name).second) { diagnostics.Error(info.file, info.line, "Class inheritance contains a cycle"); break; }
+            if (base->name == "AActor" || base->super == "AActor") info.actor = true;
             if (base->super == "BppScript") { info.script = true; break; }
             if (base->super == "UserWidget" || base->super == "BPP::UserWidget") { info.widget = true; break; }
-            auto it = classes.find(base->super);
+            const auto scope = base->super.rfind("::");
+            auto it = classes.find(scope == std::string::npos ? base->super : base->super.substr(scope + 2));
             base = it == classes.end() ? nullptr : it->second;
         }
         for (const auto& property : info.properties)

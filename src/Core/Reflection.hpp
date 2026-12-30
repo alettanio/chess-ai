@@ -56,6 +56,7 @@ struct BppParam {
 };
 
 class BppClass;
+struct BppScript;
 namespace BPP { class Widget; class UserWidget; }
 
 /** @brief Reflected function (Unreal UFunction). */
@@ -150,6 +151,8 @@ public:
     BppMeta Meta;
     void* (*Create)() = nullptr;          ///< Null for abstract classes or classes without a default constructor.
     void (*Destroy)(void*) = nullptr;
+    /** New object of a class deriving from BppScript with Class and Self set. */
+    BppScript* (*CreateScript)() = nullptr;
     const std::type_info* NativeType = nullptr;     ///< Null for classes that exist only in a .hud file.
     // Classes deriving from UserWidget. Generated code fills these, so Core does not depend on widgets.
     BPP::UserWidget* (*CreateUserWidget)() = nullptr;

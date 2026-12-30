@@ -1,5 +1,6 @@
 // Every shortcut and every option of the editor. The settings window is built from these two lists.
 #include "App/StudioUI.hpp"
+#include "App/Areas.hpp"
 #include "App/EditorHud.hpp"
 #include "Core/Reflection.hpp"
 #include "Core/Systems/Console.hpp"
@@ -57,9 +58,10 @@ void StudioUI::MapCommands() {
     for (int i = 0; i < 3; ++i) map((std::string("Transform.Axis") + axes[i]).c_str(), "Transform", (std::string("While moving: only along ") + axes[i]).c_str(), axes[i], WhileMoving, [this, i] { ConstrainAxis(i); });
     for (int i = 0; i < 3; ++i) map((std::string("Transform.Without") + axes[i]).c_str(), "Transform", (std::string("While moving: everywhere except ") + axes[i]).c_str(), (std::string("Shift+") + axes[i]).c_str(), WhileMoving, [this, i] { ConstrainAxis(i + 3); });
 
-    map("Play.Toggle", "Play", "Play or pause physics", "F5", WhenIdle, call(&StudioUI::TogglePlay), [this] { return scene.playing; });
+    map("Play.Toggle", "Play", "Play or pause", "F5", WhenIdle, call(&StudioUI::TogglePlay), [this] { return scene.playing; });
     map("Play.Stop", "Play", "Stop and restore the scene", "Shift+F5", WhenIdle, call(&StudioUI::StopPlay));
-    map("Play.Step", "Play", "Advance one step", "F6", WhenIdle, call(&StudioUI::StepPlay), {}, true);
+    map("Play.Step", "Play", "Advance one frame", "F6", WhenIdle, call(&StudioUI::StepPlay), {}, true);
+    map("Play.Reload", "Play", "Build the scripts", "Ctrl+Alt+F11", WhenIdle, call(&StudioUI::ReloadScripts));
 
     constexpr float turn = .26179939f, half = 3.14159265f;
     map("Camera.Preview", "Camera", "Look through a scene camera", "C", WhenIdle, call(&StudioUI::TogglePreview), [this] { return scene.preview >= 0; });
@@ -77,9 +79,10 @@ void StudioUI::MapCommands() {
     map("Camera.TurnDown", "Camera", "Turn down", "Num2", InView, [this] { TurnCamera(0, -turn); }, {}, true);
 
     map("View.Mode", "Interface", "Lit, unlit or normals", "Alt+V", WhenIdle, call(&StudioUI::CycleViewMode), [this] { return viewMode != 0; });
-    map("View.Drawer", "Interface", "Show or hide content", "Ctrl+Space", WhenIdle, call(&StudioUI::ToggleDrawer), [this] { return drawer; });
+    map("View.Drawer", "Interface", "Show or hide content", "Shift+Space", WhenIdle, call(&StudioUI::ToggleDrawer), [this] { return areas->IsShown("Content"); });
     map("View.Settings", "Interface", "Settings", "Ctrl+Comma", WhenIdle, call(&StudioUI::OpenSettings));
     map("View.Keys", "Interface", "Key bindings", "Ctrl+K", WhenIdle, call(&StudioUI::OpenKeyBindings));
+    map("View.Input", "Interface", "Project input (keys of the game)", "Ctrl+Shift+K", WhenIdle, call(&StudioUI::OpenProjectInput));
     map("View.Textures", "Interface", "Textures", "Ctrl+T", WhenIdle, call(&StudioUI::OpenLibrary));
     map("View.Import", "Interface", "Import image", "Ctrl+I", WhenIdle, call(&StudioUI::OpenImport));
     map("View.Help", "Interface", "Help", "F1", WhenIdle, call(&StudioUI::OpenHelp));
@@ -94,6 +97,7 @@ void StudioUI::MapCommands() {
     map("Joint.Remove", "Joints", "Remove joints", "Ctrl+Alt+X", WhenIdle, call(&StudioUI::Disconnect));
 
     MapEditCommands();
+    areas->MapCommands(commands);
     commands.AddToConsole();
     for (const auto& entry : commands.All()) consoleCommands.push_back(entry.first);
     slate.OnUnhandledKey = [this](const FKeyEvent& event) { return HandleKey(event); };
@@ -156,13 +160,15 @@ void StudioUI::MapSettings() {
         settings.Add(std::move(setting));
         settings.Find(name)->Default = target->Default().AsFloat();
     };
-    const auto resize = [this] { Resize(); };
 
     begin("General", "Saving");
     toggle("General.Autosave", "Autosave", "Writes Engine/Content/Autosave.scene while physics is stopped", autosave);
     number("General.AutosaveMinutes", "Autosave interval", "Minutes between two copies", autosaveMinutes, 1, 60, 1, 0);
     toggle("General.LoadOnStart", "Open last scene on start", "Opens Studio.scene when the program starts", loadOnStart);
     numberOf("General.UndoSteps", "Undo steps", "More steps need more memory in large scenes", 1, 200, 1, 0, [this] { return double(scene.undoLimit); }, [this](double v) { scene.undoLimit = size_t(v + .5); });
+    begin("General", "Scripts");
+    toggle("Scripts.BuildOnSave", "Build when a script is saved", "Errors appear at once and Play starts without waiting", game.BuildOnSave);
+    toggle("Scripts.KeepRunning", "Continue the game with new code", "Off starts the game again after a script was saved", game.KeepRunning);
     begin("General", "Behavior");
     toggle("General.Notifications", "Notifications", "Messages in the corner. Errors are always shown", notifications);
     variable("app.HotReload", "Hot reload", "Loads the interface and shaders again after their files changed", FSetting::EType::Toggle, 0, 1, 1, 0);
@@ -190,15 +196,30 @@ void StudioUI::MapSettings() {
 
     begin("Rendering", "Image");
     choice("Rendering.ViewMode", "View mode", "What the colors of objects show", {"Lit", "Unlit", "Normals"}, [this] { return double(viewMode); }, [this](double v) { viewMode = int(v); });
-    toggle("Rendering.SmoothEdges", "Smooth edges (FXAA)", "Costs little and hides jagged edges", engine.fxaa.enabled);
     number("Rendering.Exposure", "Exposure", "Brightness of lit surfaces", exposure, .1, 5, .05, 2);
     number("Rendering.Ambient", "Ambient light", "Light that reaches every surface", ambient, 0, 1, .01, 2);
+    toggle("Rendering.SoftHighlights", "Soft highlights", "Bright colors become white slowly instead of being cut off", softHighlights);
     number("Rendering.SelectionColor", "Selection highlight", "Strength of the color on selected objects", highlight, 0, 1, .01, 2);
     choice("Rendering.Background", "Background", "Color behind the scene", {"Night", "Graphite", "Blue", "Gray"}, [this] { return double(background); }, [this](double v) {
         static const glm::vec3 colors[] = {{.012f, .016f, .023f}, {.027f, .027f, .03f}, {.02f, .05f, .11f}, {.19f, .2f, .21f}};
         background = std::clamp(int(v), 0, 3);
         engine.clearColor = colors[background];
     });
+    begin("Rendering", "Edges and resolution");
+    choice("Rendering.AntiAliasing", "Smooth edges", "MSAA is the best and draws several samples per pixel. FXAA costs almost nothing and works on the finished picture", {"Off", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"},
+        [] { const auto samples = FConsole::Get().Find("r.MSAA")->Value().AsInt(); return samples >= 8 ? 4. : samples >= 4 ? 3. : samples >= 2 ? 2. : FConsole::Get().Find("r.FXAA")->Value().AsInt() ? 1. : 0.; },
+        [](double v) { const int mode = int(v); FConsole::Get().Find("r.MSAA")->Set(BppValue(mode < 2 ? 1 : 1 << (mode - 1))); if (mode < 2) FConsole::Get().Find("r.FXAA")->Set(BppValue(mode)); });
+    // The console stores both values.
+    settings.Find("Rendering.AntiAliasing")->Saved = false;
+    settings.Find("Rendering.AntiAliasing")->Default = 4;
+    variable("r.RenderScale", "Render scale", "Resolution of the scene. 2 is the sharpest, below 1 is faster", FSetting::EType::Number, .25, 2, .05, 2);
+    variable("r.Sharpen", "Sharpen", "Useful with a small render scale", FSetting::EType::Number, 0, 1, .05, 2);
+    begin("Rendering", "Shadows");
+    variable("r.Shadows", "Shadows of the sun", "Set the sun in Details, Scene", FSetting::EType::Toggle, 0, 1, 1, 0);
+    variable("r.ShadowSize", "Resolution", "Side of each shadow map in pixels", FSetting::EType::Number, 256, 8192, 256, 0);
+    variable("r.ShadowDistance", "Distance", "Objects farther from the camera have no shadows", FSetting::EType::Number, 1, 5000, 5, 0);
+    variable("r.ShadowCascades", "Cascades", "Maps from near to far. More are sharper and cost more", FSetting::EType::Number, 1, 4, 1, 0);
+    variable("r.ShadowSoftness", "Softness", "Width of soft edges", FSetting::EType::Number, 0, 4, .1, 1);
     begin("Rendering", "Level of detail");
     variable("r.LodPixels", "Simplification", "Largest visible error in pixels. 0 always draws full meshes", FSetting::EType::Number, 0, 64, .1, 1);
     variable("r.MinPixels", "Smallest object", "Objects below this size in pixels are skipped", FSetting::EType::Number, 0, 64, .1, 1);
@@ -217,11 +238,10 @@ void StudioUI::MapSettings() {
     number("Physics.SleepSpeed", "Sleep speed", "Slower objects fall asleep and cost nothing", scene.physics.sleepVelocity, 0, 1, .01, 2);
     number("Physics.SleepTime", "Sleep delay", "Seconds of rest before an object sleeps", scene.physics.sleepTime, 0, 5, .05, 2);
 
-    begin("Interface", "Layout");
-    choice("Interface.Side", "Details panel", "Side of the window", {"Right", "Left"}, [this] { return double(dockLeft); }, [this](double v) { dockLeft = v != 0; Resize(); });
-    integer("Interface.PanelWidth", "Details width", "In pixels", panelWidth, 280, 560, 5, resize);
-    toggle("Interface.Content", "Content browser", "Files at the bottom of the window", drawer, resize);
-    integer("Interface.ContentHeight", "Content height", "In pixels", drawerHeight, 150, 480, 5, resize);
+    begin("Interface", "Details");
+    choice("Interface.DetailsTab", "Details tab", "Part of the Details panel that opens first. It follows the last one you chose", {"Object", "Modifiers", "Physics", "Joints", "Material", "Mesh", "Scripts", "Light", "Camera", "Scene"}, [this] { return double(detailsTab); }, [this](double v) { detailsTab = int(v); });
+    // Places and sizes of the windows belong to the workspaces in Engine/Config/Layout.json.
+    begin("Interface", "Content browser");
     number("Interface.TileSize", "Size of file icons", "In pixels", tileSize, 64, 180, 4, 0);
     begin("Interface", "Information");
     toggle("Interface.Hints", "Mouse hints", "Short help in the viewport", showHints);
@@ -243,4 +263,41 @@ void StudioUI::MapSettings() {
     variable("r.TextureBudgetMB", "Texture memory", "Limit in megabytes. Textures become smaller when it is reached", FSetting::EType::Number, 8, 16384, 64, 0);
     begin("Performance", "Processor");
     numberOf("Performance.Workers", "Worker threads", "Threads for meshes, textures and shaders", 0, double(NwxWorkerLimit()), 1, 0, [] { return double(NwxWorkers()); }, [](double v) { NwxSetWorkers(uint32_t(v + .5)); });
+
+    // Everything here is off at first. Each option gives something up, and its text says what. See Gameplay/Optimization.hpp.
+    // The render scale is on the page Rendering, because it also makes the picture better.
+    const auto option = [&](const char* name, const char* label, const char* description) { variable(name, label, description, FSetting::EType::Toggle, 0, 1, 1, 0); };
+    const auto amount = [&](const char* name, const char* label, const char* description, double low, double high, double step, int digits = 0) { variable(name, label, description, FSetting::EType::Number, low, high, step, digits); };
+    begin("Optimization", "Image");
+    option("r.DynamicResolution", "Dynamic resolution", "Draws fewer pixels while the graphics card is too slow for the wanted frame rate");
+    amount("r.TargetFps", "Wanted frame rate", "Goal of the dynamic resolution", 10, 500, 5);
+    amount("r.MinRenderScale", "Lowest scale", "Dynamic resolution never goes below this part", .25, 1, .05, 2);
+    option("r.DepthPrepass", "Depth first", "Lights every pixel only once. Helps with many lamps and objects in front of each other");
+    amount("r.ShadowInterval", "Pause of distant shadows", "In frames. 1 draws all shadow maps every time", 1, 16, 1);
+    begin("Optimization", "Distance");
+    amount("r.MaxDrawDistance", "Draw distance", "Objects farther away are not drawn. 0 draws all of them", 0, 10000, 10);
+    variable("r.LodMethod", "Simpler meshes", "Average joins neighbours to one vertex in their middle", FSetting::EType::Choice, 0, 1, 1, 0);
+    settings.Find("r.LodMethod")->Options = {"Remove edges", "Average vertices"};
+    variable("r.LodTransition", "Change between levels", "Smooth moves every vertex to its place in the next level", FSetting::EType::Choice, 0, 1, 1, 0);
+    settings.Find("r.LodTransition")->Options = {"At once", "Smooth"};
+    amount("r.LodBias", "Bias", "1 uses simpler meshes at half of the distance, -1 at twice the distance", -4, 4, .1, 2);
+    begin("Optimization", "Scripts");
+    option("g.TickByDistance", "Tick by distance", "Actors far away or outside of the view tick less often, with the whole time in between");
+    amount("g.TickNear", "Near distance", "Up to here actors tick every frame", 0, 10000, 5);
+    amount("g.TickFar", "Far distance", "From here actors tick as rarely as allowed", 1, 100000, 10);
+    amount("g.TickFarInterval", "Longest pause", "Seconds between two ticks of a far actor", 0, 10, .05, 2);
+    amount("g.TickOffscreen", "Outside of the view", "Actors that are not in the view count as this many times farther away", 1, 100, .5, 1);
+    amount("g.TickBudgetMs", "Time for ticks", "Milliseconds per frame. Other actors follow in the next frames. 0 is no limit", 0, 100, .5, 1);
+    option("g.ParallelTick", "Parallel ticks", "Runs ParallelTick on several processor cores. Only for actors that ask for it");
+    begin("Optimization", "Physics");
+    option("p.Parallel", "Use several processor cores", "Groups that do not touch are calculated at the same time. The result is exactly the same");
+    option("p.ReuseResting", "Remember resting objects", "Their contacts are not searched again. The result is exactly the same");
+    amount("p.SleepScale", "Sleep sooner", "Slow objects fall asleep this many times sooner", 1, 10, .5, 1);
+    amount("p.FarDistance", "Simple physics from", "Distance to the camera. High stacks are less exact there. 0 is off", 0, 100000, 10);
+    amount("p.FarIterations", "Solver passes far away", "Fewer are faster and less exact", 1, 64, 1);
+    amount("p.FreezeDistance", "Freeze from", "Moving objects farther away stop until the camera comes closer. 0 is off", 0, 100000, 10);
+    amount("p.StepRate", "Steps per second", "60 costs half as much as 120, but stacks and fast objects are less stable", 30, 240, 10);
+    begin("Optimization", "Program");
+    amount("app.InactiveFps", "Frame limit in the background", "Frames per second while another program is in front. 0 is no limit", 0, 240, 5);
+    option("app.DrawOnlyChanges", "Draw only changes", "No new frame while nothing changes. Saves energy, but not while the game runs");
 }

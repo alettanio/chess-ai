@@ -28,6 +28,7 @@ struct ClassInfo {
     std::vector<PropertyInfo> properties;
     Meta meta;
     bool abstract = false, script = false, widget = false;
+    bool actor = false;                 ///< Runs on an object of the scene, so it is not created automatically.
     int line = 0;
     std::string Qualified() const { return scope.empty() ? name : scope + "::" + name; }
 };
@@ -59,8 +60,8 @@ struct Diagnostics {
 };
 /** @brief Read one header and append its marked declarations. Returns false when nothing was marked. */
 bool ParseHeader(const std::string& file, const std::string& source, Module& module, Diagnostics& diagnostics);
-/** @brief Check names, base classes and parameter types across the whole module. */
-void Validate(Module& module, Diagnostics& diagnostics);
-std::string GenerateSource(const Module& module, const std::string& output, bool scripts);
+/** @brief Check names, base classes and parameter types across the whole module. Base classes and enums may come from other modules. */
+void Validate(Module& module, const std::vector<const Module*>& all, Diagnostics& diagnostics);
+std::string GenerateSource(const Module& module, const std::vector<const Module*>& all, const std::string& output, bool scripts);
 std::string GenerateManifest(const std::vector<Module>& modules);
 }

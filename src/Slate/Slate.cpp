@@ -295,7 +295,8 @@ void PaintLayers(const HudDraw& hud,FRect rect,FTextRenderCallback callback,void
     const FVector2D screen(rect.X+rect.Width,rect.Y+rect.Height);
     auto paint=[&](SLayer& layer){
         PaintContext context{layer,painter,screen,targets};
-        for(auto root:layer.roots)PaintNode(context,root,rect,rect,nullptr);
+        const auto area=layer.Game&&hud.gameArea.Width>0?hud.gameArea:rect;
+        for(auto root:layer.roots)PaintNode(context,root,area,area,nullptr);
     };
     for(auto* layer:hud.slateLayers)paint(*layer);
     if(!hud.rootWidgets.empty()){

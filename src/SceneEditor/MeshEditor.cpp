@@ -112,6 +112,7 @@ bool MeshEditor::Enter() {
     scene.beforeCheckpoint = [this] { Leave(); };
     // The renderer shows the full mesh from now on.
     scene.objects[size_t(i)].editing = true;
+    scene.UpdateModifiers(i);
     scene.geometryDirty = true;
     return true;
 }
@@ -120,6 +121,7 @@ void MeshEditor::Leave() {
     if (tool == ETool::LoopCut) Cancel(); else Confirm();
     if (const int i = Object(); i >= 0) {
         scene.objects[size_t(i)].editing = false;
+        scene.UpdateModifiers(i);
         scene.geometryDirty = true;
     }
     if (changes) scene.PushUndo(std::move(before));
@@ -186,6 +188,7 @@ bool MeshEditor::Undo() {
             scene.objects[size_t(i)].vertices = before.geometry[j]->vertices;
             scene.objects[size_t(i)].indices = before.geometry[j]->indices;
             scene.objects[size_t(i)].data.radius = before.objects[j].data.radius;
+            scene.UpdateModifiers(i);
         }
         scene.geometryDirty = true;
     } else scene.SetMesh(i, step.mesh);
@@ -232,6 +235,8 @@ bool MeshEditor::Separate() {
     part->component.mesh.reset();
     part->component.center = glm::vec3(0);
     part->component.round = false;
+    part->component.modified.reset();
+    part->component.base.reset();
     part->name = scene.names[index];
     if (!AddPart(*part)) return false;
     scene.SetMesh(int(scene.objects.size()) - 1, shape);
@@ -288,6 +293,12 @@ const MeshEditor::Depth& MeshEditor::Visible() const {
         if (scene.components[i].hidden || !IsMesh(scene.components[i].kind)) continue;
         const auto m = camera * ModelOf(o.data);
         points.clear();
+        if (mesh && scene.components[i].uid == uid && !scene.components[i].modifiers.empty()) {
+            // The result of the modifiers may cover the cage, but only the cage can be selected.
+            for (const auto& v : mesh->vertices) points.push_back(m * glm::vec4(v.pos, 1));
+            for (const auto& t : mesh->Triangulate()) depth->Triangle(points[mesh->corners[t.corner[0]].vertex], points[mesh->corners[t.corner[1]].vertex], points[mesh->corners[t.corner[2]].vertex]);
+            continue;
+        }
         for (const auto& v : o.vertices) points.push_back(m * glm::vec4(v.pos, 1));
         for (size_t t = 0; t + 2 < o.indices.size(); t += 3) depth->Triangle(points[o.indices[t]], points[o.indices[t + 1]], points[o.indices[t + 2]]);
     }

@@ -136,7 +136,7 @@ FHandle FNotificationManager::Add(FNotificationInfo info) {
     const float space = Height(item) + Gap;
     for (const auto& [handle, other] : sorted) other->position.Value += space;
     const auto handle = items.Add(std::move(item));
-    if (!layer) { layer = std::make_unique<Layer>(*this); layer->root.AddToViewport(9000); }
+    if (!layer) { layer = std::make_unique<Layer>(*this); layer->root.bToolPage = true; layer->root.AddToViewport(9000); }
     RequestRepaint();
     return handle;
 }

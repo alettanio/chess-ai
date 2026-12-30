@@ -73,9 +73,15 @@ public:
     BPP::EditableTextBox* NameBox = nullptr;
     BppProperty(BindWidget)
     BPP::TextBlock* ApplyText = nullptr;
+    BppProperty(BindWidget)
+    BPP::SegmentedControl* Kind = nullptr;
+    BppProperty(BindWidget)
+    BPP::TextBlock* KindInfo = nullptr;
     void Setup(EAction action);
     BppFunction()
     void Apply();
+    BppFunction()
+    void KindChanged();
 private:
     EAction action = EAction::Create;
 };

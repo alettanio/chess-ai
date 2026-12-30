@@ -12,7 +12,6 @@
 #include <glm/gtc/matrix_access.hpp>
 #include "App/StudioUI.hpp"
 #include "App/LegacyHud.hpp"
-#include "Core/Script.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/FileWatcher.hpp"
 #include "Core/Systems/Profiler.hpp"
@@ -38,6 +37,49 @@ TConsoleVariable<float> CVarLodPixels("r.LodPixels", 1.f, "Largest visible error
 TConsoleVariable<float> CVarMinPixels("r.MinPixels", .5f, "Objects smaller than this are not drawn", ConsoleSave, 0, 64);
 TConsoleVariable<float> CVarTimeScale("p.TimeScale", 1.f, "Speed of physics and scripts", ConsoleNone, 0, 8);
 TConsoleVariable<bool> CVarHotReload("app.HotReload", true, "Reload the interface and shaders when their files change", ConsoleSave);
+TConsoleVariable<int> CVarInactiveFps("app.InactiveFps", 0, "Frames per second while another program is in front. A running game keeps at least 10. 0 is no limit", ConsoleSave, 0, 240);
+TConsoleVariable<bool> CVarDrawOnlyChanges("app.DrawOnlyChanges", false, "Draw a new frame only when something changed. Nothing is saved while the game runs", ConsoleSave);
+
+/** @brief Optional pauses of the main loop. Input ends every pause at once. */
+class FrameSaver {
+public:
+    /** @brief Wait before a frame while another program is in front. */
+    void WaitInBackground(bool playing) {
+        const auto now=std::chrono::steady_clock::now();
+        const int limit=*CVarInactiveFps?std::max(*CVarInactiveFps,playing?10:1):0;
+        const auto left=last+std::chrono::microseconds(limit?1000000/limit:0)-now;
+        if(limit&&left>left.zero()&&!InFront())Pause(DWORD(std::chrono::duration_cast<std::chrono::milliseconds>(left).count()));
+        last=std::chrono::steady_clock::now();
+    }
+    /** @brief True when nothing changed since the last frame. It has waited a moment then. */
+    bool Rest(BppEngine& engine,const BPP::SceneEditor::Scene& scene,const StudioUI& ui,bool pending) {
+        if(!*CVarDrawOnlyChanges)return false;
+        View view;
+        // The bytes between the members must be equal as well.
+        std::memset(static_cast<void*>(&view),0,sizeof view);
+        view.camera=scene.Projection(float(engine.editorViewport.extent.width)/float(std::max(1u,engine.editorViewport.extent.height)))*scene.View();
+        view.textures=engine.textures.Stats().ResidentBytes;
+        view.mode=ui.ViewMode();
+        view.preview=scene.preview;
+        LASTINPUTINFO input{sizeof input,0};
+        if(InFront()&&GetLastInputInfo(&input))view.input=input.dwTime;
+        const bool changed=std::memcmp(&view,&seen,sizeof view)!=0;
+        std::memcpy(static_cast<void*>(&seen),&view,sizeof view);
+        // Pages with an own frame rate count frames. Textures, levels of detail and hidden objects need some frames to settle.
+        if(pending||changed||scene.playing||ui.game.IsRunning()||engine.nextHudRefresh!=UINT64_MAX)left=16;
+        if(left>0){--left;return false;}
+        Pause(8);
+        return true;
+    }
+private:
+    struct View {glm::mat4 camera;uint64_t textures;int mode,preview;DWORD input;};
+    View seen{};
+    int left=16;
+    std::chrono::steady_clock::time_point last{};
+    static void Pause(DWORD milliseconds){MsgWaitForMultipleObjects(0,nullptr,FALSE,milliseconds,QS_ALLINPUT);}
+    /** Windows of this program count, for example the console. */
+    static bool InFront(){DWORD process=0;GetWindowThreadProcessId(GetForegroundWindow(),&process);return process==GetCurrentProcessId();}
+};
 
 uint32_t LoadCubeTexture(BppEngine& engine) {
     namespace fs = std::filesystem;
@@ -75,12 +117,20 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEdit
         ubo.lightPositionRange[n]={scene.objects[i].data.position,c.range};
         ubo.lightColorPower[n]={c.color,c.power};
     }
+    const auto& e=scene.environment;
+    ubo.sunDirection=glm::vec4(e.ToSun(),e.sunPower);
+    ubo.sunColor=glm::vec4(e.sunColor,e.sunAlways?0.f:1.f);
+    ubo.skyTop=glm::vec4(e.skyTop,e.sky?1.f:0.f);
+    ubo.skyHorizon=glm::vec4(e.horizon,e.sunSize);
+    ubo.skyGround=glm::vec4(e.ground,0);
+    ubo.fogColor=glm::vec4(e.fogColor,e.fog);
+    ubo.fogShape={e.fogHeight,e.fogFalloff,e.sky&&e.fogFromSky?1.f:0.f,0};
     const auto viewport=engine.editorViewport.extent;
     ubo.proj=scene.Projection(float(viewport.width)/float(viewport.height));
     culling.lodPixels=*CVarLodPixels;culling.minPixels=*CVarMinPixels;
     culling.pixelsPerUnit=std::abs(ubo.proj[1][1])*float(viewport.height)*.5f;
     culling.camera=glm::vec4(glm::vec3(glm::inverse(ubo.view)[3]),ubo.proj[3][3]<.5f?1.f:0.f);
-    std::memcpy(engine.uniformBuffersMapped[frame], &ubo, sizeof ubo);
+    engine.setFrameUniforms(frame, ubo);
 
     const glm::mat4 m = ubo.proj * ubo.view;
 
@@ -105,8 +155,7 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEdit
     }
 }
 
-using FScripts=decltype(CreateScripts());
-void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, StudioUI& ui, FScripts& scripts, bool smokeTest) {
+void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, StudioUI& ui, bool smokeTest) {
     bool shadersChanged=false,hudChanged=false;
     FFileWatcher hudFiles("Engine/assets/hud",[&](const std::string& path){hudChanged|=path.size()>4&&path.compare(path.size()-4,4,".hud")==0;},false);
     FFileWatcher shaderFiles("src/shaders",[&](const std::string&){shadersChanged=true;});
@@ -119,7 +168,7 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
     engine.flags.Bind(Event::WindowExitResize);
     ui.Resize();
     std::vector<VkFence> imageFences(engine.swapChainImages.size(), VK_NULL_HANDLE);
-    constexpr float step=1.f/120.f;
+    FrameSaver saver;
     float accumulator=0;
     auto previousTick=std::chrono::steady_clock::now();
     while (engine.flags != Event::WindowClose && !windowshuldclose) {
@@ -139,6 +188,7 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
             ui.Resize();
             ui.dirty = true;
         }
+        if(!smokeTest)saver.WaitInBackground(scene.playing);
         auto now=std::chrono::steady_clock::now();
         const float real=std::min(std::chrono::duration<float>(now-previousTick).count(),.1f);
         previousTick=now;
@@ -167,14 +217,17 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
         if(revision!=viewport.Revision||engine.frameCounter>=engine.nextHudRefresh){
             revision=viewport.Revision;ui.dirty=true;
         }
-        const float dt=real**CVarTimeScale;
-        {BPP_PROFILE_SCOPE("Scripts");for(auto& script:scripts)script->OnUpdate(dt);}
+        auto& game=ui.game;
+        game.Tick(real**CVarTimeScale,ui.GameHasKeys());
+        const float dt=real**CVarTimeScale*game.Dilation();
         if(scene.playing && scene.mode==BPP::SceneEditor::Transform::None){
             BPP_PROFILE_SCOPE("Physics");
             accumulator+=dt;
+            const float step=UWorld::PhysicsStep();
             while(accumulator>=step){
-                for(auto& script:scripts)script->OnFixedUpdate(step);
+                game.BeforeStep(step);
                 scene.Step(step);
+                game.AfterStep();
                 accumulator-=step;
             }
         }else accumulator=0;
@@ -200,6 +253,11 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
             const auto moved=size_t(std::exchange(scene.movedMesh,-1));
             if(!scene.geometryDirty&&(moved>=scene.objects.size()||!engine.updateMesh(uint32_t(moved),scene.objects[moved].vertices)))scene.geometryDirty=true;
         }
+        // Other distances for levels of detail need no new meshes.
+        const bool lodChanged=std::exchange(scene.lodDirty,false);
+        if(lodChanged&&!scene.geometryDirty&&!engine.updateLodSettings(scene.objects))scene.geometryDirty=true;
+        // Skipped frames are not counted, because the graphics card has not finished anything in them.
+        if(!smokeTest&&saver.Rest(engine,scene,ui,lodChanged||scene.geometryDirty||scene.dataDirty||ui.dirty)){--engine.frameCounter;continue;}
         if (scene.geometryDirty) {
             BPP_PROFILE_SCOPE("Rebuild scene");
             ui.Refresh(); engine.rebuildScene(scene.objects,hud);
@@ -239,7 +297,7 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
         submit.commandBufferCount = 2; 
         submit.pCommandBuffers = commands;
         submit.signalSemaphoreCount = 1; 
-        submit.pSignalSemaphores = &engine.renderFinishedSemaphores[frame];
+        submit.pSignalSemaphores = &engine.renderFinishedSemaphores[imageIndex];
         
         if (vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]) != VK_SUCCESS) {
             throw std::runtime_error("Could not submit frame");
@@ -247,7 +305,7 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
 
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount = 1; 
-        present.pWaitSemaphores = &engine.renderFinishedSemaphores[frame];
+        present.pWaitSemaphores = &engine.renderFinishedSemaphores[imageIndex];
         present.swapchainCount = 1; 
         present.pSwapchains = &engine.swapChain; 
         present.pImageIndices = &imageIndex;
@@ -262,7 +320,7 @@ void mainLoop(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sce
                 ++presented;
                 ui.CheckWorkspace(presented);
                 if(presented==30)scene.preview=scene.Find("Camera");
-                if(presented==90){LOG_OUT("Physics demo: 90 frames presented",true);break;}
+                if(presented==110){LOG_OUT("Physics demo: 110 frames presented",true);break;}
             }
         }
         frame = (frame + 1) % kFramesInFlight;
@@ -304,22 +362,13 @@ int main(int argc, char** argv) {
         if(texId!=UINT32_MAX){for(auto& object:scene.objects)object.data.texturePair=texId;engine.updateObjects(scene.objects);}
         scene.geometryDirty=scene.dataDirty=false;
         if(demo)scene.Demo();
-        auto scripts=CreateScripts();
-        for(auto& script:scripts){
-            script->scene=&scene;
-            // Buttons may call functions of scripts as well.
-            if(script->Class&&script->Self)BPP::FHudReflection::BindInstance(script->Class->Name,script->Self);
-            script->OnStart();
-        }
         {
             // The test must not depend on the settings of the user or change them.
             StudioUI ui(engine,scene,!smokeTest);
+            // The test uses the module that was built last and starts no compiler.
+            ui.game.Open(!smokeTest);
             if(ui.ShouldLoadOnStart()&&!demo&&std::filesystem::exists("Engine/Content/Studio.scene"))ui.LoadScene();
-            mainLoop(engine,hud,scene,ui,scripts,smokeTest);
-        }
-        for(auto& script:scripts){
-            script->OnStop();
-            if(script->Class)BPP::FHudReflection::UnbindInstance(script->Class->Name);
+            mainLoop(engine,hud,scene,ui,smokeTest);
         }
         FTaskGraph::Shutdown();
         FConsole::Get().SaveConfig(kConfig);

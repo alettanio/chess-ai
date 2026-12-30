@@ -106,3 +106,28 @@
 - HudEditor zapisuje dwa pliki: `.hud` dla silnika i `.names` z nazwami. Dodano zapis pod dowolną nazwą, ostatnie pliki,
   zapis jednej zakładki i dodawanie zakładek z innego pliku. Silnik wczytuje wszystkie `.hud` z folderu.
 - Ścieżki plików w Core są w UTF-8, więc działają polskie znaki w nazwach.
+
+## Play, żywe skrypty, okna i modyfikatory
+
+- Skrypty są osobnym modułem `Binaries/Game.dll`. Play buduje tylko zmienione pliki, a zapis w trakcie gry podmienia kod.
+- Nowy moduł `Gameplay`: `AActor`, `APawn`, `ACharacter`, `UWorld`, `FVector`, `FMath`, dźwięk, zapis gry i poziomy.
+- Skrypty działają tylko podczas Play. Klasy z `AActor` dodaje się do obiektów w Details, Scripts.
+- Błąd w skrypcie zatrzymuje grę, a nie edytor.
+- Project input: klawisze gry dla akcji, osi i bezpośrednio dla funkcji.
+- Okna jak w Blenderze: podział, łączenie, zmiana rodzaju, okna nad innymi i przestrzenie robocze.
+- Details ma pionowe zakładki. Fizykę dodaje się do obiektu, a nowa płaszczyzna nie ma już kolizji.
+- 15 modyfikatorów siatek i plik sceny `BPP_SCENE_3`. Starsze sceny nadal się otwierają.
+- `BppBuildTool vscode` włącza podpowiadanie kodu, a `docs/PROGRAMOWANIE.md` opisuje całe API.
+
+## Gładkie krawędzie, cienie i optymalizacje z kodu
+
+- FXAA przesuwało obraz w złą stronę krawędzi, więc prawie nie działało. Jest naprawione, a domyślnie działa MSAA 8x.
+- Skala obrazu, wyostrzanie i dynamiczna rozdzielczość.
+- Cienie słońca, niebo i mgła. Ustawia się je w Details, Scene, i zapisują się ze sceną.
+- Materiały: kolor, chropowatość, metal, blask, przezroczystość i powtarzanie tekstury.
+- Cząsteczki: ogień, dym, iskry, wybuch i śnieg, także bez kodu przez `AParticleEmitter`.
+- Przezroczyste obiekty są rysowane od najdalszego.
+- LOD z uśrednianych wierzchołków, płynne przejścia, zasięg rysowania i własne metody upraszczania.
+- Strona Optimization i klasa `UOptimization`: 19 optymalizacji wyłączonych na początku.
+- `SpawnActor<AActor>()` tworzy obiekt bez własnej klasy, a `DisableInput()` nie włącza się już samo z powrotem.
+- Duże siatki przygotują się raz od nowa przy pierwszym uruchomieniu.

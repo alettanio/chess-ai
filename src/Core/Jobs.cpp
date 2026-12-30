@@ -3,7 +3,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#include <deque>
+#include <x86intrin.h>
+#include <atomic>
+#include <exception>
 #include <algorithm>
 
 namespace {
@@ -23,26 +25,53 @@ std::vector<DWORD_PTR> cores(){
     return result;
 }
 const auto masks=cores();
-struct Batch {void (*run)(void*,unsigned);void* data;unsigned left;};
-struct Job {Batch* batch;unsigned index;};
+/** One loop. Whoever is free takes the next piece, the caller included, so a loop never waits for a thread that has not woken up. */
+struct Batch {
+    void (*run)(void*,unsigned);
+    void* data;
+    unsigned count,piece;
+    std::atomic<unsigned> next{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    void Work(){
+        for(;;){
+            const unsigned first=next.fetch_add(piece,std::memory_order_relaxed);
+            if(first>=count||failed.load(std::memory_order_relaxed))return;
+            try{for(unsigned i=first,end=std::min(count,first+piece);i<end;++i)run(data,i);}
+            catch(...){if(!failed.exchange(true))error=std::current_exception();}
+        }
+    }
+};
 std::mutex guard, lifecycle;
 std::condition_variable ready,done;
-std::deque<Job> queue;
+Batch* current=nullptr;
+unsigned number=0;                     // of the batch, so a thread works on each one once
+std::atomic<unsigned> published{0},active{0};
 std::vector<std::thread> workers;
 bool stopping=false;
 thread_local bool workerThread=false;
+/** Loops of physics follow each other closely. Then looking around for a moment is cheaper than sleeping and waking.
+    Threads do it only after two loops came shortly one after the other, so a single loop per frame costs nothing extra. */
+std::atomic<bool> busy{false};
+unsigned long long finished=0;
+template<class F> void Spin(F&& until){for(int i=busy.load(std::memory_order_relaxed)?4000:0;i>0&&!until();--i)__builtin_ia32_pause();}
 void work(DWORD_PTR mask){
     workerThread=true;
     SetThreadAffinityMask(GetCurrentThread(),mask);
     std::unique_lock<std::mutex> lock(guard);
+    unsigned seen=number;
     for(;;){
-        ready.wait(lock,[]{return stopping||!queue.empty();});
+        ready.wait(lock,[&]{return stopping||(current&&seen!=number);});
         if(stopping)return;
-        auto job=queue.front();queue.pop_front();
+        seen=number;
+        auto& batch=*current;
+        ++active;
         lock.unlock();
-        job.batch->run(job.batch->data,job.index);
+        batch.Work();
+        // The caller may leave as soon as nobody is active, so the batch is not touched after this.
+        if(!--active){lock.lock();done.notify_all();lock.unlock();}
+        Spin([&]{return published.load(std::memory_order_acquire)!=seen;});
         lock.lock();
-        if(!--job.batch->left)done.notify_all();
     }
 }
 }
@@ -62,16 +91,34 @@ void NwxSetWorkers(unsigned n){
 }
 void NwxParallel(unsigned count,void (*run)(void*,unsigned),void* data){
     if(!count)return;
-    if(workerThread){for(unsigned i=0;i<count;++i)run(data,i);return;}
+    // A loop inside of another one runs on the thread that has it.
+    if(workerThread||count==1){for(unsigned i=0;i<count;++i)run(data,i);return;}
     std::lock_guard<std::mutex> serial(lifecycle);
     std::unique_lock<std::mutex> lock(guard);
-    if(workers.empty()||count==1){
+    if(workers.empty()){
         lock.unlock();
-        for(unsigned i=0;i<count;++i)run(data,i);
+        workerThread=true;
+        try{for(unsigned i=0;i<count;++i)run(data,i);}catch(...){workerThread=false;throw;}
+        workerThread=false;
         return;
     }
-    Batch batch{run,data,count};
-    for(unsigned i=0;i<count;++i)queue.push_back({&batch,i});
+    // Small pieces share uneven work well, but every piece costs a shared counter.
+    Batch batch{run,data,count,std::max(1u,count/(unsigned(workers.size()+1)*8))};
+    current=&batch;
+    busy.store(__rdtsc()-finished<2000000,std::memory_order_relaxed);
+    published.store(++number,std::memory_order_release);
+    lock.unlock();
     ready.notify_all();
-    done.wait(lock,[&]{return batch.left==0;});
+    workerThread=true;
+    batch.Work();
+    workerThread=false;
+    lock.lock();
+    current=nullptr;
+    lock.unlock();
+    Spin([]{return !active.load(std::memory_order_acquire);});
+    lock.lock();
+    done.wait(lock,[]{return !active.load();});
+    finished=__rdtsc();
+    lock.unlock();
+    if(batch.error)std::rethrow_exception(batch.error);
 }

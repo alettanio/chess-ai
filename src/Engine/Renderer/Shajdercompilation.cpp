@@ -2,9 +2,26 @@
 
 #include "Core/Core.h"
 #include "Engine/Renderer/CacheFiles.hpp"
+#include <algorithm>
 #include <cstring>
 
 #include <iostream>
+
+/** Replaces lines like #include "scene.glsl" with the file from the folder of the shader. */
+static std::string InsertIncludes(const std::string& source, const std::string& folder, int depth = 0) {
+    std::string result;
+    for (size_t at = 0; at < source.size();) {
+        const size_t end = std::min(source.find('\n', at), source.size() - 1) + 1;
+        const std::string line = source.substr(at, end - at);
+        at = end;
+        const size_t open = line.find('"'), close = line.find('"', open + 1);
+        if (line.rfind("#include", 0) || close == std::string::npos) { result += line; continue; }
+        const auto part = NwxReadFile(folder + line.substr(open + 1, close - open - 1));
+        if (part.empty() || depth > 8) { LOG_ERR("A shader includes " + line + " which cannot be read"); continue; }
+        result += InsertIncludes(std::string(part.begin(), part.end()), folder, depth + 1) + "\n";
+    }
+    return result;
+}
 
 /**
  * @brief Compiles GLSL source code into SPIR-V words.
@@ -14,10 +31,12 @@
  * @return SPIR-V words produced by the shader compiler.
  */
 std::vector<uint32_t> Shejdercompile(
-    const std::string& source,
+    const std::string& text,
     shaderc_shader_kind kind,
     const std::string& filename
 ) {
+    // Shared files are inserted first, so a change of them changes the key of the cache as well.
+    const std::string source = InsertIncludes(text, filename.substr(0, filename.find_last_of("/\\") + 1));
     // The source and the stage decide the result, so an unchanged shader is read from disk.
     const uint64_t key = BPP::Cache::Hash(source, BPP::Cache::Hash("vulkan1.2-performance-" + std::to_string(int(kind))));
     std::string cacheName = filename;

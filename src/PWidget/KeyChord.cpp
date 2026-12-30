@@ -11,7 +11,8 @@ constexpr KeyName KeyNames[]{
     {"Plus", VK_OEM_PLUS}, {"Minus", VK_OEM_MINUS}, {"Comma", VK_OEM_COMMA}, {"Period", VK_OEM_PERIOD}, {"Tilde", VK_OEM_3},
     {"Slash", VK_OEM_2}, {"Backslash", VK_OEM_5}, {"Semicolon", VK_OEM_1}, {"Quote", VK_OEM_7}, {"LeftBracket", VK_OEM_4}, {"RightBracket", VK_OEM_6},
     {"NumDecimal", VK_DECIMAL}, {"NumAdd", VK_ADD}, {"NumSubtract", VK_SUBTRACT}, {"NumMultiply", VK_MULTIPLY}, {"NumDivide", VK_DIVIDE},
-    {"Pause", VK_PAUSE}, {"ScrollLock", VK_SCROLL}};
+    {"Pause", VK_PAUSE}, {"ScrollLock", VK_SCROLL}, {"LeftMouse", VK_LBUTTON}, {"RightMouse", VK_RBUTTON}, {"MiddleMouse", VK_MBUTTON},
+    {"Mouse4", VK_XBUTTON1}, {"Mouse5", VK_XBUTTON2}, {"CapsLock", VK_CAPITAL}, {"Shift", VK_SHIFT}, {"Ctrl", VK_CONTROL}, {"Alt", VK_MENU}};
 std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
 bool IsModifier(uint32_t key) { return key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU || (key >= VK_LSHIFT && key <= VK_RMENU) || key == VK_LWIN || key == VK_RWIN; }
 }
@@ -42,6 +43,8 @@ FKeyChord FKeyChord::Parse(const std::string& text) {
         else for (const auto& k : KeyNames) if (Lower(k.name) == part) chord.Key = k.key;
         if (!chord.Key) return {};
     }
+    // A modifier alone is a key as well, for example to run in a game.
+    if (!chord.Key && chord.Ctrl + chord.Shift + chord.Alt == 1) chord = {uint32_t(chord.Ctrl ? VK_CONTROL : chord.Shift ? VK_SHIFT : VK_MENU)};
     return chord.Key ? chord : FKeyChord{};
 }
 
@@ -66,6 +69,15 @@ FVector2D InputKeySelector::ComputeDesiredSize() const {
     return {std::max(120.0f, MeasureTextWidth(DisplayText(), font) + 24.0f), FontSize + 13.0f};
 }
 FReply InputKeySelector::OnMouseButtonDown(const FPointerEvent& event) {
+    if (bIsSelectingKey && bGameKeys) {
+        constexpr uint32_t buttons[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
+        if (event.Button < 0 || event.Button > 2) return FReply::Handled();
+        SetIsSelecting(false);
+        FKeyChord chord;
+        chord.Key = buttons[event.Button];
+        SetSelectedKey(chord.ToString());
+        return FReply::Handled();
+    }
     if (event.Button != 0) return FReply::Unhandled();
     SetIsSelecting(!bIsSelectingKey);
     return FReply::Handled().SetFocus();
@@ -78,12 +90,13 @@ FReply InputKeySelector::OnKeyDown(const FKeyEvent& event) {
         return FReply::Unhandled();
     }
     // Wait for a real key while modifiers are held.
-    if (event.Repeat || IsModifier(event.Key)) return FReply::Handled();
+    if (event.Repeat) return FReply::Handled();
+    if (IsModifier(event.Key) && !bGameKeys) return FReply::Handled();
     SetIsSelecting(false);
     if (event.Key == VK_ESCAPE) return FReply::Handled();
     FKeyChord chord;
     chord.Key = event.Key;
-    if (bAllowModifierKeys) { chord.Ctrl = event.Ctrl; chord.Shift = event.Shift; chord.Alt = event.Alt; }
+    if (bAllowModifierKeys && !IsModifier(event.Key)) { chord.Ctrl = event.Ctrl; chord.Shift = event.Shift; chord.Alt = event.Alt; }
     SetSelectedKey(chord.ToString());
     return FReply::Handled();
 }

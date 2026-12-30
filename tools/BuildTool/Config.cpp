@@ -149,7 +149,7 @@ std::vector<std::string> ResolveSources(const Section& section, const std::strin
 }
 Target ReadTarget(const Section& section) {
     section.AllowOnly({"Type", "Sources", "Depends", "Requires", "Defines", "PublicDefines", "Includes", "Libraries", "CompilerFlags",
-        "LinkerFlags", "Reflect", "Scripts", "StaticRuntime", "Windowed", "OptimizeAlways", "FreshDirectory", "NeedsGpu", "RunArguments", "Category", "OutputFolder"});
+        "LinkerFlags", "Reflect", "Scripts", "StaticRuntime", "Windowed", "OptimizeAlways", "FreshDirectory", "NeedsGpu", "RunArguments", "Category", "OutputFolder", "PrecompiledHeader"});
     Target target;
     target.name = section.name;
     target.file = section.file;
@@ -171,6 +171,7 @@ Target ReadTarget(const Section& section) {
     target.linkerFlags = section.List("LinkerFlags");
     target.reflect = section.List("Reflect");
     target.runArguments = section.List("RunArguments");
+    target.precompiledHeader = section.Get("PrecompiledHeader");
     target.category = section.Get("Category", target.kind == Kind::Test ? "Tests" : target.kind == Kind::SharedLibrary ? "Modules" : "Programs");
     target.outputFolder = section.Get("OutputFolder");
     target.scripts = section.Flag("Scripts");

@@ -267,6 +267,7 @@ namespace {
     };
 
     struct FSettingsState {
+        std::unordered_map<std::string, float> Analog;
         std::unordered_map<std::string, FActionDelegates> Actions;
         std::unordered_map<std::string, FAxisFUNC> Axes;
         std::vector<FActionMapping> ActionMappings;
@@ -379,6 +380,14 @@ namespace BPP {
 //  FInputComponent
 // ============================================================================
 
+namespace {
+    /** Callbacks of a disabled component are skipped. The component owns its bindings, so the pointer stays valid. */
+    template<class... Args> std::function<void(Args...)> Gate(const FInputComponent* Owner, std::function<void(Args...)> Func) {
+        if (!Func) return Func;
+        return [Owner, F = std::move(Func)](Args... Values) { if (Owner->bEnabled) F(Values...); };
+    }
+}
+
 FInputComponent::FInputComponent() = default;
 
 FInputComponent::~FInputComponent() {
@@ -397,6 +406,7 @@ FInputBindingHandle FInputComponent::Register(std::unique_ptr<FInputBinding> Bin
 
 FInputBindingHandle FInputComponent::BindKeyImpl(const FInputChord& Chord, EInputEvent Event,
                                                  const void* Object, std::function<void()> Func) {
+    Func = Gate(this, std::move(Func));
     std::unique_ptr<FInputBinding> Binding = MakeKeyBinding(Chord, Event, std::move(Func));
     if (Binding) Binding->Object = Object;
     return Register(std::move(Binding));
@@ -405,6 +415,7 @@ FInputBindingHandle FInputComponent::BindKeyImpl(const FInputChord& Chord, EInpu
 FInputBindingHandle FInputComponent::BindKeyWithMouseImpl(const FInputChord& Chord, EInputEvent Event,
                                                           const void* Object,
                                                           std::function<void(int32_t, int32_t)> Func) {
+    Func = Gate(this, std::move(Func));
     if (!Chord.Key.IsValid() || !Func) return {};
     if (Chord.Key.IsMouseButton()) {
         // Mouse buttons bind directly to EventBindings.Mouse so (x, y) comes
@@ -422,6 +433,7 @@ FInputBindingHandle FInputComponent::BindKeyWithMouseImpl(const FInputChord& Cho
 FInputBindingHandle FInputComponent::BindMouseButtonImpl(FKey Button, EInputEvent Event,
                                                          const void* Object,
                                                          std::function<void(int32_t, int32_t)> Func) {
+    Func = Gate(this, std::move(Func));
     if (!Button.IsMouseButton() || !Func) return {};
     const uint32_t Key = MouseButtonKey(Button, Event);
     auto Binding = std::make_unique<FMouseBinding>(
@@ -433,6 +445,7 @@ FInputBindingHandle FInputComponent::BindMouseButtonImpl(FKey Button, EInputEven
 
 FInputBindingHandle FInputComponent::BindMouseMoveImpl(const void* Object,
                                                        std::function<void(int32_t, int32_t)> Func) {
+    Func = Gate(this, std::move(Func));
     if (!Func) return {};
     const uint32_t Key = KeyMapfinder::MouseKey(MouseMove, 0);
     auto Binding = std::make_unique<FMouseBinding>(
@@ -444,6 +457,7 @@ FInputBindingHandle FInputComponent::BindMouseMoveImpl(const void* Object,
 
 FInputBindingHandle FInputComponent::BindMouseWheelImpl(const void* Object,
                                                         std::function<void(int32_t)> Func) {
+    Func = Gate(this, std::move(Func));
     if (!Func) return {};
     const uint32_t Key = KeyMapfinder::MouseKey(MouseWheel, 0);
     auto Binding = std::make_unique<FMouseBinding>(
@@ -466,6 +480,7 @@ FInputBindingHandle FInputComponent::BindWindowEventImpl(EWindowEvent Event, con
 
 FInputBindingHandle FInputComponent::BindActionImpl(const std::string& ActionName, EInputEvent Event,
                                                     const void* Object, std::function<void()> Func) {
+    Func = Gate(this, std::move(Func));
     if (ActionName.empty() || !Func) return {};
     auto Binding = std::make_unique<FKeyBinding>(
         [ActionName, Event](bool bCreate) { return FindActionDelegate(ActionName, Event, bCreate); },
@@ -478,6 +493,7 @@ FInputBindingHandle FInputComponent::BindActionWithMouseImpl(const std::string& 
                                                              EInputEvent Event,
                                                              const void* Object,
                                                              std::function<void(int32_t, int32_t)> Func) {
+    Func = Gate(this, std::move(Func));
     if (ActionName.empty() || !Func) return {};
     return BindActionImpl(ActionName, Event, Object,
         [F = std::move(Func)] { F(InputState().MouseX, InputState().MouseY); });
@@ -485,6 +501,7 @@ FInputBindingHandle FInputComponent::BindActionWithMouseImpl(const std::string& 
 
 FInputBindingHandle FInputComponent::BindAxisImpl(const std::string& AxisName, const void* Object,
                                                   std::function<void(float)> Func) {
+    Func = Gate(this, std::move(Func));
     if (AxisName.empty() || !Func) return {};
     auto Binding = std::make_unique<FAxisBinding>(
         [AxisName](bool bCreate) -> FAxisFUNC* {
@@ -594,7 +611,10 @@ void FInputSettings::RemoveAxisMapping(const std::string& AxisName, FKey Key) {
     }
 }
 
+void FInputSettings::SetAnalogValue(const std::string& AxisName, float Value) { Settings().Analog[AxisName] = Value; }
+
 void FInputSettings::ClearMappings() {
+    Settings().Analog.clear();
     for (FActionMapping& Mapping : Settings().ActionMappings) {
         Retire(std::move(Mapping.OnPressed));
         Retire(std::move(Mapping.OnReleased));
@@ -623,6 +643,7 @@ FMousePosition GetMousePosition() { return {InputState().MouseX,InputState().Mou
 
 float GetInputAxisValue(const std::string& AxisName) {
     float Value = 0.0f;
+    if (const auto Found = Settings().Analog.find(AxisName); Found != Settings().Analog.end()) Value = Found->second;
     for (const FAxisMapping& Mapping : Settings().AxisMappings) {
         if (Mapping.Name == AxisName && IsInputKeyDown(Mapping.Key)) Value += Mapping.Scale;
     }

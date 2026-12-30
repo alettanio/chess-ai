@@ -70,6 +70,30 @@ void CreateWidget(const fs::path& dir,const std::string& name){
     try{create(c,"#include \""+name+".hpp\"\n\nvoid "+name+"::NativeConstruct() {\n}\n\nvoid "+name+"::NativeTick(float seconds) {\n}\n");}
     catch(...){DeleteFileW(h.c_str());throw;}
 }
+void CreateClass(const fs::path& dir,const std::string& name,EKind kind){
+    if(kind==EKind::Window){CreateWidget(dir,name);return;}
+    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    validate(name);
+    const auto h=dir/(name+".hpp"),c=dir/(name+".cpp");
+    const bool actor=kind!=EKind::Global,character=kind==EKind::Character;
+    std::string header="#pragma once\n#include \"Gameplay/Game.hpp\"\n\nBppClass()\nclass "+name+" : public "+(character?"ACharacter":actor?"AActor":"BppScript")+" {\npublic:\n";
+    std::string source="#include \""+name+".hpp\"\n\n";
+    if(actor&&!character)header+="    /** Shown in Details, Scripts. */\n    BppProperty(Min=0, Max=50)\n    float Speed = 5;\n\n";
+    if(actor){
+        header+="protected:\n    /** Once when the game starts or the actor is spawned. */\n    void BeginPlay() override;\n    /** Every frame. */\n    void Tick(float DeltaTime) override;\n"
+            "    /** Connect keys from Project input to functions. */\n    void SetupInput(FInputComponent& Input) override;\n"
+            "    void OnHit(AActor* Other, const FHitResult& Hit) override;\n";
+        const std::string base=character?"ACharacter":"";
+        source+="void "+name+"::BeginPlay() {\n"+(character?"    ACharacter::BeginPlay();\n":"")+"}\n\nvoid "+name+"::Tick(float DeltaTime) {\n"+(character?"    ACharacter::Tick(DeltaTime);\n":"")+"}\n\n"
+            "void "+name+"::SetupInput(FInputComponent& Input) {\n"+(character?"    ACharacter::SetupInput(Input);\n":"")+"    // Input.BindAction(\"Fire\", IE_Pressed, this, &"+name+"::Fire);\n}\n\n"
+            "void "+name+"::OnHit(AActor* Other, const FHitResult& Hit) {\n}\n";
+    }else{
+        header+="    /** Once when the game starts. */\n    void OnStart() override;\n    /** Every frame. */\n    void OnUpdate(float DeltaTime) override;\n    void OnStop() override;\n";
+        source+="void "+name+"::OnStart() {\n}\n\nvoid "+name+"::OnUpdate(float DeltaTime) {\n}\n\nvoid "+name+"::OnStop() {\n}\n";
+    }
+    create(h,header+"};\n");
+    try{create(c,source);}catch(...){DeleteFileW(h.c_str());throw;}
+}
 void Change(const fs::path& dir,const std::string& old,const std::string& name){
     if(!Writable(dir))throw std::runtime_error("Only Content is writable");
     if(old==name)return;

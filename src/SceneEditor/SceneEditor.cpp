@@ -153,7 +153,7 @@ bool Scene::Add(Primitive p,uint32_t texture) {
     }
     else if(p==Primitive::Plane){
         plane(o);name="Plane";o.data.position=camera.target;
-        c.half={.6f,.005f,.6f};c.body.motion=Physics::Motion::Static;
+        c.half={.6f,.005f,.6f};
     } else if(p==Primitive::Light){
         if(std::count_if(components.begin(),components.end(),[](auto& item){return item.kind==Primitive::Light;})>=8)return false;
         lightIcon(o); name="Light";o.data.position=camera.target+glm::vec3(0,2,0);
@@ -171,7 +171,7 @@ bool Scene::Add(Primitive p,uint32_t texture) {
         o.data.radius=.4f;
     }
     components.push_back(c);
-    std::string unique=name;for(int n=1;std::find(names.begin(),names.end(),unique)!=names.end();++n) unique=name+"."+std::to_string(n);
+    const std::string unique=Unique(name);
     o.data.texturePair=texture;objects.push_back(std::move(o));names.push_back(unique);Select(int(objects.size()-1),false);geometryDirty=true;return true;
 }
 glm::mat4 Scene::View() const {
@@ -203,15 +203,23 @@ Physics::Collider Scene::Collider(unsigned i) const {
     auto& d=const_cast<ObjectData&>(objects[i].data);
     auto& c=const_cast<Component&>(components[i]);
     auto scale=glm::abs(d.scale);
-    Physics::Collider result{&c.body,&d.position,&d.rotation,c.half*scale};
+    const auto extent=c.ShapeHalf();
+    const bool own=!c.mesh&&!c.modified;
+    Physics::Collider result{&c.body,&d.position,&d.rotation,extent*scale};
     result.id=c.uid;
-    if(c.mesh){
-        if(c.center!=glm::vec3(0)&&i<centers.size()){centers[i]=Center(int(i));result.position=&centers[i];}
-        if(c.round){result.shape=Physics::Shape::Sphere;result.radius=std::max({c.half.x,c.half.y,c.half.z})*std::max({scale.x,scale.y,scale.z});}
-        return result;
+    if(c.ShapeCenter()!=glm::vec3(0)&&i<centers.size()){centers[i]=Center(int(i));result.position=&centers[i];}
+    auto shape=c.shape;
+    if(shape==EBodyShape::Automatic){
+        if(c.modified?c.modified->round:c.mesh?c.round:c.kind==Primitive::Sphere)shape=EBodyShape::Sphere;
+        else if(own&&c.kind==Primitive::Capsule)shape=EBodyShape::Capsule;
     }
-    if(c.kind==Primitive::Sphere){result.shape=Physics::Shape::Sphere;result.radius=.5f*std::max({scale.x,scale.y,scale.z});}
-    if(c.kind==Primitive::Capsule){result.shape=Physics::Shape::Capsule;result.radius=c.half.x*std::max(scale.x,scale.z);}
+    if(shape==EBodyShape::Sphere){result.shape=Physics::Shape::Sphere;result.radius=std::max({extent.x,extent.y,extent.z})*std::max({scale.x,scale.y,scale.z});}
+    if(shape==EBodyShape::Capsule){
+        // The primitive stores half of its straight part, which is scaled without the round ends.
+        result.shape=Physics::Shape::Capsule;
+        result.radius=std::max(extent.x*scale.x,extent.z*scale.z);
+        result.half.y=own&&c.kind==Primitive::Capsule?c.half.y*scale.y:std::max(.001f,extent.y*scale.y-result.radius);
+    }
     return result;
 }
 bool Scene::SetVelocity(int i,glm::vec3 velocity){
@@ -246,7 +254,7 @@ void Scene::Step(float dt){
         // The body turned around its middle, so the origin of the object follows.
         const auto i=ids[n];auto& d=objects[i].data;
         if(boxes[n].position==&d.position||components[i].body.sleeping)continue;
-        const auto offset=glm::quat(glm::radians(d.rotation))*(components[i].center*d.scale);
+        const auto offset=glm::quat(glm::radians(d.rotation))*(components[i].ShapeCenter()*d.scale);
         if(centers[i]!=before[i]||components[i].body.angularVelocity!=glm::vec3(0))d.position=centers[i]-offset;
     }
     synced.clear();
@@ -290,7 +298,7 @@ void Scene::SyncQueries() const {
     if(centers.size()!=n){centers.resize(n);same=false;}
     for(size_t i=0;i<n;++i){
         const auto& d=objects[i].data;const auto& c=components[i];
-        const Pose pose{d.position,d.rotation,d.scale,c.half,c.center,c.uid,c.body.motion,c.kind,uint32_t(c.mesh!=nullptr)+c.round};
+        const Pose pose{d.position,d.rotation,d.scale,c.ShapeHalf(),c.ShapeCenter(),c.uid,c.body.motion,c.kind,uint32_t(c.shape)<<4|uint32_t(c.modified!=nullptr)<<3|uint32_t(c.modified&&c.modified->round)<<2|uint32_t(c.mesh!=nullptr)<<1|uint32_t(c.round)};
         if(std::memcmp(&pose,&synced[i],sizeof pose)){synced[i]=pose;same=false;}
     }
     if(same)return;
@@ -350,6 +358,7 @@ bool Scene::Demo(){
     Add(Primitive::Plane);
     objects.back().data.position.y=-1;
     objects.back().data.scale={6,1,6};
+    components.back().body.motion=Physics::Motion::Static;
     components.back().body.bounce=.8f;
     Add(Primitive::Sphere);
     names.back()="JumpBall";
@@ -447,7 +456,7 @@ void Scene::Finish(bool cancel){if(mode==Transform::None)return;
 
 namespace BPP::SceneEditor {
 Scene::Snapshot Scene::Capture() const {
-    Snapshot state{{},{},names,components,active,world};
+    Snapshot state{{},{},names,components,active,world,environment};
     // Most meshes are the same as in the last snapshot. Those are shared instead of copied.
     const Snapshot* last=!undo.empty()?&undo.back():!redo.empty()?&redo.back():nullptr;
     state.objects.reserve(objects.size());state.geometry.reserve(objects.size());
@@ -480,7 +489,7 @@ Scene::Snapshot Scene::Capture() const {
 void Scene::Restore(Snapshot& state){
     for(size_t i=0;i<state.objects.size();++i){state.objects[i].vertices=state.geometry[i]->vertices;state.objects[i].indices=state.geometry[i]->indices;}
     objects.swap(state.objects);names.swap(state.names);components.swap(state.components);
-    std::swap(world,state.world);synced.clear();
+    std::swap(world,state.world);std::swap(environment,state.environment);synced.clear();
     active=state.active;preview=-1;
     contacts.clear();beginContacts.clear();touching.clear();
     geometryDirty=dataDirty=true;
@@ -510,10 +519,30 @@ bool Scene::StopPlay(){
     Finish(true);Restore(playState);playState={};playing=hasPlayState=false;
     time=0;undo.clear();redo.clear();return true;
 }
+std::shared_ptr<void> Scene::TakePlayState(){
+    if(!hasPlayState)return nullptr;
+    hasPlayState=false;
+    return std::make_shared<Snapshot>(std::exchange(playState,{}));
+}
+void Scene::GivePlayState(std::shared_ptr<void> state){
+    if(!state)return;
+    playState=std::move(*std::static_pointer_cast<Snapshot>(state));
+    hasPlayState=playing=true;
+}
 std::string Scene::Unique(const std::string& base) const {
-    auto name=base;
-    for(int i=1;Find(name)>=0;i++)name=base+"."+std::to_string(i);
-    return name;
+    if(Find(base)<0)return base;
+    // One look at every name is enough. Trying one number after the other is slow for many copies.
+    std::vector<char> taken(names.size()+2);
+    const auto start=base.size()+1;
+    for(const auto& name:names){
+        if(name.size()<=start||name.size()>start+9||name[start-1]!='.'||name[start]=='0'||name.compare(0,start-1,base)!=0)continue;
+        size_t number=0;
+        for(size_t i=start;i<name.size();++i){if(name[i]<'0'||name[i]>'9'){number=0;break;}number=number*10+size_t(name[i]-'0');}
+        if(number<taken.size())taken[number]=1;
+    }
+    size_t free=1;
+    while(taken[free])++free;
+    return base+"."+std::to_string(free);
 }
 bool Scene::Rename(int i,const std::string& name){
     if(i<0||i>=int(names.size())||name.empty()||Find(name)>=0)return false;

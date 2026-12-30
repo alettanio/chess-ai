@@ -9,16 +9,19 @@ Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu dział
 | `BppBuildTool.exe` (UBT) | Buduje moduły opisane w plikach `*.build` i uruchamia testy. |
 | `BppHeaderTool.exe` (UHT) | Czyta `BppClass()`, `BppFunction()` i `BppProperty()` i tworzy kod refleksji. |
 | `Binaries/build_hud.exe` | Tworzy od nowa domyślny układ interfejsu. |
+| `Binaries/build_docs.exe` | Odświeża listę funkcji w `docs/PROGRAMOWANIE.md`. |
 | `Binaries/build_icons.exe` | Tworzy ikony PNG z rysunków SVG. |
 
 ## Spis treści
 
 - [Szybki start](#szybki-start)
 - [Edytor sceny](#edytor-sceny)
+- [Okna i przestrzenie robocze](#okna-i-przestrzenie-robocze)
+- [Details: modyfikatory, fizyka i skrypty](#details-modyfikatory-fizyka-i-skrypty)
 - [Edit Mode](#edit-mode)
 - [Ustawienia i klawisze](#ustawienia-i-klawisze)
-- [1. Pierwszy skrypt](#1-pierwszy-skrypt)
-- [2. Skrypty i cykl życia](#2-skrypty-i-cykl-życia)
+- [1. Skrypty i Play](#1-skrypty-i-play)
+- [2. Klawisze gry](#2-klawisze-gry)
 - [3. Scena i obiekty](#3-scena-i-obiekty)
 - [4. Kamera i światło](#4-kamera-i-światło)
 - [5. Klawiatura, mysz i zdarzenia](#5-klawiatura-mysz-i-zdarzenia)
@@ -40,14 +43,14 @@ Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu dział
 1. Uruchom `bat.bat` i wybierz `0`. Zbudują się wszystkie DLL, `app.exe` i `hudeditor.exe`.
 2. Uruchom `app.exe`. Z parametrem `--demo` od razu pojawi się mała scena z fizyką.
 3. Kliknij obiekt, naciśnij **G** i przesuń go myszą. **Tab** otwiera edycję siatki.
-4. **F5** uruchamia fizykę, **Shift+F5** przywraca scenę sprzed uruchomienia.
-5. W przeglądarce plików wybierz **+ C++ class**, żeby dodać [pierwszy skrypt](#1-pierwszy-skrypt).
+4. **F5** uruchamia grę ze skryptami i fizyką, **Shift+F5** przywraca scenę sprzed uruchomienia.
+5. W przeglądarce plików wybierz **+ C++ class**, żeby dodać [pierwszy skrypt](#1-skrypty-i-play).
 
 Wymagania: Windows x64, MinGW-w64 g++ (z `windres`), NASM, Vulkan SDK, GLFW i shaderc. Ścieżki do nich są w `BppEngine.project`.
 
 ## Edytor sceny
 
-Po prawej jest lista obiektów (**Outliner**) i szczegóły zaznaczonego obiektu, na dole przeglądarka plików, a u góry menu i pasek narzędzi. Wszystkie klawisze poniżej to wartości domyślne. Zmienisz je w [ustawieniach](#ustawienia-i-klawisze).
+Na początku po prawej jest lista obiektów (**Outliner**) i szczegóły zaznaczonego obiektu, na dole przeglądarka plików, a u góry menu i pasek narzędzi. Układ możesz [dowolnie zmienić](#okna-i-przestrzenie-robocze). Wszystkie klawisze poniżej to wartości domyślne. Zmienisz je w [ustawieniach](#ustawienia-i-klawisze).
 
 **Zaznaczanie i edycja obiektów**
 
@@ -86,14 +89,58 @@ W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartoś
 | Num 5 | Perspektywa lub widok ortogonalny. |
 | C lub Num 0 | Widok z kamery sceny. |
 | Alt+V | Lit, Unlit, Normals. |
-| F5 / Shift+F5 / F6 | Fizyka: start i pauza / stop i powrót / jeden krok. |
-| Ctrl+Spacja | Przeglądarka plików. |
+| F5 / Shift+F5 / F6 | Gra: start i pauza / stop i powrót / jedna klatka. |
+| Ctrl+Shift+K | Klawisze gry (Project input). |
+| Ctrl+Spacja / Shift+Spacja | Powiększa okno pod myszą / pokazuje lub chowa przeglądarkę plików. |
 | Ctrl+, / Ctrl+K / F1 | Ustawienia / klawisze / pomoc. |
 | F3 / ~ | Profiler / konsola. |
 
 - **Liczby** w panelu szczegółów wpiszesz po kliknięciu albo zmienisz, przeciągając po polu.
-- **Tekstury:** w sekcji Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import zapisuje plik `.bc7` w `Engine/assets/texture` i przypisuje go zaznaczonej siatce.
+- **Tekstury:** w zakładce Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import zapisuje plik `.bc7` w `Engine/assets/texture` i przypisuje go zaznaczonej siatce.
 - **Przeglądarka plików** otwiera `Engine/Content`. **Engine files** pokazuje cały folder Engine. Prawy przycisk myszy tworzy klasę lub folder, zmienia nazwę i usuwa. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Usunięte pliki trafiają do `build/Trash`.
+
+## Okna i przestrzenie robocze
+
+Każde okno można zmienić, podzielić i połączyć, tak jak w Blenderze.
+
+| Czynność | Jak |
+| --- | --- |
+| Zmiana rodzaju okna | Ikona po lewej w nagłówku: 3D Viewport, Outliner, Properties, Content Browser, Text Editor, Console, Statistics. |
+| Zmiana rozmiaru | Przeciągnij krawędź między oknami. |
+| Podział | Przeciągnij róg okna do środka. |
+| Połączenie | Przeciągnij róg na sąsiednie okno. |
+| Zamiana miejscami | Przeciągnij róg z Ctrl. |
+| Powiększenie i powrót | Ctrl+Spacja lub dwuklik w nagłówek. |
+| Pozostałe | Prawy przycisk na krawędzi albo **…** w nagłówku, także oderwanie okna nad pozostałe. |
+
+- **Przestrzenie robocze** (Layout, Modeling, Scripting, Debug) są na górze. **+** dodaje nową, a prawy przycisk zmienia nazwę, powiela, usuwa i przywraca układ. Ctrl+PageUp i Ctrl+PageDown przełączają.
+- **Text Editor** otwiera i zapisuje (Ctrl+S) pliki z `Engine/Content`. Dwuklik na pliku otwiera go tam, jeśli to okno jest widoczne, a z Ctrl w VS Code.
+- Widok 3D może być tylko jeden. Wybranie go w innym oknie zamienia oba miejscami.
+- Układ zapisuje się w `Engine/Config/Layout.json`.
+
+## Details: modyfikatory, fizyka i skrypty
+
+Zakładki są po lewej stronie panelu:
+
+| Zakładka | Zawartość |
+| --- | --- |
+| Object | Nazwa, widoczność, położenie, obrót, skala, tagi. |
+| Modifiers | Lista modyfikatorów. |
+| Physics | Najpierw dodajesz fizykę: Rigid body, Static collider, Kinematic body, Trigger lub Character. Bez niej obiekt nie spada i nie zderza się. |
+| Joints | Złącza obiektu, ich ograniczenia, silnik i siła zerwania. |
+| Material | Tekstura i jej powtarzanie, kolor, chropowatość, metal, blask, przezroczystość i cienie. |
+| Mesh | Poziomy szczegółowości, cieniowanie, środek i statystyki siatki. |
+| Scripts | Klasy C++ na obiekcie i ich pola. W trakcie Play zmieniasz działające wartości. |
+| Light, Camera | Lampa i kamera. |
+| Scene | Grawitacja, słońce, niebo, mgła i zawartość sceny. |
+
+**Modyfikatory** zmieniają wygląd siatki bez niszczenia oryginału. Możesz je wyłączać, przestawiać, powielać i zapisać na stałe przyciskiem **Apply**. Działają po kolei, od góry do dołu.
+
+| Grupa | Modyfikatory |
+| --- | --- |
+| Tworzenie | Array, Mirror, Subdivision Surface, Bevel, Solidify, Screw, Wireframe, Triangulate, Weld, Decimate |
+| Odkształcanie | Simple Deform (Twist, Bend, Taper, Stretch), Displace, Cast, Smooth |
+| Cieniowanie | Smooth by Angle |
 
 ## Edit Mode
 
@@ -131,7 +178,7 @@ W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartoś
 | Edycja proporcjonalna, kółko zmienia zasięg | O |
 | Menu wszystkich narzędzi | Q lub PPM |
 
-Cofanie w Edit Mode ma własną historię, a po wyjściu cała edycja jest jednym krokiem sceny. Zmienione siatki zapisują się w pliku sceny (`BPP_SCENE_2`). Starsze sceny nadal się otwierają. W fizyce edytowana siatka jest prostopadłościanem, a okrągła kulą.
+Cofanie w Edit Mode ma własną historię, a po wyjściu cała edycja jest jednym krokiem sceny. Zmienione siatki zapisują się w pliku sceny (`BPP_SCENE_3`). Starsze sceny nadal się otwierają. W fizyce edytowana siatka jest prostopadłościanem, a okrągła kulą.
 
 ## Ustawienia i klawisze
 
@@ -139,117 +186,57 @@ Ustawienia (Ctrl+,) mają wyszukiwarkę wszystkich opcji. Zmiana działa od razu
 
 | Strona | Opcje |
 | --- | --- |
-| General | Autozapis i jego odstęp, otwieranie ostatniej sceny, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
+| General | Budowanie skryptów po zapisie, autozapis i jego odstęp, otwieranie ostatniej sceny, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
 | Key Bindings | Wszystkie skróty: po lewej nazwa funkcji, po prawej klawisz. |
 | Viewport | Pole widzenia, zasięg, czułość i odwrócenie myszy, przycisk obrotu, kroki przyciągania. |
-| Rendering | Tryb widoku, FXAA, ekspozycja, światło otoczenia, podświetlenie zaznaczenia, tło, LOD i tekstury. |
+| Rendering | Wygładzanie krawędzi, skala obrazu, cienie, tryb widoku, ekspozycja, światło otoczenia, podświetlenie zaznaczenia, tło, LOD i tekstury. |
 | Physics | Grawitacja, tempo czasu, iteracje, podkroki, próg odbicia, usypianie. |
-| Interface | Strona i szerokość panelu, wysokość przeglądarki, rozmiar kafelków, wskazówki, licznik FPS. |
+| Interface | Zakładka Details, rozmiar kafelków, wskazówki, licznik FPS. |
 | Performance | Synchronizacja pionowa, limit klatek, liczba wątków. |
+| Optimization | Dodatkowe optymalizacje, na początku wyłączone. |
 
 **Zmiana klawisza:** kliknij klawisz po prawej i naciśnij nowy. Delete usuwa przypisanie, Esc anuluje. Jeśli klawisz był zajęty, poprzednia funkcja go traci, a edytor to zgłasza.
 
-Opcje są w `Engine/Config/Studio.json`, klawisze w `Engine/Config/KeyBindings.json`, a zmienne konsoli w `Engine/Config/Engine.ini`.
+Opcje są w `Engine/Config/Studio.json`, układ okien w `Engine/Config/Layout.json`, klawisze w `Engine/Config/KeyBindings.json`, a zmienne konsoli w `Engine/Config/Engine.ini`.
 
-## 1. Pierwszy skrypt
+## 1. Skrypty i Play
 
-1. Uruchom `app.exe` i otwórz Content Browser.
-2. Kliknij prawym przyciskiem w `Engine/Content` i wybierz **New C++ class** na pasku akcji, który pojawi się w tym samym panelu. Esc wraca do listy plików.
-3. Podaj nazwę klasy, np. `Player`. Powstaną `Player.hpp` oraz `Player.cpp`.
-4. Kliknij klasę, aby otworzyć plik CPP. Shift + kliknięcie otwiera HPP.
-5. Po zmianie kodu zamknij aplikację, uruchom `bat.bat` i wybierz `2`.
+Pełny opis programowania, z przykładami i listą prawie wszystkich funkcji, jest w osobnym pliku: **[docs/PROGRAMOWANIE.md](docs/PROGRAMOWANIE.md)**.
 
-### Player.hpp
+1. W przeglądarce plików kliknij **+ C++ class**, wpisz nazwę i wybierz rodzaj: Object, Character, Whole game lub Window.
+2. Napisz kod w VS Code i zapisz. Skrypt zbuduje się w tle w około 2 sekundy.
+3. Dodaj klasę do obiektu w **Details → Scripts** i naciśnij **F5**.
 
 ```cpp
 #pragma once
-#include "Core/Script.hpp"
+#include "Gameplay/Game.hpp"
 
 BppClass()
-class Player : public BppScript {
+class Spinner : public AActor {
 public:
-    BppFunction()
-    void OnStart() override;
-    void OnUpdate(float dt) override;
-
-    BppFunction()
-    void SpawnCube();
-
-private:
-    size_t objectIndex = 0;
-    FInputComponent input;
+    BppProperty(Min=0, Max=720)
+    float Speed = 90;                                  // Do ustawienia w Details.
+protected:
+    void Tick(float DeltaTime) override { AddActorWorldRotation({0, Speed * DeltaTime, 0}); }
 };
 ```
 
-### Player.cpp
+- **Skrypty działają tylko podczas Play.** Shift+F5 lub Esc kończy grę i przywraca scenę.
+- **Zmiana kodu w trakcie gry** działa bez jej przerywania. Wartości pól `BppProperty()` zostają.
+- **Błąd w skrypcie** zatrzymuje grę, ale nie edytor. Błąd kompilacji pokazuje plik i linię.
+- **Gotowa postać:** dodaj `ACharacter` do kapsuły. Chodzi, skacze i ma kamerę bez pisania kodu.
 
-```cpp
-#include "Player.hpp"
-#include "SceneEditor/SceneEditor.hpp"
+## 2. Klawisze gry
 
-void Player::OnStart() {
-    SpawnCube();
-    input.BindKey(EKeys::F2, IE_Pressed, this, &Player::SpawnCube);
-}
+**Project input** (ikona pada lub Ctrl+Shift+K) przypisuje klawisze i mysz:
 
-void Player::SpawnCube() {
-    if (scene->Add(BPP::SceneEditor::Primitive::Cube)) {
-        objectIndex = scene->objects.size() - 1;
-    }
-}
-
-void Player::OnUpdate(float dt) {
-    if (objectIndex >= scene->objects.size()) return;
-    if (IsInputKeyDown(EKeys::W)) {
-        scene->objects[objectIndex].data.position.z += 2.0f * dt;
-        scene->dataDirty = true;
-    }
-    if (IsInputKeyDown(EKeys::S)) {
-        scene->objects[objectIndex].data.position.z -= 2.0f * dt;
-        scene->dataDirty = true;
-    }
-}
-```
-
-Przykład tworzy kostkę, porusza nią W/S i dodaje kolejną po F2. `dt` zapewnia ruch zależny od czasu.
-
-### Przykład sterowania z fizyką
-
-Utwórz klasę `BallControl`. Wygenerowany nagłówek i pozostałe metody zostaw bez zmian. W pliku `BallControl.cpp` zastąp metodę `OnFixedUpdate` poniższą definicją. Po przebudowie opcją `2` uruchom demo. Strzałki sterują prędkością poziomą kuli, a spacja z istniejącego skryptu gameloop nadal obsługuje skok.
-
-```cpp
-void BallControl::OnFixedUpdate(float) {
-    const int i = scene->Find("JumpBall");
-    if (i < 0) return;
-    auto velocity = scene->components[i].body.velocity;
-    velocity.x = 2.f * (Down(EKeys::Right) - Down(EKeys::Left));
-    velocity.z = 2.f * (Down(EKeys::Down) - Down(EKeys::Up));
-    scene->SetVelocity(i, velocity);
-}
-```
-
-Po usunięciu obiektu albo wczytaniu sceny indeks może wskazywać inny obiekt. Dlatego kod wyszukuje kulę po nazwie. `SetVelocity` przyjmuje prędkość w jednostkach świata na sekundę. Nie mnożymy jej przez czas klatki.
-
-- `scene->Impulse(i, {0, 6, 0})` budzi obiekt dynamiczny. Zmiana prędkości zależy od masy.
-- `scene->Raycast({0,5,0}, {0,-1,0}, 20.f, hit, i)` szuka pierwszej przeszkody pod punktem, pomijając obiekt `i` oraz triggery. Wynik jest w `BPP::SceneEditor::RayHit hit`.
-- `scene->Overlap({0,0,0}, 2.f)` zwraca indeksy obiektów przecinających kulę.
-
-## 2. Skrypty i cykl życia
-
-Nagłówek `Core/Script.hpp`. Skrypty leżą w `Engine/Content` i jego podfolderach. UHT znajduje je sam.
-
-| Element | Działanie |
+| Rodzaj | Do czego |
 | --- | --- |
-| `BppClass()` | Rejestruje klasę. Program tworzy po jednym obiekcie każdej klasy dziedziczącej po `BppScript`. |
-| `OnStart()` | Raz, gdy scena i silnik są gotowe. `scene` jest już ustawione. |
-| `OnUpdate(float dt)` | Co klatkę. `dt` to sekundy, najwyżej 0,1. |
-| `OnFixedUpdate(float dt)` | Przed każdym krokiem fizyki (1/120 s), gdy fizyka działa. |
-| `OnStop()` | Przy zamykaniu programu. |
-| `Down(key)`, `Pressed(key)` | Klawisz trzymany / właśnie wciśnięty. |
-| `scene` | `BPP::SceneEditor::Scene*`. W konstruktorze jeszcze puste. |
-| `BppFunction()` | Metodę można wybrać dla przycisku w HudEditorze i wywołać po nazwie. |
+| Actions | Nazwa z klawiszami, np. Jump. W kodzie `Input.BindAction("Jump", IE_Pressed, this, &Player::Jump)`. |
+| Axes | Wartość co klatkę, np. MoveForward z W i S lub ruch myszy. W kodzie `Input.BindAxis(…)`. |
+| Keys that call a function | Klawisz wywołuje wybraną `BppFunction()` bez kodu. |
 
-Klasa musi mieć konstruktor bez argumentów i niepowtarzalną nazwę. Błędy w znacznikach UHT zgłasza z nazwą pliku i numerem linii. Skrypty są zwykłym C++, więc po zmianie zbuduj `app.exe` ponownie.
+Ustawienia są w `Engine/Config/Input.json` i działają od razu, także w trakcie gry.
 
 ## 3. Scena i obiekty
 
@@ -313,7 +300,9 @@ Inne metody sceny: `JoinSelected`, `CenterOrigins`, `ApplyTransforms`, `MirrorSe
 | `Align(axis)` | 1 przód, 3 prawo, 7 góra. Ujemne wartości to przeciwna strona. |
 
 - **Kamera sceny** (Add → Camera: Standard 45°, Wide 80°, Telephoto 25°) patrzy wzdłuż lokalnej osi −Z. Kąt jest w `components[i].fov`.
-- **Światło punktowe** (Add → Light) ma w `components[i]` pola `color`, `power` i `range`. Renderer liczy do ośmiu świateł bez cieni. Bez świateł używa stałego światła kierunkowego.
+- **Światło punktowe** (Add → Light) ma w `components[i]` pola `color`, `power` i `range`. Renderer liczy do ośmiu lamp. Lampy nie rzucają cieni.
+- **Słońce** (Details → Scene, w kodzie `scene->environment`) świeci na wszystko i rzuca cienie. Domyślnie działa tylko wtedy, gdy scena nie ma lamp. Opcja **With lamps** to zmienia.
+- **Niebo i mgła** są w tym samym miejscu. Zapisują się razem ze sceną.
 
 ## 5. Klawiatura, mysz i zdarzenia
 
@@ -600,6 +589,36 @@ Karta graficzna sama pomija niewidoczne obiekty i wybiera poziom szczegółowoś
 
 **Tekstury.** Import zapisuje w pliku `.bc7` wszystkie mniejsze rozmiary. W pamięci karty są tylko te, które widać: dalekie obiekty używają małych tekstur. Po przekroczeniu `r.TextureBudgetMB` wszystkie tekstury zmniejszają się razem. Dla starych plików mniejsze rozmiary powstają w tle w `build/Cache/textures`, a Twoje pliki się nie zmieniają.
 
+**Gładkie krawędzie.** Domyślnie działa MSAA 8x: każdy piksel na krawędzi jest średnią z ośmiu próbek. Średni błąd koloru na krawędziach w teście (0 to obraz idealny):
+
+| Tryb | Błąd |
+| --- | --- |
+| Bez wygładzania | 18,8 |
+| FXAA | 6,2 |
+| MSAA 2x / 4x / 8x | 10,6 / 6,1 / 3,8 |
+
+Na słabszej karcie wybierz MSAA 4x albo FXAA (Settings → Rendering → Smooth edges). Interfejs jest rysowany osobno, więc tekst pozostaje ostry.
+
+**Cienie.** Słońce ma do czterech map cieni, od ostrej blisko kamery do szerokich w oddali. Każda ma własne pomijanie obiektów i poziom szczegółowości.
+
+**Wyłączone na początku**, do włączenia w Settings → Optimization, konsoli lub kodzie. Przykłady i pełna lista są w [docs/PROGRAMOWANIE.md](docs/PROGRAMOWANIE.md):
+
+- `r.DynamicResolution` zmniejsza liczbę pikseli sceny, gdy karta nie nadąża za `r.TargetFps`.
+- `r.DepthPrepass` najpierw rysuje samą głębię, więc każdy piksel jest oświetlany raz. 200 ścian z 8 lampami: 40 → 15 ms.
+- `r.ShadowInterval` odświeża dalekie cienie co kilka klatek.
+- `r.LodMethod 1` upraszcza dalekie siatki przez łączenie wierzchołków w ich średniej pozycji, a `r.LodTransition 1` przesuwa je płynnie zamiast skokowo.
+- Skrypty i fizyka na wielu rdzeniach, rzadszy `Tick` w oddali, pula obiektów i oszczędzanie w tle.
+
+Zmierzone na i7-8700K, w milisekundach na klatkę:
+
+| Opcja | Przed → po |
+| --- | --- |
+| `g.TickByDistance`, 1500 aktorów | 3,3 → 0,4 |
+| `g.ParallelTick`, rój 1500 aktorów | 5,8 → 1,4 |
+| `p.Parallel`, 100 ruchomych stosów | 19,5 → 5,9 |
+| `p.ReuseResting`, 1500 leżących pudeł | 5,3 → 2,0 |
+| Pula zamiast tworzenia, 20 obiektów na klatkę | 0,80 → 0,13 |
+
 **Pozostałe optymalizacje**
 
 - **Occlusion culling:** obiekty zasłonięte przez inne nie są rysowane. Tryb automatyczny mierzy czas i włącza test tylko wtedy, gdy się opłaca.
@@ -667,6 +686,13 @@ Klawisz `~` otwiera konsolę. Tab uzupełnia nazwy, strzałki pokazują poprzedn
 | `r.TextureBias`, `r.MaxTextureSize` | 1 zmniejsza wszystkie tekstury o połowę; największy bok w pikselach. |
 | `r.Anisotropy` | Ostrość tekstur pod kątem, od 1 do 16. |
 | `r.Occlusion` | Pomijanie zasłoniętych: 0 nigdy, 1 automatycznie, 2 zawsze. |
+| `r.MSAA`, `r.FXAA` | Próbki na piksel (1, 2, 4, 8) i wygładzanie gotowego obrazu, gdy `r.MSAA` to 1. |
+| `r.RenderScale`, `r.Sharpen` | Rozdzielczość sceny (2 to najlepsza jakość, 0,5 rysuje ćwierć pikseli) i wyostrzanie. |
+| `r.DynamicResolution`, `r.TargetFps`, `r.MinRenderScale` | Automatyczna rozdzielczość, docelowe klatki i najniższa skala. |
+| `r.DepthPrepass` | Najpierw sama głębia. |
+| `r.LodMethod`, `r.LodTransition`, `r.LodBias`, `r.MaxDrawDistance` | Sposób upraszczania (1 to średnia pozycja), płynne przejście, przesunięcie poziomów i zasięg rysowania. |
+| `optimize battery`, `balanced`, `performance`, `off` | Gotowe zestawy optymalizacji. |
+| `r.Shadows`, `r.ShadowSize`, `r.ShadowCascades`, `r.ShadowDistance`, `r.ShadowSoftness`, `r.ShadowInterval` | Cienie słońca: włączenie, rozmiar i liczba map, zasięg, miękkość, odświeżanie. |
 | `r.Textures`, `r.Stats` | Polecenia: lista tekstur i statystyki sceny. |
 | `p.TimeScale` | Tempo fizyki i skryptów. |
 | `app.HotReload` | Ponowne wczytanie interfejsu, ikon i shaderów po zmianie plików. |
@@ -689,6 +715,8 @@ BppBuildTool run app -- --demo             zbuduj i uruchom z argumentami
 BppBuildTool test                          zbuduj i uruchom wszystkie testy
 BppBuildTool test core-tests --no-gpu      wybrane testy
 BppBuildTool rebuild | clean               od nowa / usuń zbudowane pliki
+BppBuildTool scripts                       tylko skrypty z Engine/Content (Binaries/Game.dll)
+BppBuildTool vscode                        podpowiadanie, zadania i skróty kodu dla VS Code
 BppBuildTool list | graph | commands       cele, graf modułów, compile_commands.json
 ```
 
@@ -705,7 +733,7 @@ Defines = MOJMODUL_EXPORTS
 Reflect = src/MojModul
 ```
 
-`Type` to `SharedLibrary`, `Program` lub `Test`. Inne klucze: Requires, PublicDefines, Includes, Libraries, CompilerFlags, LinkerFlags, Scripts, Windowed, OptimizeAlways, NeedsGpu, RunArguments, Category, OutputFolder.
+`Type` to `SharedLibrary`, `Program` lub `Test`. Inne klucze: Requires, PublicDefines, Includes, Libraries, CompilerFlags, LinkerFlags, Scripts, Windowed, OptimizeAlways, NeedsGpu, RunArguments, Category, OutputFolder, PrecompiledHeader.
 
 | Opcja bat.bat | Cel |
 | --- | --- |
@@ -715,16 +743,19 @@ Reflect = src/MojModul
 | 12 / 13 | Testy / budowa od nowa. |
 | 10 | Domyślny `hud.hud`. Kopia starego trafia do `build/Backup`, a Twoje własne zakładki zostają. |
 
-`app.exe --smoke-test` sam przechodzi przez interfejs, demo i zmianę kamery i kończy po 90 klatkach.
+`app.exe --smoke-test` sam przechodzi przez interfejs, demo i zmianę kamery i kończy po 110 klatkach.
 
 | Testy | Co sprawdzają |
 | --- | --- |
 | core-tests, reflection-tests, script-tests, workspace-tests | Systemy Core, UHT, pliki klas, konwersja tekstur. |
 | physics-tests, mesh-tests, scene-editor-tests | Fizyka, siatki i LOD, operacje na scenie. |
+| modifier-tests, area-tests | Modyfikatory, plik sceny w wersji 3 i układ okien. |
+| gameplay-tests | Aktorzy, świat, klawisze, podmiana kodu i błędy skryptów. |
 | slate-tests, widget-library-tests, hud-history-tests | Slate, klasy widgetów, HudEditor. |
 | slate-gpu-tests | Bufory na prawdziwej karcie graficznej. |
 | simplify-tests, texture-tests | Upraszczanie siatek i poziomy tekstur. |
-| renderer-gpu-tests | LOD, occlusion culling i streaming na prawdziwej karcie. |
+| lod-tests, optimization-tests | Średnie pozycje wierzchołków i optymalizacje z kodu. `optimization-tests.exe --bench` mierzy każdą z nich. |
+| renderer-gpu-tests | Gładkość krawędzi, cienie, materiały, LOD, occlusion culling i streaming na prawdziwej karcie. `edges` lub `light` uruchamia tylko tę część. |
 | icon-tests | Wczytywanie ikon, tekstura zbiorcza, brakujące pliki. |
 | mesh-edit-tests | Wszystkie operacje Edit Mode i setki losowych edycji. |
 
@@ -733,16 +764,19 @@ Reflect = src/MojModul
 ```text
 app.exe, hudeditor.exe   programy
 Binaries/                DLL i narzędzia, Lib/ biblioteki importowe, Tests/ testy
-Engine/Config/           ustawienia, klawisze i zmienne konsoli
+Engine/Config/           ustawienia, klawisze edytora i gry, zmienne konsoli
 Engine/Content/          Twoje skrypty i sceny
 Engine/Content/UI/       klasy C++ okien utworzonych w HudEditorze
 Engine/assets/hud/       pliki .hud i .names
 Engine/assets/icons/     ikony PNG, source/ rysunki SVG
 Engine/assets/texture/   tekstury .bc7
+Engine/assets/sounds/    dźwięki .wav
+Engine/Saved/            zapisy gier
 Engine/assets/Fonts/     fonty
 src/App/                 BPP Studio: funkcje, skróty, ustawienia, generator interfejsu
 src/App/UI/              klasy okien edytora
 src/Core/                refleksja, wejście, Win32, logowanie i systemy
+src/Gameplay/            klasy dla gier: AActor, UWorld, ACharacter, FProjectInput
 src/SceneEditor/         scena, kamera i edycja siatek
 src/Physichs/            fizyka
 src/Engine/              Vulkan, obiekty, pliki .hud, renderer, antyaliasing
@@ -760,12 +794,14 @@ Więcej o sterowaniu: [docs/SCENE_EDITOR.md](docs/SCENE_EDITOR.md). Lista zmian:
 
 ## 17. Ograniczenia
 
-- Skrypty działają od startu programu. Nie można przypisać osobnej instancji skryptu do obiektu ani przeładować kodu C++ bez restartu.
-- Zapis sceny nie obejmuje stanu klas C++ ani historii zmian.
-- Światła nie rzucają cieni.
+- Nie ma eksportu gotowej gry bez edytora, padów, animacji szkieletowych ani importu modeli.
+- Nieskończona pętla w skrypcie zawiesza cały program.
+- Zapis sceny nie obejmuje historii zmian.
+- Cienie rzuca tylko słońce, a przezroczyste obiekty i cząsteczki ich nie rzucają.
+- Metal odbija niebo, a nie inne obiekty.
 - Bardzo szybkie obiekty mogą przeniknąć przez cienkie powierzchnie.
 - Import dużego obrazu wstrzymuje interfejs do końca konwersji.
 - Edit Mode nie ma noża (Knife), przesuwania krawędzi (Edge Slide) ani fazowania z wieloma segmentami.
 - Jedna siatka może mieć najwyżej 65535 wierzchołków.
-- Przejścia między poziomami LOD są natychmiastowe, a obiekty przezroczyste nie są sortowane między sobą.
+- Zmiana poziomu LOD jest natychmiastowa, dopóki nie włączysz `r.LodTransition`.
 - Renderer był sprawdzany tylko na karcie NVIDIA GTX 1080.

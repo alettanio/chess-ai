@@ -11,6 +11,7 @@
 BppClass(Category="Studio")
 class StudioWidget : public BPP::UserWidget {
 public:
+    StudioWidget() { bToolPage = true; }
     static StudioUI& Studio() { return *StudioUI::Get(); }
     /** @brief Show the present state of the editor. Never adds or removes widgets. */
     virtual void OnRefresh() {}

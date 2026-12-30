@@ -69,7 +69,11 @@ int main(int argc, char** argv) try {
                 if (uht::ParseHeader(file, source, job.module, diagnostics)) job.module.headers.push_back(file);
             }
         }
-        uht::Validate(job.module, diagnostics);
+    }
+    std::vector<const uht::Module*> all;
+    for (const auto& job : jobs) all.push_back(&job.module);
+    for (auto& job : jobs) {
+        uht::Validate(job.module, all, diagnostics);
         for (const auto& info : job.module.classes) {
             ++classes;
             functions += info.functions.size();
@@ -90,7 +94,7 @@ int main(int argc, char** argv) try {
     if (!check) {
         std::vector<uht::Module> modules;
         for (auto& job : jobs) {
-            written += tool::WriteIfChanged(job.output, uht::GenerateSource(job.module, job.output, job.scripts));
+            written += tool::WriteIfChanged(job.output, uht::GenerateSource(job.module, all, job.output, job.scripts));
             modules.push_back(job.module);
         }
         if (!manifest.empty()) written += tool::WriteIfChanged(manifest, uht::GenerateManifest(modules));

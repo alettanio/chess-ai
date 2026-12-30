@@ -2,8 +2,11 @@
 #include "Engine/Objects/Objects.hpp"
 #include <glm/glm.hpp>
 #include "Physichs/Physichs.hpp"
+#include "Core/Value.hpp"
 #include "SceneEditor/Api.hpp"
 #include "SceneEditor/Drag.hpp"
+#include "SceneEditor/Modifiers.hpp"
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -19,6 +22,17 @@ inline constexpr int PrimitiveCount = int(Primitive::Capsule) + 1;
 inline constexpr size_t MaxObjects = 2048;
 inline bool IsMesh(Primitive p) { return p != Primitive::Camera && p != Primitive::Light; }
 
+/** @brief C++ class that runs on an object during Play. It is chosen by name, so it survives a new build of the scripts. */
+struct FScriptSlot {
+    std::string className;
+    bool enabled = true;
+    /** Values of BppProperty members that differ from the class. They are set before BeginPlay. */
+    std::vector<std::pair<std::string, BppValue>> values;
+};
+/** @brief Form that collides. Automatic takes a ball or a capsule for these shapes and a box for all others. */
+enum class EBodyShape : uint8_t { Automatic, Box, Sphere, Capsule };
+/** @brief Starting values for AddBody. None means that an object has no physics. */
+enum class EBodyKind : uint8_t { None, Dynamic, Static, Kinematic, Trigger, Character };
 struct Component {
     Primitive kind = Primitive::Cube;
     Physics::Body body;
@@ -27,10 +41,40 @@ struct Component {
     float power = 6.f, range = 6.f, fov = 45.f;
     bool hidden = false;
     uint32_t uid = 0;                  // set by the scene, survives removing and reordering objects
+    std::vector<FScriptSlot> scripts;  // classes deriving from AActor
+    std::vector<std::string> tags;     // for scripts, see AActor::ActorHasTag
     // Set by Scene::SetMesh after the shape was edited. Copies of the object share it.
     std::shared_ptr<const EditMesh> mesh;
     glm::vec3 center{0};               // middle of the collision shape in local units
     bool round = false;                // the edited mesh is still a ball
+    // Physics is added with Scene::AddBody. Until then body.motion is Disabled.
+    EBodyShape shape = EBodyShape::Automatic;
+    /** Changes of the shape, see Modifiers.hpp. Call Scene::UpdateModifiers after editing the list directly. */
+    std::vector<FModifier> modifiers;
+    std::shared_ptr<const FModifiedShape> modified; // set by the scene while there are modifiers
+    std::shared_ptr<const FBaseShape> base;         // own shape of a primitive that was never edited, while it is modified
+    /** @brief Middle and half size of the shape that is visible, before the scale. */
+    glm::vec3 ShapeCenter() const { return modified ? modified->center : mesh ? center : glm::vec3(0); }
+    glm::vec3 ShapeHalf() const { return modified ? modified->half : kind == Primitive::Capsule && !mesh ? half + glm::vec3(0, half.x, 0) : half; }
+};
+/** @brief Sun, sky and fog of a scene. */
+struct FEnvironment {
+    float sunHeight = 60, sunTurn = 59;     ///< Direction to the sun in degrees above the horizon and around the vertical axis.
+    float sunPower = 1;
+    glm::vec3 sunColor{1};
+    /** Also shines when the scene has lamps. Without this it only lights scenes that have none. */
+    bool sunAlways = false;
+    bool sky = false;                       ///< False shows the background color of the settings.
+    glm::vec3 skyTop{.12f, .28f, .62f}, horizon{.62f, .74f, .85f}, ground{.16f, .15f, .14f};
+    float sunSize = 1.2f;                   ///< Radius of the sun in the sky in degrees. 0 hides it.
+    float fog = 0;                          ///< Density. 0.02 hides things after about 100 units.
+    glm::vec3 fogColor{.6f, .7f, .8f};
+    float fogHeight = 0, fogFalloff = 0;    ///< Above this height the fog becomes thinner. A falloff of 0 is the same everywhere.
+    bool fogFromSky = true;                 ///< Use the color of the horizon while the sky is visible.
+    glm::vec3 ToSun() const {
+        const float h = glm::radians(sunHeight), t = glm::radians(sunTurn);
+        return {std::cos(h) * std::sin(t), std::sin(h), std::cos(h) * std::cos(t)};
+    }
 };
 enum class Transform { None, Move, Rotate, Scale };
 struct Camera {
@@ -81,6 +125,7 @@ public:
     size_t undoLimit = 24;
     float time = 0.f;                        // simulated seconds since play started
     glm::vec3 gravity{0,-9.81f,0};
+    FEnvironment environment;
     int Find(const std::string& name) const;
     bool Impulse(int index, glm::vec3 impulse);
     bool SetVelocity(int index, glm::vec3 velocity);
@@ -96,6 +141,8 @@ public:
     glm::mat4 Projection(float aspect) const;
     int active = -1;
     bool geometryDirty = false, dataDirty = false;
+    /** Only values that choose a level of detail were changed. */
+    bool lodDirty = false;
     /** Object in Edit Mode whose vertices only moved. The renderer replaces them without building the scene again. */
     int movedMesh = -1;
     Transform mode = Transform::None;
@@ -132,6 +179,44 @@ public:
     std::shared_ptr<const EditMesh> Mesh(int index) const;
     /** @brief Replace the shape of an object together with its bounds and collision. False if it has too many vertices. */
     bool SetMesh(int index, std::shared_ptr<const EditMesh> mesh);
+    // ---- Modifiers, see Modifiers.hpp and ObjectComponents.cpp -------------
+    // Like Rename, these functions do not record an undo step. Call Checkpoint before them.
+    /** @brief Add a modifier to the end of the list, for example "Array". Returns its index or -1. */
+    int AddModifier(int object, const std::string& type);
+    /** @brief Change an option by its name in the table. A choice may be given as text. */
+    bool SetModifierOption(int object, int modifier, const std::string& option, const BppValue& value);
+    /** @brief Change the three parts of an option, for example "Relative". */
+    bool SetModifierOption(int object, int modifier, const std::string& option, glm::vec3 value);
+    BppValue ModifierOption(int object, int modifier, const std::string& option) const;
+    bool EnableModifier(int object, int modifier, bool enabled);
+    bool MoveModifier(int object, int from, int to);
+    int DuplicateModifier(int object, int modifier);
+    bool RemoveModifier(int object, int modifier);
+    /** @brief Write this modifier and the active ones above it into the mesh. What is visible stays the same. */
+    bool ApplyModifier(int object, int modifier);
+    bool ApplyAllModifiers(int object);
+    /** @brief Copy the list of one object to all other selected meshes. Returns their number. */
+    int CopyModifiersToSelected(int object);
+    /** @brief Calculate the visible shape again if something changed. */
+    void UpdateModifiers(int object);
+    /** @brief Polygons after all modifiers. Without modifiers the same as Mesh. */
+    std::shared_ptr<const EditMesh> ModifiedMesh(int object) const;
+
+    // ---- Levels of detail, see Engine/Renderer/LodSettings.hpp --------------
+    /** @brief How an object is drawn from a distance. */
+    const FLodSettings& GetLodSettings(int object) const;
+    /** @brief Change it. Distances, bias, forced level and largest distance work at once, all other values calculate the levels again. Records no undo step. */
+    bool SetLodSettings(int object, const FLodSettings& settings);
+
+    // ---- Physics of one object ---------------------------------------------
+    /** @brief Give an object physics, or change its kind. */
+    bool AddBody(int object, EBodyKind kind);
+    /** @brief Take the physics away together with the joints that need it. */
+    bool RemoveBody(int object);
+    bool HasBody(int object) const { return object >= 0 && object < int(components.size()) && components[size_t(object)].body.motion != Physics::Motion::Disabled; }
+    /** @brief Handles of all joints of an object. */
+    std::vector<uint32_t> JointsOf(int object) const;
+
     /** @brief World position of the middle of the shape. */
     glm::vec3 Center(int index) const;
     // The functions below change the selected meshes in one undo step and return their number.
@@ -165,6 +250,9 @@ public:
     void BeginPlay();
     bool StopPlay();
     bool HasPlayState() const { return hasPlayState; }
+    /** @brief Keep the state that StopPlay returns to while another level is loaded into this scene. */
+    std::shared_ptr<void> TakePlayState();
+    void GivePlayState(std::shared_ptr<void> state);
 
 private:
     friend class MeshEditor;
@@ -176,6 +264,7 @@ private:
         std::vector<Component> components;
         int active = -1;
         Physics::World world;
+        FEnvironment environment;
     };
     Snapshot Capture() const;
     void Restore(Snapshot& state);
@@ -195,6 +284,13 @@ private:
     /** @brief Update the search tree for objects that changed since the last call. */
     void SyncQueries() const;
     struct Pose { glm::vec3 position, rotation, scale, half, center; uint32_t uid; Physics::Motion motion; Primitive kind; uint32_t shape; };
+    /** @brief Show new triangles of an object and move joints with the middle of its shape. */
+    void ShowShape(int object, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices, glm::vec3 oldCenter);
+    /** @brief Run the modifiers and fill the triangles. */
+    void Modify(int object, std::shared_ptr<const EditMesh> own, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices);
+    FModifierCache& CacheOf(uint32_t uid) const;
+    /** Results of the objects that changed last. */
+    mutable std::vector<std::pair<uint32_t, std::shared_ptr<FModifierCache>>> modifierCache;
     mutable std::vector<Pose> synced;
     mutable std::vector<Physics::Collider> colliders;
 };

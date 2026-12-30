@@ -2,6 +2,7 @@
 #include "AabbTree.hpp"
 #include "Physichs.hpp"
 #include <glm/gtc/quaternion.hpp>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -34,6 +35,8 @@ bool moving(const Body& body);
 void wake(Body& body);
 void refresh(const Collider& collider, State& state);
 void apply(Body& A, State& a, Body& B, State& b, glm::vec3 ra, glm::vec3 rb, glm::vec3 impulse);
+// Remove movement along locked axes.
+void lockAxes(Body& body);
 void tangents(glm::vec3 n, glm::vec3& t1, glm::vec3& t2);
 
 // State that World keeps between steps.
@@ -51,16 +54,55 @@ struct StepContext {
     uint32_t stamp = 0, nextJoint = 1;
     WorldStats stats;
 
+    // For Settings::reuseResting: what every body looked like in the last substep, and the contacts found then.
+    struct Seen { uint32_t id = UINT32_MAX; Motion motion = Motion::Disabled; Shape shape = Shape::Box; bool trigger = false; float radius = 0; glm::vec3 position{0}, rotation{0}, half{0}; State state; };
+    std::vector<Seen> seen;
+    std::vector<char> still, lastHits, hits;
+    std::vector<uint64_t> lastPairs;
+    std::vector<std::vector<uint64_t>> pairsOfBatch;
+    std::vector<Manifold> lastFound, found;
+    /** @brief Reuse the state of a resting body that has not changed, or remember the new one. */
+    void Refresh(const Collider& c, State& s, size_t index);
+    /** @brief Position of a pair in lastPairs, or -1 when it has to be tested. `from` moves forward with sorted pairs. */
+    int Known(uint64_t pair, size_t& from) const;
+
+    // For Settings::parallel and farDistance: groups of bodies that touch or are connected.
+    struct Island { uint32_t firstContact = 0, contacts = 0, firstJoint = 0, joints = 0; int iterations = 0; };
+    std::vector<Island> islands;
+    std::vector<uint32_t> islandContacts, islandJoints, batches;
+    void FindIslands(const Collider* c, const std::vector<State>& s, const std::vector<Manifold>& manifolds, const Settings& cfg);
+    /** @brief Run a function for every island, on threads when that is worth it. */
+    template<class F> void ForIslands(const Settings& cfg, F&& run) {
+        const auto batch = [&](unsigned b) { for (auto i = batches[b]; i < batches[b + 1]; ++i) run(islands[i]); };
+        For(cfg, unsigned(batches.size()) - 1, batch);
+    }
+    /**  Visit every body. Only World uses threads. */
+    template<class F> static void ForBodies(const Settings& cfg, const StepContext* world, size_t count, F&& run) {
+        constexpr size_t batch = 64;
+        if (!world || !cfg.parallel || count <= batch) { for (size_t i = 0; i < count; ++i) run(i); return; }
+        For(cfg, unsigned((count + batch - 1) / batch), [&](unsigned b) { for (size_t i = b * batch, end = std::min(count, i + batch); i < end; ++i) run(i); });
+    }
+    template<class F> static void For(const Settings& cfg, unsigned count, F&& run) {
+        if (!cfg.parallel || count < 2) { for (unsigned i = 0; i < count; ++i) run(i); return; }
+        cfg.parallel(count, [](void* data, unsigned i) { (*static_cast<std::remove_const_t<std::remove_reference_t<F>>*>(data))(i); }, const_cast<std::remove_const_t<std::remove_reference_t<F>>*>(&run));
+    }
+
     static uint64_t Key(uint32_t a, uint32_t b) { return a < b ? uint64_t(a) << 32 | b : uint64_t(b) << 32 | a; }
     void Update(const Collider* c, size_t count, const glm::vec3* lo, const glm::vec3* hi, float h);
     template<class F> void Pairs(const Collider* c, size_t count, const glm::vec3* lo, const glm::vec3* hi, float h, F&& visit) {
         Update(c, count, lo, hi, h);
-        FindPairs(c, count, lo, hi);
+        FindPairs(c, count, lo, hi, {});
+        RemoveIgnored();
         for (const auto key : pairs) visit(uint32_t(key >> 32), uint32_t(key));
     }
-    void FindPairs(const Collider* c, size_t count, const glm::vec3* lo, const glm::vec3* hi);
+    void FindPairs(const Collider* c, size_t count, const glm::vec3* lo, const glm::vec3* hi, const Settings& cfg);
+    /**  Pairs of one body that this body has to report. */
+    void PairsOf(const Collider* c, uint32_t body, const glm::vec3* lo, const glm::vec3* hi, bool reuse, std::vector<uint64_t>& out) const;
+    /**  Remove pairs whose joint lets them pass through each other. */
+    void RemoveIgnored();
     void Prepare(Collider* c, std::vector<State>& s, float h, std::vector<Manifold>& manifolds);
-    void SolveJoints(Collider* c, std::vector<State>& s, float h);
+    void SolveJoints(Collider* c, std::vector<State>& s, float h) { for (uint32_t i = 0; i < active.size(); ++i) SolveJoint(i, c, s, h); }
+    void SolveJoint(uint32_t row, Collider* c, std::vector<State>& s, float h);
     void Store(const Collider* c, const std::vector<State>& s, const std::vector<Manifold>& manifolds);
     // Collider indices joined in this substep. The second one is UINT32_MAX for the world.
     const std::vector<std::pair<uint32_t, uint32_t>>& Connected() const { return connected; }

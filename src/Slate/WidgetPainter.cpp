@@ -60,6 +60,7 @@ void PaintTextBlock(FPainter& p, SWidget& node, FRect r) {
         if (shadow) p.Text(line, w.Font, {x + w.ShadowOffset.X, y + w.ShadowOffset.Y}, ToColor(w.ShadowColorAndOpacity));
         p.Text(line, w.Font, {x, y}, ToColor(w.ColorAndOpacity));
     };
+    if (w.bEllipsis) { p.TextIn(r, text, w.Font, ToColor(w.ColorAndOpacity), w.Justification, true); return; }
     if (!w.bAutoWrapText && w.Justification == 0 && w.LineHeightPercentage == 1) { draw(text, r.X, r.Y); return; }
     float y = r.Y;
     for (const auto& line : WrapText(text, w.Font, w.bAutoWrapText ? r.Width : 0)) {
@@ -436,7 +437,7 @@ FWidgetPainter Inherited(Widget* w) {
     PAINTER_OF(Border, PaintBorder) PAINTER_OF(GridPanel, PaintGrid) PAINTER_OF(HorizontalBox, PaintGrid) PAINTER_OF(ScrollBox, PaintScroll)
     PAINTER_OF(Button, PaintButton) PAINTER_OF(Image, PaintImage) PAINTER_OF(CheckBox, PaintCheckBox) PAINTER_OF(ProgressBar, PaintProgress)
     PAINTER_OF(Slider, PaintSlider) PAINTER_OF(ComboBoxString, PaintCombo) PAINTER_OF(EditableTextBox, PaintEditable) PAINTER_OF(TextBlock, PaintTextBlock)
-    PAINTER_OF(ItemsView, PaintItems)
+    PAINTER_OF(ItemsView, PaintItems) PAINTER_OF(MultiLineEditableTextBox, PaintMultiLine)
 #undef PAINTER_OF
     return nullptr;
 }

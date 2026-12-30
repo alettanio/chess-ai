@@ -9,48 +9,11 @@ constexpr uint32_t MaxLevels = 14;
 struct FReduce { int32_t offset[2], size[2]; };
 struct FTest { int32_t viewport[2]; uint32_t objects; int32_t levels; };
 
-/** The scene pass of FXAA, split in two. Only layouts and load operations differ, so the same pipelines fit. */
-VkRenderPass CreatePass(VkDevice device, VkFormat color, VkFormat depth, bool first) {
-    std::array<VkAttachmentDescription, 2> attachments{};
-    attachments[0].format = color;
-    attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
-    attachments[0].loadOp = first ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachments[0].initialLayout = first ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachments[0].finalLayout = first ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    attachments[1] = attachments[0];
-    attachments[1].format = depth;
-    attachments[1].storeOp = first ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachments[1].initialLayout = first ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    const VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorRef;
-    subpass.pDepthStencilAttachment = &depthRef;
-    // Compatible passes need equal dependencies, see createSceneRenderPass in AntiAliasing.cpp.
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    info.attachmentCount = uint32_t(attachments.size());
-    info.pAttachments = attachments.data();
-    info.subpassCount = 1;
-    info.pSubpasses = &subpass;
-    info.dependencyCount = 1;
-    info.pDependencies = &dependency;
-    VkRenderPass pass = VK_NULL_HANDLE;
-    if (vkCreateRenderPass(device, &info, nullptr, &pass) != VK_SUCCESS) LOG_ERR("could not create a render pass for occlusion culling");
-    return pass;
-}
-VkPipeline CreateCompute(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, const char* path) {
-    const auto code = Shejdercompile(NwxReadFile(path), shaderc_compute_shader, path);
+VkPipeline CreateCompute(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, const char* path, const char* define = nullptr) {
+    auto source = NwxReadFile(path);
+    // The version has to stay the first line.
+    if (define) source.insert(source.find('\n') + 1, std::string("#define ") + define + "\n");
+    const auto code = Shejdercompile(source, shaderc_compute_shader, path);
     if (code.empty()) return VK_NULL_HANDLE;
     const VkShaderModule module = createShaderModule(code, device);
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -77,7 +40,7 @@ VkImageMemoryBarrier ImageBarrier(VkImage image, VkImageAspectFlags aspect, uint
 }
 }
 
-void FOcclusionCuller::Create(VkDevice owner, VkPhysicalDevice physicalDevice, VkFormat colorFormat, VkFormat depthFormatUsed, VkPipelineCache cache) {
+void FOcclusionCuller::Create(VkDevice owner, VkPhysicalDevice physicalDevice, VkFormat depthFormatUsed, VkPipelineCache cache) {
     device = owner;
     physical = physicalDevice;
     depthFormat = depthFormatUsed;
@@ -85,8 +48,7 @@ void FOcclusionCuller::Create(VkDevice owner, VkPhysicalDevice physicalDevice, V
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(physical, depthFormat, &properties);
     if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return;
-    firstPass = CreatePass(device, colorFormat, depthFormat, true);
-    secondPass = CreatePass(device, colorFormat, depthFormat, false);
+    supported = true;
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.magFilter = info.minFilter = VK_FILTER_NEAREST;
     info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -110,7 +72,7 @@ void FOcclusionCuller::Create(VkDevice owner, VkPhysicalDevice physicalDevice, V
 
 void FOcclusionCuller::CreatePipelines(VkDescriptorSetLayout cullingLayout) {
     DestroyPipelines();
-    if (!firstPass) return;
+    if (!supported) return;
     const auto layout = [&](VkDescriptorSetLayout set, uint32_t bytes) {
         const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes};
         VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -124,14 +86,16 @@ void FOcclusionCuller::CreatePipelines(VkDescriptorSetLayout cullingLayout) {
     reducePipelineLayout = layout(reduceLayout, sizeof(FReduce));
     cullPipelineLayout = layout(cullingLayout, sizeof(FTest));
     reducePipeline = CreateCompute(device, pipelineCache, reducePipelineLayout, "src/shaders/depth_pyramid.comp");
+    samplesPipeline = CreateCompute(device, pipelineCache, reducePipelineLayout, "src/shaders/depth_pyramid.comp", "MULTISAMPLED");
     cullPipeline = CreateCompute(device, pipelineCache, cullPipelineLayout, "src/shaders/occlusion.comp");
-    if (!reducePipeline || !cullPipeline) LOG_ERR("Occlusion culling is not available");
+    if (!reducePipeline || !samplesPipeline || !cullPipeline) LOG_ERR("Occlusion culling is not available");
 }
 
-void FOcclusionCuller::Resize(VkImage depthImage, VkImageView depthView, VkExtent2D extent) {
+void FOcclusionCuller::Resize(VkImage depthImage, VkImageView depthView, VkExtent2D extent, bool severalSamples) {
     DestroyImages();
-    if (!firstPass || !extent.width || !extent.height) return;
+    if (!supported || !depthView || !extent.width || !extent.height) return;
     depth = depthImage;
+    multisampled = severalSamples;
     // A power of two, so every level has room for a viewport of any smaller size whose halves are rounded up.
     const auto round = [](uint32_t pixels) { uint32_t size = 1; while (size < (pixels + 1) / 2) size *= 2; return size; };
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -221,10 +185,11 @@ void FOcclusionCuller::Record(VkCommandBuffer commands, VkDescriptorSet cullingS
         ImageBarrier(pyramid, VK_IMAGE_ASPECT_COLOR_BIT, 0, uint32_t(levels.size()), 0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL)};
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, begin);
 
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, reducePipeline);
     FReduce reduce{{viewport.offset.x, viewport.offset.y}, {int32_t(viewport.extent.width), int32_t(viewport.extent.height)}};
     uint32_t used = 0;
     while (used < levels.size()) {
+        // The depth image may have several samples per pixel, the pyramid never has.
+        if (used < 2) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, used || !multisampled ? reducePipeline : samplesPipeline);
         const uint32_t width = uint32_t(reduce.size[0] + 1) / 2, height = uint32_t(reduce.size[1] + 1) / 2;
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, reducePipelineLayout, 0, 1, &levels[used].set, 0, nullptr);
         vkCmdPushConstants(commands, reducePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof reduce, &reduce);
@@ -271,7 +236,7 @@ void FOcclusionCuller::DestroyImages() {
     depth = VK_NULL_HANDLE;
 }
 void FOcclusionCuller::DestroyPipelines() {
-    for (auto* pipeline : {&reducePipeline, &cullPipeline}) { if (*pipeline) vkDestroyPipeline(device, *pipeline, nullptr); *pipeline = VK_NULL_HANDLE; }
+    for (auto* pipeline : {&reducePipeline, &samplesPipeline, &cullPipeline}) { if (*pipeline) vkDestroyPipeline(device, *pipeline, nullptr); *pipeline = VK_NULL_HANDLE; }
     for (auto* layout : {&reducePipelineLayout, &cullPipelineLayout}) { if (*layout) vkDestroyPipelineLayout(device, *layout, nullptr); *layout = VK_NULL_HANDLE; }
 }
 void FOcclusionCuller::Destroy() {
@@ -281,6 +246,5 @@ void FOcclusionCuller::Destroy() {
     if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
     if (reduceLayout) vkDestroyDescriptorSetLayout(device, reduceLayout, nullptr);
     if (sampler) vkDestroySampler(device, sampler, nullptr);
-    for (const auto pass : {firstPass, secondPass}) if (pass) vkDestroyRenderPass(device, pass, nullptr);
     *this = {};
 }

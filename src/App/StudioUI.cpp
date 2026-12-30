@@ -1,5 +1,7 @@
 // Window, pages and input of the scene editor.
 #include "App/StudioUI.hpp"
+#include "App/Areas.hpp"
+#include "Gameplay/Input.hpp"
 #include "App/EditorHud.hpp"
 #include "App/UI/MainHud.hpp"
 #include "Core/Systems/Console.hpp"
@@ -19,13 +21,20 @@ constexpr const char* KeysFile = "Engine/Config/KeyBindings.json";
 }
 StudioUI* StudioUI::current = nullptr;
 
-StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), edit(s), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
+StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), edit(s), game(s, e), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
     current = this;
+    game.Notify = [this](const std::string& text, BPP::Slate::ENotification kind) { Notify(text, kind); };
+    game.LoadLevel = [this](const std::string& name) { return LoadLevel(name); };
+    game.OnClassesChanged = [this] { ScriptClassesChanged(); dirty = true; };
+    LiveScript = [this](int object, size_t slot) -> void* { return game.World() ? game.World()->Running(object, slot) : nullptr; };
+    FProjectInput::Get().Load();
     if (!scene.objects.empty()) textures["@default"] = scene.objects.front().data.texturePair;
     assetRoot = std::filesystem::absolute("Engine/Content").lexically_normal();
     assetPath = assetRoot;
     // From now on buttons loaded from hud.hud call the methods of this object.
     BPP::FHudReflection::BindInstance("StudioUI", this);
+    areas = std::make_unique<AreaManager>(*this, persistent);
+    BPP::FHudReflection::BindInstance("AreaManager", areas.get());
     MapCommands();
     MapSettings();
     if (persistent) {
@@ -36,7 +45,9 @@ StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), ed
     commands.OnChordsChanged = [this] { chordsDirty = dirty = true; };
     ReloadAssets();
     if (!CreatePages()) {
+        areas.reset();
         current = nullptr;
+        BPP::FHudReflection::UnbindInstance("AreaManager");
         BPP::FHudReflection::UnbindInstance("StudioUI");
         throw std::runtime_error("Engine/assets/hud/hud.hud has no complete MainHud page. Run Binaries/build_hud.exe to create the default interface");
     }
@@ -52,19 +63,23 @@ StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), ed
     input.BindMouseWheel(this, &StudioUI::Wheel);
 }
 StudioUI::~StudioUI() {
+    game.Stop();
     SaveSettings();
     for (const auto& name : consoleCommands) FConsole::Get().RemoveCommand(name);
     slate.Reset();
     windows.clear();
     menus.clear();
     closed.clear();
+    areas.reset();
     main.reset();
+    BPP::FHudReflection::UnbindInstance("AreaManager");
     BPP::FHudReflection::UnbindInstance("StudioUI");
     FUiHitTreeBuilder::ClearPublishedTree();
     if (GetCapture() == engine.window) ReleaseCapture();
     current = nullptr;
 }
 void StudioUI::SaveSettings() {
+    if (areas) areas->Save();
     if (persistent && settingsDirty) settings.Save(SettingsFile);
     if (persistent && chordsDirty) {
         std::error_code ignored;
@@ -78,13 +93,16 @@ void StudioUI::SaveSettings() {
 bool StudioUI::CreatePages() {
     // The classes come from memory. The file was read once by InitHud.
     auto next = BPP::CreateWidget<MainHud>();
-    if (!next || !next->MissingWidgets.empty()) return false;
+    if (!next || !next->MissingWidgets.empty() || !AreaManager::PagesComplete()) return false;
     slate.Reset();
     windows.clear();
     menus.clear();
     if (main) BPP::Slate::FWidgetAnimator::Get().StopAll(main.get());
+    auto& page = *next;
+    areas->Detach();
     main = std::move(next);
     main->AddToViewport(MainLayer);
+    areas->Attach(page);
     Resize();
     return true;
 }
@@ -105,7 +123,7 @@ bool StudioUI::ReloadInterface(const char* file) {
 UserWidget* StudioUI::FindPage(const std::string& className) const {
     if (main && main->IsA(className)) return main.get();
     for (const auto* list : {&menus, &windows}) for (const auto& page : *list) if (page->GetClassName() == className) return page.get();
-    return nullptr;
+    return areas ? areas->FindPage(className) : nullptr;
 }
 UserWidget* StudioUI::ShowPage(const std::string& className) {
     CloseMenus();
@@ -147,13 +165,12 @@ void StudioUI::ToggleMenu(const std::string& className, bool submenu) {
 }
 void StudioUI::Resize() {
     const auto size = engine.swapChainExtent;
-    const uint32_t side = uint32_t(panelWidth), below = StatusHeight + (drawer ? uint32_t(drawerHeight) : 0u);
-    engine.editorViewport = {{dockLeft ? panelWidth : 0, TopHeight},
-        {size.width > side ? size.width - side : 1u, size.height > TopHeight + below ? size.height - TopHeight - below : 1u}};
-    if (auto* page = dynamic_cast<MainHud*>(main.get())) page->Resize(dockLeft, float(panelWidth), float(drawerHeight));
+    areas->Arrange();
+    int left = 330;
+    if (auto* page = dynamic_cast<MainHud*>(main.get())) left = int(page->ArrangeTitle(float(size.width)));
     // Windows moves the program by the empty part of the title bar.
     iboxClear();
-    Rect caption{{int16_t(330), 0}, {0, 0}, {int16_t(std::max(331, int(std::min(size.width, 32767u)) - 142)), 0}, {0, int16_t(TitleHeight)}};
+    Rect caption{{int16_t(left), 0}, {0, 0}, {int16_t(std::max(left + 1, int(std::min(size.width, 32767u)) - 142)), 0}, {0, int16_t(TitleHeight)}};
     ibox(&caption, 2);
     dirty = true;
 }
@@ -162,6 +179,7 @@ void StudioUI::Refresh() {
         if (auto* widget = dynamic_cast<StudioWidget*>(page)) { widget->RefreshCommands(); widget->OnRefresh(); }
     };
     update(main.get());
+    areas->Refresh();
     for (const auto& page : menus) update(page.get());
     for (const auto& page : windows) update(page.get());
 }
@@ -173,10 +191,6 @@ void StudioUI::Notify(const std::string& text, BPP::Slate::ENotification kind) {
 std::string StudioUI::ChordOf(const std::string& command) {
     const auto* entry = commands.Find(command);
     return entry && entry->Chord.IsValid() ? entry->Chord.ToString() : std::string();
-}
-FRect StudioUI::DrawerRect() const {
-    const auto view = engine.editorViewport;
-    return {float(view.offset.x), float(engine.swapChainExtent.height) - StatusHeight - float(drawerHeight), float(view.extent.width), drawer ? float(drawerHeight) : 0.f};
 }
 void StudioUI::BeginChange() {
     if (changing) return;
@@ -191,6 +205,8 @@ bool StudioUI::TickWidgets(float seconds) {
     closed.clear();
     LimitInput();
     slate.Tick();
+    areas->Tick();
+    UpdateProfiler();
     // One undo step lasts as long as the mouse button or the text field is in use.
     if (changing && !slate.GetCaptured() && !slate.WantsKeyboard()) changing = false;
     console.Tick();
@@ -200,7 +216,7 @@ bool StudioUI::TickWidgets(float seconds) {
     if (orbiting && GetCapture() != engine.window) orbiting = false;
     if ((box == EBox::Pressed || box == EBox::Dragging) && GetCapture() != engine.window) { box = EBox::None; dirty = true; }
 
-    saveDelay = settingsDirty || chordsDirty ? saveDelay + seconds : 0;
+    saveDelay = settingsDirty || chordsDirty || areas->Changed() ? saveDelay + seconds : 0;
     if (saveDelay > 1) { SaveSettings(); saveDelay = 0; }
     if (autosave && !scene.playing && !scene.HasPlayState() && !Moving()) {
         autosaveTime += seconds;
@@ -221,8 +237,20 @@ void StudioUI::FramePresented() {
 }
 
 // ---- Keyboard --------------------------------------------------------------
-bool StudioUI::Idle() const { return windows.empty() && menus.empty() && !Moving() && !orbiting && box == EBox::None; }
+bool StudioUI::Idle() const { return windows.empty() && menus.empty() && !Moving() && !orbiting && box == EBox::None && !areas->Dragging(); }
+bool StudioUI::GameHasKeys() const { return game.IsRunning() && windows.empty() && menus.empty() && !console.IsOpen() && !slate.WantsKeyboard(); }
 bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
+    if (event.Key == VK_ESCAPE && areas->CancelDrag()) return true;
+    if (game.IsRunning() && game.Focus && GameHasKeys()) {
+        // The game gets every key. Only the keys that control Play itself work as usual.
+        if (event.Key == VK_F1 && event.Shift) { game.Focus = false; return dirty = true; }
+        if (event.Key == VK_ESCAPE) { StopPlay(); return true; }
+        for (const char* name : {"Play.Toggle", "Play.Stop", "Play.Step", "View.Profiler", "View.Console"})
+            if (const auto* command = commands.Find(name); command && command->Chord.Matches(event)) return commands.Execute(name);
+        return console.OnKey(event);
+    }
+    // A visible console area is used instead of the window.
+    if (event.Key == VK_OEM_3 && !event.Ctrl && !event.Alt && !event.Repeat && !console.IsOpen() && windows.empty() && areas->FocusConsole()) return true;
     if (console.OnKey(event) || HandleEditKey(event)) return true;
     if (event.Key == VK_ESCAPE) {
         if (scene.mode != Transform::None) scene.Finish(true);
@@ -237,8 +265,7 @@ bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
 
 // ---- Mouse -----------------------------------------------------------------
 bool StudioUI::InViewport(glm::vec2 p) const {
-    const auto r = engine.editorViewport;
-    return p.x >= float(r.offset.x) && p.y >= float(r.offset.y) && p.x < float(r.offset.x) + float(r.extent.width) && p.y < float(r.offset.y) + float(r.extent.height);
+    return areas->IsScene({p.x, p.y});
 }
 glm::vec2 StudioUI::Local(glm::vec2 p) const { return p - glm::vec2(engine.editorViewport.offset.x, engine.editorViewport.offset.y); }
 glm::vec2 StudioUI::LocalMouse() const { const auto [x, y] = GetMousePosition(); return Local({x, y}); }
@@ -256,7 +283,15 @@ void StudioUI::LeftClick(int32_t x, int32_t y) {
         for (const auto& menu : menus) for (const auto& widget : menu->Content.allWidgets) inside |= widget.get() == target;
         if (!inside && !dynamic_cast<BPP::Button*>(target)) { CloseMenus(); if (!target) return; }
     }
-    if (slate.OnMouseDown({float(x), float(y)}) || !windows.empty() || !InViewport({x, y})) { box = EBox::None; return; }
+    const bool used = slate.OnMouseDown({float(x), float(y)});
+    if (game.IsRunning()) {
+        const bool inside = windows.empty() && InViewport({x, y});
+        if (inside && !used) { if (game.Focus) game.World()->MousePressed(); game.Focus = true; }
+        else if (!inside) game.Focus = false;
+        dirty = true;
+        if (used || inside) { box = EBox::None; return; }
+    }
+    if (used || !windows.empty() || !InViewport({x, y})) { box = EBox::None; return; }
     PressViewport({x, y});
     dirty = true;
 }
@@ -281,13 +316,14 @@ void StudioUI::RightClick(int32_t x, int32_t y) {
         dirty = true;
         return;
     }
+    if (areas->CancelDrag()) return;
     box = EBox::None;
     if (!windows.empty()) return;
+    if (game.IsRunning() && game.Focus && InViewport({x, y})) return;
     if (!menus.empty()) { CloseMenus(); return; }
     // A tile opens the menu for its own file. Free space below the tiles belongs to the folder.
     selectedScript.clear();
     if (slate.OnMouseDown({float(x), float(y)}, 1)) return;
-    if (DrawerRect().Contains({float(x), float(y)})) { OpenContentMenu(); return; }
     OrbitPressed(1, x, y);
     if (orbiting || !Idle() || scene.preview >= 0 || !InViewport({x, y}) || slate.WidgetAt({float(x), float(y)})) return;
     if (edit.Active()) OpenEditMenu();
@@ -359,6 +395,7 @@ void StudioUI::CheckWorkspace(int frame) {
             if (slate.WidgetAt({float(x), float(y)}) == widget) { click(x, y); return; }
         require(false, name);
     };
+    CheckDetails(frame);
     if (frame == 1) require(FindPage("MainHud") && BPP::StaticClass<MainHud>() == main->Class, "The main page is not a MainHud");
     if (frame == 2) clickWidget(main.get(), "FileButton");
     if (frame == 4) { require(FindPage("FileMenu"), "The file menu did not open"); clickWidget(FindPage("FileMenu"), "SettingsButton"); }
@@ -380,8 +417,9 @@ void StudioUI::CheckWorkspace(int frame) {
         dirty = true;
     }
     if (frame == 18) { scene.Finish(true); dirty = true; }
-    if (frame == 20 && drawer && writableFolder) {
-        RightClick(engine.editorViewport.offset.x + int(engine.editorViewport.extent.width) - 40, int(engine.swapChainExtent.height) - StatusHeight - 20);
+    if (frame == 20 && writableFolder) {
+        const auto r = areas->RectOf(areas->Layout().Current().Tree.FindEditor("Content"));
+        RightClick(int(r.X + r.Width) - 40, int(r.Y + r.Height) - 20);
         require(FindPage("ContentMenu"), "The content menu did not open");
     }
     if (frame == 24) CloseMenus();
@@ -392,6 +430,67 @@ void StudioUI::CheckWorkspace(int frame) {
             if (type && !type->NativeType) { OpenWindow(name); require(FindPage(name), "A custom page did not open"); break; }
         }
     }
+    // Areas: change the editor, maximize, split, join, move the viewport and visit every workspace.
+    const auto& tree = areas->Layout().Current().Tree;
+    const int outliner = tree.FindEditor("Outliner"), view = tree.FindEditor("Viewport");
+    if (frame == 34) {
+        require(view && outliner && FindPage("OutlinerPanel") && FindPage("DetailsPanel") && FindPage("ContentPanel"), "The default areas are missing");
+        areas->OpenEditorMenu(outliner);
+    }
+    if (frame == 35) clickWidget(FindPage("EditorMenu"), "Editor_Console");
+    if (frame == 36) {
+        require(menus.empty() && FindPage("ConsolePanel") && !FindPage("OutlinerPanel"), "The editor of an area did not change");
+        const int console = tree.FindEditor("Console");
+        areas->OpenEditorMenu(console);
+        areas->ChooseEditor("Outliner");
+    }
+    if (frame == 38) areas->Maximize(outliner);
+    if (frame == 40) {
+        const auto r = areas->RectOf(outliner);
+        require(areas->IsShown("Outliner") && !areas->IsShown("Viewport") && r.Width == float(engine.swapChainExtent.width), "The area was not maximized");
+        require(!InViewport({r.X + 300, r.Y + 200}) && engine.editorViewport.extent.width == 1, "The hidden viewport reacts to the mouse");
+        areas->Maximize(outliner);
+    }
+    if (frame == 42) {
+        require(areas->IsShown("Viewport") && engine.editorViewport.extent.width > 100, "The areas were not restored");
+        const auto r = areas->RectOf(outliner);
+        // From the lower left corner upwards, and later back.
+        click(int(r.X) + 4, int(r.Y + r.Height) - 4);
+        LeftClick(int(r.X) + 4, int(r.Y + r.Height) - 4);
+        require(areas->Dragging(), "The corner of an area does not react");
+        MouseMove(int(r.X) + 6, int(r.Y + r.Height * .5f));
+        LeftRelease(int(r.X) + 6, int(r.Y + r.Height * .5f));
+    }
+    if (frame == 44) {
+        require(tree.Count() == 5, "The area was not split");
+        const auto r = areas->RectOf(outliner);
+        LeftClick(int(r.X) + 4, int(r.Y + r.Height) - 4);
+        MouseMove(int(r.X) + 60, int(r.Y + r.Height) + 60);
+        LeftRelease(int(r.X) + 60, int(r.Y + r.Height) + 60);
+        require(tree.Count() == 4, "The areas were not joined");
+    }
+    if (frame == 45) {
+        // The keyboard of the test has no Ctrl, so the drag starts here.
+        const auto a = areas->RectOf(outliner), b = areas->RectOf(tree.FindEditor("Content"));
+        AreaHandle corner;
+        corner.Setup(*areas, AreaHandle::EKind::Corner, outliner, AreaHandle::Left | AreaHandle::Bottom);
+        for (int i = 0; i < 2; ++i) {
+            require(areas->BeginDrag(corner, {a.X + 4, a.Y + a.Height - 4}, true), "A corner cannot be dragged");
+            areas->DragTo(i ? FVector2D(a.X + 40, a.Y + 40) : FVector2D(b.X + 40, b.Y + 40));
+            areas->EndDrag();
+            require(areas->RectOf(outliner).X == (i ? a.X : b.X), "Two areas did not change places");
+        }
+    }
+    if (frame == 46) {
+        const auto before = areas->RectOf(outliner);
+        areas->OpenEditorMenu(outliner);
+        areas->ChooseEditor("Viewport");
+        require(areas->RectOf(view).X == before.X && areas->RectOf(outliner).X == 0, "The viewport did not change its place");
+    }
+    if (frame == 48) { areas->OpenEditorMenu(outliner); areas->ChooseEditor("Viewport"); ShowEditor("Statistics"); }
+    if (frame == 49) { require(areas->IsShown("Statistics") && FProfiler::Get().IsEnabled(), "The statistics did not open"); areas->ToggleEditor("Statistics"); }
+    if (frame == 50 || frame == 52 || frame == 54) areas->NextWorkspace();
+    if (frame == 56) { require(areas->Layout().Current().Name == "Debug" && areas->IsShown("Console"), "The workspace did not change"); areas->ResetAllWorkspaces(); }
     if (frame == 60) {
         // Edit Mode with its toolbar and the shapes over the scene. Physics has to stop first.
         for (const auto& entry : commands.All()) require(!entry.second.Chord.IsValid() || !commands.FindConflict(entry.first, entry.second.Chord) || persistent, ("Two commands use the key of " + entry.first).c_str());
@@ -405,7 +504,8 @@ void StudioUI::CheckWorkspace(int frame) {
     }
     if (frame == 66) {
         require(!engine.overlay.shapes.empty(), "Edit Mode shows no vertices");
-        if (main->GetWidgetFromName("Tool_Mesh_Subdivide")) clickWidget(main.get(), "Tool_Mesh_Subdivide"); else SubdivideMesh();
+        auto* viewport = FindPage("ViewportPanel");
+        if (viewport && viewport->GetWidgetFromName("Tool_Mesh_Subdivide")) clickWidget(viewport, "Tool_Mesh_Subdivide"); else SubdivideMesh();
         BeginTool(ETool::InsetFaces);
         require(edit.Type('1') && edit.Busy(), "The inset tool did not start");
         edit.Confirm();

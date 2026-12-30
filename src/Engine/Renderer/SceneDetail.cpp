@@ -125,10 +125,12 @@ void BppEngine::requestInterfaceTextures() {
 
 void BppEngine::markTranslucent(std::vector<ObjectData>& objects) {
     hasTranslucent = false;
-    for (auto& object : objects) {
-        if (object.texturePair == UINT32_MAX) continue;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        auto& object = objects[i];
+        const bool clear = i < objbuffers.materials.size() && objbuffers.materials[i].color.w < .999f;
+        if (object.texturePair == UINT32_MAX && !clear) continue;
         object.texturePair &= 0xFFFF;
-        if (object.texturePair == 0xFFFF || !textures.IsTranslucent(object.texturePair)) continue;
+        if (!clear && (object.texturePair == 0xFFFF || !textures.IsTranslucent(object.texturePair))) continue;
         object.texturePair |= 0x80000000u;
         hasTranslucent = true;
     }
@@ -183,7 +185,7 @@ void BppEngine::collectStats(uint32_t frame) {
     std::copy(std::begin(counters.levels), std::end(counters.levels), sceneStats.lods.begin());
 }
 void BppEngine::decideOcclusion() {
-    const bool possible = aaMode == EAntiAliasingMode::FXAA && objectscount > 0 && objbuffers.drawBuffer;
+    const bool possible = aaMode == EAntiAliasingMode::Scene && objectscount > 0 && objbuffers.drawBuffer;
     const double seen = double(sceneStats.visible) + sceneStats.hidden;
     occlusion.Decide(possible ? *CVarOcclusion : 0, gpuProfiler.Milliseconds(FGpuProfiler::Scene), seen > 0 ? sceneStats.hidden / seen : 0);
 }

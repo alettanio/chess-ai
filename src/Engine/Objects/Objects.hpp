@@ -6,6 +6,7 @@
 #include <vector>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vulkan/vulkan.h>
 #include "PWidget/Pannels.hpp"
 #include "Slate/Types.hpp"
@@ -14,6 +15,7 @@
 class BppEngine;
 
 #include "Engine/Api.hpp"
+#include "Engine/Renderer/LodSettings.hpp"
 
 /** Number of world-geometry vertices uploaded to the GPU. */
 BPP_ENGINE extern uint32_t worldVertexCount;
@@ -37,10 +39,26 @@ struct alignas(16) ObjectData {
 };
 static_assert(sizeof(ObjectData) == 48, "ObjectData must match std430 shader layout");
 
+enum EMaterialFlags : uint32_t { MaterialNoShadow = 1, MaterialReceivesNoShadow = 2 };
+/** Look of a surface. The default shows the texture without a highlight. */
+struct alignas(16) ObjectMaterial {
+    glm::vec4 color{1.f};       ///< Multiplied with the texture in linear light. w is the opacity.
+    float roughness = 1.f;      ///< 0 is a mirror, 1 has no highlight.
+    float metallic = 0.f;       ///< 1 reflects in its own color.
+    float emission = 0.f;       ///< Glows without a lamp. 1 is as bright as the texture.
+    uint32_t flags = 0;         ///< EMaterialFlags
+    glm::vec2 tiling{1.f}, offset{0.f};
+    bool operator==(const ObjectMaterial& o) const {
+        return color == o.color && roughness == o.roughness && metallic == o.metallic && emission == o.emission && flags == o.flags && tiling == o.tiling && offset == o.offset;
+    }
+    bool operator!=(const ObjectMaterial& o) const { return !(*this == o); }
+};
+static_assert(sizeof(ObjectMaterial) == 48, "ObjectMaterial must match scene.glsl");
+
 /** Box around the mesh of an object in local units, read by the culling passes. */
 struct ObjectBounds {
     glm::vec3 low{0.f}; uint32_t turnsToCamera = 0;   ///< Icons turn to the camera, so only their radius is used.
-    glm::vec3 high{0.f}; uint32_t padding = 0;
+    glm::vec3 high{0.f}; uint32_t lod = 0;            ///< Forced level, transition and largest distance, see BPP::Mesh::MakeLodTable.
 };
 static_assert(sizeof(ObjectBounds) == 32, "ObjectBounds must match std430 shader layout");
 
@@ -64,13 +82,23 @@ struct BPP_ENGINE ObjectBuffers {
     VkDeviceSize objectDataOffset = 0;
     /** Every frame has its own commands and object data, so no update waits for the GPU. */
     VkDeviceSize objectStride = 0;
-    /** Levels of detail of all objects, shared by the frames. */
+    /** Byte offset of the levels of detail within the region of one frame. */
     VkDeviceSize lodOffset = 0;
     /** Current object data. Copied to the region of a frame when the frame begins. */
     std::vector<ObjectData> objectData;
     /** One box per object, copied together with the object data. */
     std::vector<ObjectBounds> bounds;
     VkDeviceSize boundsOffset = 0;
+    /** One material per object, copied together with the object data. */
+    std::vector<ObjectMaterial> materials;
+    VkDeviceSize materialOffset = 0;
+    /** Eight levels per object with the values that choose them. They rarely change, so they are copied on their own. */
+    std::vector<MeshLod> lods;
+    std::array<bool, FrameSlots> lodsPending{};
+    /** Settings and mesh of every object, and the console variables that were used for the levels. */
+    std::vector<FLodSettings> lodSettings;
+    std::vector<std::shared_ptr<const BPP::Mesh::Cooked>> meshes;
+    BPP::Mesh::FLodGlobals lodGlobals;
     std::vector<Vertex_hud> hudVertexData;
     std::vector<uint16_t> hudIndexData;
     std::array<uint32_t, FrameSlots> hudIndexCounts{};
@@ -128,6 +156,7 @@ struct DrawIndexedIndirectCommand {
 class Object {
 public:
     ObjectData data{};
+    ObjectMaterial material{};
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;
     DrawIndexedIndirectCommand infocommand{};
@@ -135,6 +164,8 @@ public:
     uint32_t offsetofindices = 0;
     /** The mesh changes every frame at the moment (Edit Mode). It is drawn as it is, without levels of detail. */
     bool editing = false;
+    /** How the object is drawn from a distance. BPP::SceneEditor::Scene::SetLodSettings also tells the renderer about a change. */
+    FLodSettings lod;
 
     BPP_ENGINE void AddCube(glm::vec3 position, float size = 0.5f);
 };

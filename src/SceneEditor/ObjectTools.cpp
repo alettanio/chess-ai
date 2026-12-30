@@ -25,29 +25,43 @@ bool IsBall(const EditMesh& mesh, glm::vec3 center, glm::vec3 half) {
 std::shared_ptr<const EditMesh> Scene::Mesh(int i) const {
     if (i < 0 || i >= int(objects.size()) || !IsMesh(components[size_t(i)].kind)) return nullptr;
     if (components[size_t(i)].mesh) return components[size_t(i)].mesh;
+    // The triangles of the object belong to the modifiers now.
+    if (const auto& base = components[size_t(i)].base) return {base, &base->mesh};
     return std::make_shared<const EditMesh>(EditMesh::FromTriangles(objects[size_t(i)].vertices, objects[size_t(i)].indices));
 }
 bool Scene::SetMesh(int i, std::shared_ptr<const EditMesh> mesh) {
     if (!mesh || i < 0 || i >= int(objects.size()) || !IsMesh(components[size_t(i)].kind)) return false;
-    auto& object = objects[size_t(i)];
     auto& component = components[size_t(i)];
-    const auto count = object.vertices.size();
-    const auto indices = object.editing ? object.indices : std::vector<uint16_t>();
-    if (!mesh->ToTriangles(object.vertices, object.indices)) return false;
-    // While vertices are dragged only their positions change.
-    const bool moved = object.editing && !object.vertices.empty() && object.vertices.size() == count && object.indices == indices && (movedMesh < 0 || movedMesh == i);
+    std::vector<Vertex> vertices;
+    std::vector<uint16_t> indices;
+    // The own shape has to fit alone, because every modifier can be turned off.
+    if (!mesh->ToTriangles(vertices, indices)) return false;
     glm::vec3 low, high;
     if (!mesh->Bounds(low, high)) low = high = glm::vec3(0);
-    float radius = .001f;
-    for (const auto& v : mesh->vertices) radius = std::max(radius, glm::length(v.pos));
-    const auto old = component.mesh ? component.center : glm::vec3(0);
+    const auto old = component.ShapeCenter();
+    // Edit Mode changes the same mesh again and again, so its address says nothing.
+    if (component.uid) CacheOf(component.uid) = {};
+    if (component.modifiers.empty()) component.modified.reset(); else Modify(i, mesh, vertices, indices);
     component.center = (low + high) * .5f;
     component.half = glm::max((high - low) * .5f, glm::vec3(.005f));
     component.round = IsBall(*mesh, component.center, component.half);
     component.mesh = std::move(mesh);
+    component.base.reset();
+    ShowShape(i, vertices, indices, old);
+    return true;
+}
+void Scene::ShowShape(int i, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices, glm::vec3 old) {
+    auto& object = objects[size_t(i)];
+    auto& component = components[size_t(i)];
+    // While vertices are dragged only their positions change.
+    const bool moved = object.editing && !object.vertices.empty() && object.vertices.size() == vertices.size() && object.indices == indices && (movedMesh < 0 || movedMesh == i);
+    object.vertices.swap(vertices);
+    object.indices.swap(indices);
+    float radius = .001f;
+    for (const auto& v : object.vertices) radius = std::max(radius, glm::length(v.pos));
     object.data.radius = component.hidden ? -radius : radius;
     // Joints are attached to the middle of the body, which may be somewhere else now.
-    if (const auto shift = (old - component.center) * object.data.scale; component.uid && shift != glm::vec3(0))
+    if (const auto shift = (old - component.ShapeCenter()) * object.data.scale; component.uid && shift != glm::vec3(0))
         for (size_t j = 0; j < world.JointCount(); ++j) if (auto* joint = world.FindJoint(world.JointAt(j)->handle)) {
             if (joint->a == component.uid) joint->anchorA += shift;
             if (joint->b == component.uid) joint->anchorB += shift;
@@ -55,12 +69,27 @@ bool Scene::SetMesh(int i, std::shared_ptr<const EditMesh> mesh) {
     component.body.sleeping = false;
     if (moved) { movedMesh = i; dataDirty = true; }
     else geometryDirty = true;
-    return true;
+}
+void Scene::Modify(int i, std::shared_ptr<const EditMesh> own, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices) {
+    EnsureIds();
+    auto& component = components[size_t(i)];
+    auto& cache = CacheOf(component.uid);
+    const auto mesh = RunModifiers(std::move(own), component.modifiers, objects[size_t(i)].editing, cache);
+    auto shape = std::make_shared<FModifiedShape>();
+    glm::vec3 low, high;
+    if (!mesh->Bounds(low, high)) low = high = glm::vec3(0);
+    shape->center = (low + high) * .5f;
+    shape->half = glm::max((high - low) * .5f, glm::vec3(.005f));
+    shape->round = IsBall(*mesh, shape->center, shape->half);
+    for (const auto& stage : cache.stages) shape->reports.push_back(stage.report);
+    // Without any active modifier the triangles of the own shape stay as they are.
+    if (mesh != cache.base) mesh->ToTriangles(vertices, indices);
+    component.modified = std::move(shape);
 }
 glm::vec3 Scene::Center(int i) const {
     const auto& d = objects[size_t(i)].data;
     const auto& c = components[size_t(i)];
-    return c.mesh ? d.position + Turn(d) * (c.center * d.scale) : d.position;
+    return d.position + Turn(d) * (c.ShapeCenter() * d.scale);
 }
 
 int Scene::JoinSelected() {
@@ -70,7 +99,8 @@ int Scene::JoinSelected() {
     if (parts.empty()) return 0;
     auto mesh = std::make_shared<EditMesh>(*Mesh(active));
     const auto inverse = glm::inverse(Model(objects[size_t(active)].data));
-    for (const int i : parts) mesh->Append(*Mesh(i), inverse * Model(objects[size_t(i)].data));
+    // Modifiers of the parts would be lost, so their result is added.
+    for (const int i : parts) mesh->Append(*ModifiedMesh(i), inverse * Model(objects[size_t(i)].data));
     mesh->SelectAll(false);
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;

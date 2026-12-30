@@ -707,6 +707,8 @@ public:
     /** Removes every binding owned by this component. */
     void ClearBindings();
     int32_t GetNumBindings() const;
+    /** False keeps all bindings but calls none of them, for example while a game is paused. */
+    bool bEnabled = true;
 
 private:
     FInputBindingHandle BindKeyImpl(const FInputChord& Chord, EInputEvent Event,
@@ -744,6 +746,8 @@ public:
     static void AddAxisMapping(const std::string& AxisName, FKey Key, float Scale = 1.0f);
     static void RemoveAxisMapping(const std::string& AxisName, FKey Key);
     static void ClearMappings();
+    /** Adds a value that comes from no key, such as mouse movement, to an axis. It stays until it is set again. */
+    static void SetAnalogValue(const std::string& AxisName, float Value);
 };
 
 // ---- input state queries (valid after NwxPollEvents) ---------------------------

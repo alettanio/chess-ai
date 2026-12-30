@@ -181,7 +181,7 @@ std::vector<FWidgetClass> Build() {
          EnumProp("ContentVertical", "Content", &Button::ContentVertical, {"Fill", "Top", "Center", "Bottom"}),
          Prop("Icon", "Content", &Button::Icon), Prop("IconSize", "Content", &Button::IconSize, 4, 256)}));
     add(Make<TextBlock>(6, "TextBlock", "Common", "Static text", 0, {160, 24}, {},
-        {TypefaceProp(&TextBlock::Font), Prop("AutoWrapText", "Text", &TextBlock::bAutoWrapText), EnumProp("Justification", "Text", &TextBlock::Justification, {"Left", "Center", "Right"}),
+        {TypefaceProp(&TextBlock::Font), Prop("AutoWrapText", "Text", &TextBlock::bAutoWrapText), Prop("Ellipsis", "Text", &TextBlock::bEllipsis), EnumProp("Justification", "Text", &TextBlock::Justification, {"Left", "Center", "Right"}),
          Prop("LineHeight", "Text", &TextBlock::LineHeightPercentage, 0.5f, 3, 0.05f), Prop("ShadowOffset", "Shadow", &TextBlock::ShadowOffset),
          Prop("ShadowColor", "Shadow", &TextBlock::ShadowColorAndOpacity)}));
     add(Make<Image>(7, "Image", "Common", "Color or texture", 0, {128, 128}, {},
@@ -292,7 +292,7 @@ std::vector<FWidgetClass> Build() {
          Prop("BarColor", "Appearance", &RadialSlider::BarColor), Prop("ProgressColor", "Appearance", &RadialSlider::ProgressColor), Prop("TextColor", "Appearance", &RadialSlider::TextColor)}));
     add(Make<InputKeySelector>(41, "InputKeySelector", "Input", "Click and press a key to choose a shortcut", 0, {160, 28}, {S::OnValueChanged},
         {Prop("SelectedKey", "Value", &InputKeySelector::SelectedKey), Prop("KeySelectionText", "Text", &InputKeySelector::KeySelectionText),
-         Prop("NoKeyText", "Text", &InputKeySelector::NoKeySpecifiedText), Prop("AllowModifierKeys", "Behavior", &InputKeySelector::bAllowModifierKeys),
+         Prop("NoKeyText", "Text", &InputKeySelector::NoKeySpecifiedText), Prop("AllowModifierKeys", "Behavior", &InputKeySelector::bAllowModifierKeys), Prop("GameKeys", "Behavior", &InputKeySelector::bGameKeys),
          Prop("FontSize", "Text", &InputKeySelector::FontSize, 6, 100), Prop("ForegroundColor", "Appearance", &InputKeySelector::ForegroundColor),
          Prop("BackgroundColor", "Appearance", &InputKeySelector::BackgroundColor)}));
     auto fixed = [&](const char* name, std::vector<FWidgetProperty> properties) {

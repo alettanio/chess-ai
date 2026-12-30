@@ -118,14 +118,32 @@ void StudioUI::UpdateOverlay() {
     auto& overlay = engine.overlay;
     const auto size = engine.editorViewport.extent;
     edit.view = {float(std::max(1u, size.width)), float(std::max(1u, size.height))};
-    if (!edit.Active()) { overlay.Clear(); overlayRevision = 0; return; }
+    if (!edit.Active()) {
+        overlayRevision = 0;
+        const auto* world = game.World();
+        if (!world) { overlay.Clear(); return; }
+        // Lines and boxes drawn by scripts for tests.
+        if (shapeRevision != world->ShapeRevision()) {
+            shapeRevision = world->ShapeRevision();
+            world->CollectShapes(overlay.shapes);
+            overlay.Changed();
+        }
+        auto closer = glm::mat4(1);
+        closer[2][2] = 1 - 2e-4f;
+        overlay.matrix = closer * scene.Projection(edit.view.x / edit.view.y) * scene.View();
+        overlay.hidden = .25f;
+        return;
+    }
+    shapeRevision = 0;
     if (overlayRevision != edit.Revision()) {
         overlayRevision = edit.Revision();
         edit.Shapes(overlay.shapes);
         overlay.Changed();
     }
     overlay.matrix = edit.OverlayMatrix();
-    overlay.hidden = edit.xray ? .4f : 0.f;
+    // A modifier may cover the cage with its result, for example a thicker shell. It stays faintly visible.
+    const auto& modifiers = scene.components[size_t(edit.Object())].modifiers;
+    overlay.hidden = edit.xray ? .4f : modifiers.empty() ? 0.f : .22f;
 }
 void StudioUI::BeginTool(ETool tool) {
     Begin();

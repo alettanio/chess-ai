@@ -361,6 +361,8 @@ public:
     std::string SelectedKey;                                ///< Text of a FKeyChord, for example "Ctrl+S". Empty without a key.
     std::string KeySelectionText = "Press a key...", NoKeySpecifiedText = "None";
     bool bAllowModifierKeys = true, bIsSelectingKey = false;
+    /** Keys for games: mouse buttons and single modifiers can be chosen as well. */
+    bool bGameKeys = false;
     float FontSize = 13.0f;
     FLinearColor ForegroundColor{0.8f, 0.84f, 0.9f, 1.0f}, BackgroundColor{0.02f, 0.025f, 0.035f, 1.0f};
     FMulticastDelegate OnKeySelected, OnIsSelectingKeyChanged;

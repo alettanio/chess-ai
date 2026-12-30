@@ -1302,7 +1302,7 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &gfxCmd;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &engine.renderFinishedSemaphores[frame];
+        submit.pSignalSemaphores = &engine.renderFinishedSemaphores[imageIndex];
 
         if (vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]) != VK_SUCCESS) {
             LOG_ERR("HudEditor: vkQueueSubmit failed");
@@ -1312,7 +1312,7 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
         VkPresentInfoKHR present{};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &engine.renderFinishedSemaphores[frame];
+        present.pWaitSemaphores = &engine.renderFinishedSemaphores[imageIndex];
         present.swapchainCount = 1;
         present.pSwapchains = &engine.swapChain;
         present.pImageIndices = &imageIndex;
