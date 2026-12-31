@@ -1,7 +1,7 @@
 #include "Engine/Renderer/GpuProfiler.hpp"
 
 const char* FGpuProfiler::Name(Pass pass) {
-    static const char* names[]{"GPU culling", "GPU scene", "GPU interface"};
+    static const char* names[]{"GPU culling", "GPU shadows", "GPU scene", "GPU interface"};
     return pass < Count ? names[pass] : "";
 }
 void FGpuProfiler::Create(VkDevice owner, VkPhysicalDevice physical, uint32_t queueFamily, uint32_t frames) {

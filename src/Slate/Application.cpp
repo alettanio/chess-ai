@@ -76,6 +76,10 @@ Widget* FSlateApplication::WidgetAt(FVector2D position) const {
             if (auto* hit = Hit(**layer, *root, position)) return hit;
     return nullptr;
 }
+FRect FSlateApplication::GeometryOf(const Widget* widget) const {
+    const auto* node = Node(const_cast<Widget*>(widget));
+    return node && node->pass == CurrentPaintPass() ? node->geometry : FRect{};
+}
 Widget* FSlateApplication::Parent(Widget* widget) const {
     const auto it = locations.find(widget);
     if (it == locations.end()) return nullptr;
@@ -193,7 +197,8 @@ bool FSlateApplication::OnMouseDown(FVector2D position, int button) {
     Synchronize();
     mouse = position;
     toolTip = false;
-    hoverTime = AnimationTime();
+    // After a click the explanation returns when the mouse moves again.
+    hoverTime = 1e300;
     SetFocusOutlineVisible(false);
     const double now = AnimationTime();
     const bool close = std::abs(position.X - clickPosition.X) < 5 && std::abs(position.Y - clickPosition.Y) < 5;
@@ -284,8 +289,8 @@ bool FSlateApplication::OnMouseMove(FVector2D position) {
         repaint = true;
         auto cursor = target->Cursor;
         if (cursor == NwxMouseCursor::Default && type()) cursor = NwxMouseCursor::TextEdit;
-        const LPCTSTR shapes[] = {IDC_ARROW, IDC_HAND, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL};
-        if (window) ::SetCursor(LoadCursor(nullptr, dynamic_cast<Hyperlink*>(target) ? IDC_HAND : shapes[std::min<size_t>(4, size_t(cursor))]));
+        const LPCTSTR shapes[] = {IDC_ARROW, IDC_HAND, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZEWE, IDC_SIZENS};
+        if (window) ::SetCursor(LoadCursor(nullptr, dynamic_cast<Hyperlink*>(target) ? IDC_HAND : shapes[std::min(std::size(shapes) - 1, size_t(cursor))]));
     }
     Synchronize();
     return true;

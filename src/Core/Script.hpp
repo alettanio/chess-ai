@@ -19,6 +19,7 @@ struct BppScript {
     bool Pressed(FKey key) const { return WasInputKeyJustPressed(key); }
 };
 using BppScripts = std::vector<std::unique_ptr<BppScript>>;
+/** @brief One object of every script class that does not belong to an object in the scene (see AActor). */
 BppScripts CreateScripts();
 
 // Markers consumed by BppHeaderTool.exe before compiling Content.

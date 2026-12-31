@@ -8,6 +8,8 @@
 #include "Engine/Objects/Objects.hpp"
 #include "Core/Core.h"
 #include "Engine/Engine.hpp"
+#include "Engine/Assets/Assets.hpp"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/CacheFiles.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include "Engine/AntiAliasing.hpp"
@@ -196,29 +198,19 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     textures.Create(device, imageHeap, uploader, MAX_FRAMES_IN_FLIGHT);
     createSwapChain();
     createImageViews();
-    createRenderPass();
     createDescriptorSetLayout();
+    createLightLayout();
 
-    // Create depth and FXAA resources before pipelines that depend on the scene pass.
-    createDepthResources();
-    {
-        VkFormat depthFormat = findSupportedFormat(
-            {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
-            VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-
-        if (aaMode == EAntiAliasingMode::MSAA) {
-            msaaInit(msaa, device, phyDevice, swapChainImageFormat, depthFormat,
-                     swapChainExtent.width, swapChainExtent.height,
-                     swapChainImageViews, VK_SAMPLE_COUNT_4_BIT);
-        } else {
-            fxaaInit(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
-                     swapChainExtent.width, swapChainExtent.height,
-                     swapChainImageViews, depthImageView);
-            occlusion.Create(device, phyDevice, swapChainImageFormat, depthFormat, pipelineCache);
-            occlusion.Resize(depthImage, depthImageView, swapChainExtent);
-        }
+    // The passes of the scene come before the pipelines that depend on them.
+    if (aaMode == EAntiAliasingMode::MSAA) {
+        msaaInit(msaa, device, phyDevice, swapChainImageFormat, depthFormat(), swapChainExtent.width, swapChainExtent.height, swapChainImageViews, VK_SAMPLE_COUNT_4_BIT);
+    } else {
+        targets.Create(device, phyDevice, swapChainImageFormat, depthFormat(), pipelineCache);
+        occlusion.Create(device, phyDevice, depthFormat(), pipelineCache);
+        resizeTargets();
     }
 
+    lodVertices.Create(device);
     // The scene render pass is now available to both graphics pipelines.
     createGraphicsPipeline();
     createHudPipeline();
@@ -262,13 +254,9 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createDescriptorSets();
     createFramebuffers();
     createSyncObjects();
-    // Image widgets name a file. It is loaded once, when the widget is painted for the first time.
-    BPP::Slate::SetTextureResolver([](const std::string& path, void* context) {
-        auto& engine = *static_cast<BppEngine*>(context);
-        const auto known = engine.hudTextures.find(path);
-        if (known != engine.hudTextures.end()) return known->second;
-        return engine.hudTextures[path] = engine.loadCachedTextureFromGPU(path);
-    }, this);
+    // Scenes, scripts and the interface get their textures from the same place, so each one is loaded once.
+    FAssets::Get().SetTextureLoader([this](const std::string& path) { return loadCachedTextureFromGPU(path); });
+    BPP::Slate::SetTextureResolver([](const std::string& name, void*) { return FAssets::Get().Texture(name); }, nullptr);
     addConsoleCommands();
 
     return ENGINE_SUCES_EXIT;
@@ -280,31 +268,20 @@ void BppEngine::recswapchain(){
 
     createSwapChain();
     createImageViews();
-    createDepthResources();
-
-    VkFormat depthFormat = findSupportedFormat(
-        {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
-        VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-
-    if (aaMode == EAntiAliasingMode::MSAA) {
-        msaaResize(msaa, device, phyDevice, swapChainImageFormat, depthFormat,
-                   swapChainExtent.width, swapChainExtent.height,
-                   swapChainImageViews);
-    } else {
-        fxaaResize(fxaa, device, phyDevice, swapChainImageFormat, depthFormat,
-                   swapChainExtent.width, swapChainExtent.height,
-                   swapChainImageViews, depthImageView);
-        occlusion.Resize(depthImage, depthImageView, swapChainExtent);
+    if (aaMode == EAntiAliasingMode::MSAA)
+        msaaResize(msaa, device, phyDevice, swapChainImageFormat, depthFormat(), swapChainExtent.width, swapChainExtent.height, swapChainImageViews);
+    else {
+        resizeTargets();
         bindDepthPyramid();
     }
-    
     createFramebuffers();
 }
 
 void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t currentFrame) {
 
-    // Record GPU work for one frame: render the scene offscreen, then run FXAA
-    // to write the final image into the acquired swapchain image.
+    // Record GPU work for one frame: the scene goes into its own images, then the output pass
+    // shows it in the acquired swapchain image and draws the interface on top.
+    updateQuality();
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = 0;
@@ -314,7 +291,8 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
         LOG_ERR("failed to begin recording command buffer!");
     }
     beginFrame(commandBuffer, currentFrame);
-    gpuProfiler.Reset(commandBuffer, currentFrame, FGpuProfiler::Scene, 2);
+    gpuProfiler.Reset(commandBuffer, currentFrame, FGpuProfiler::Shadows, 3);
+    recordShadows(commandBuffer, currentFrame);
 
     if (aaMode == EAntiAliasingMode::MSAA) {
         VkRenderPassBeginInfo msaaRpInfo{};
@@ -351,62 +329,37 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
 
         vkCmdEndRenderPass(commandBuffer);
     } else {
-        VkRenderPassBeginInfo renderPassInfo{};
-        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderPassInfo.renderPass = occlusion.IsActive() ? occlusion.FirstPass() : fxaa.sceneRenderPass;
-        renderPassInfo.framebuffer = fxaa.offscreenFramebuffer;
-        renderPassInfo.renderArea.offset = {0, 0};
-        renderPassInfo.renderArea.extent = swapChainExtent;
-
+        const VkRect2D area = sceneArea(), used{{0, 0}, targets.SceneSize(area.extent)};
         std::array<VkClearValue, 2> clearValues{};
         clearValues[0].color = {{clearColor.r, clearColor.g, clearColor.b, 1.0f}};
         clearValues[1].depthStencil = {1.0f, 0};
-
-        renderPassInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-        renderPassInfo.pClearValues = clearValues.data();
-
-        vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-
-        VkViewport viewport{};
-        viewport.x = 0.0f;
-        viewport.y = 0.0f;
-        viewport.width  = static_cast<float>(swapChainExtent.width);
-        viewport.height = static_cast<float>(swapChainExtent.height);
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-
-        VkRect2D scissor{};
-        scissor.offset = {0, 0};
-        scissor.extent = swapChainExtent;
-        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-
-        // Scene renders into the offscreen target for FXAA.
+        VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        pass.renderPass = occlusion.IsActive() ? targets.FirstPass() : targets.WholePass();
+        pass.framebuffer = targets.SceneFramebuffer();
+        pass.renderArea = used;
+        pass.clearValueCount = uint32_t(clearValues.size());
+        pass.pClearValues = clearValues.data();
+        vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
         recordScenePass(commandBuffer, currentFrame, occlusion.IsActive() ? DrawSolid : DrawSolid | DrawTranslucent);
-
         vkCmdEndRenderPass(commandBuffer);
         if (occlusion.IsActive()) {
             // The rest follows when the depth of the first part is known.
-            VkRect2D area = editorViewport;
-            if (!area.extent.width || !area.extent.height) area = {{0, 0}, swapChainExtent};
-            occlusion.Record(commandBuffer, computeDescriptorSets[currentFrame], area, objectscount);
-            renderPassInfo.renderPass = occlusion.SecondPass();
-            renderPassInfo.clearValueCount = 0;
-            renderPassInfo.pClearValues = nullptr;
-            vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+            occlusion.Record(commandBuffer, computeDescriptorSets[currentFrame], used, objectscount);
+            pass.renderPass = targets.SecondPass();
+            pass.clearValueCount = 0;
+            vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
             recordScenePass(commandBuffer, currentFrame, DrawAppeared | DrawTranslucent);
             vkCmdEndRenderPass(commandBuffer);
         }
 
-        // Run FXAA on the 3D scene, then draw HUD/text directly on top so FXAA does not blur text.
-        VkRenderPassBeginInfo fxaaRpInfo{};
-        fxaaRpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        fxaaRpInfo.renderPass = fxaa.renderPass;
-        fxaaRpInfo.framebuffer = fxaa.framebuffers[imageIndex];
-        fxaaRpInfo.renderArea = {{0, 0}, {fxaa.width, fxaa.height}};
-
-        vkCmdBeginRenderPass(commandBuffer, &fxaaRpInfo, VK_SUBPASS_CONTENTS_INLINE);
-        fxaaDrawFullscreen(fxaa, commandBuffer);
+        // The interface is drawn after smoothing and scaling, so text stays sharp.
+        pass.renderPass = targets.OutputPass();
+        pass.framebuffer = targets.OutputFramebuffer(imageIndex);
+        pass.renderArea = {{0, 0}, swapChainExtent};
+        pass.clearValueCount = 1;
+        pass.pClearValues = clearValues.data();
+        vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        drawSceneOutput(commandBuffer, area);
         recordHudPass(commandBuffer, currentFrame);
         vkCmdEndRenderPass(commandBuffer);
     }
@@ -531,18 +484,26 @@ void BppEngine::bindSceneData() {
         vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
     };
     const auto& b = objbuffers;
+    shadows.Reserve(objectscount);
     for (size_t i = 0; i < descriptorSets.size(); ++i) {
         const auto region = b.objectStride * i + b.objectDataOffset;
         const auto set = computeDescriptorSets[i];
         write(descriptorSets[i], 1, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
         write(set, 0, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
         write(set, 1, b.drawBuffer, 0, sizeof(DrawIndexedIndirectCommand) * 3 * objectscount);
-        write(set, 2, b.ObjectDataBuffer, b.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
+        write(set, 2, b.ObjectDataBuffer, b.objectStride * i + b.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
         write(set, 3, b.drawBuffer, b.stateOffset, sizeof(uint32_t) * objectscount);
         write(set, 4, b.statsBuffer, ObjectBuffers::StatsStride * i, ObjectBuffers::StatsStride);
         write(set, 5, uniformBuffers[i], 0, sizeof(UniformBufferObject), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
         write(set, 7, b.ObjectDataBuffer, b.objectStride * i + b.boundsOffset, sizeof(ObjectBounds) * objectscount);
+        if (i >= lightSets.size()) continue;
+        write(lightSets[i], 0, b.ObjectDataBuffer, b.objectStride * i + b.materialOffset, sizeof(ObjectMaterial) * objectscount);
+        write(shadowSets[i], 0, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
+        write(shadowSets[i], 1, shadows.Draws(), 0, sizeof(DrawIndexedIndirectCommand) * FShadowMaps::MaxCascades * objectscount);
+        write(shadowSets[i], 2, b.ObjectDataBuffer, b.objectStride * i + b.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
+        write(shadowSets[i], 7, b.ObjectDataBuffer, b.objectStride * i + b.boundsOffset, sizeof(ObjectBounds) * objectscount);
     }
+    lodVertices.Bind(b.vertexBuffers[0]);
 }
 
 void BppEngine::bindDepthPyramid() {
@@ -558,7 +519,7 @@ void BppEngine::bindDepthPyramid() {
 
 void BppEngine::updateObjects(const std::vector<Object>& objects) {
     const size_t count = std::min(objects.size(), objbuffers.objectData.size());
-    for (size_t i = 0; i < count; ++i) objbuffers.objectData[i] = objects[i].data;
+    for (size_t i = 0; i < count; ++i) { objbuffers.objectData[i] = objects[i].data; objbuffers.materials[i] = objects[i].material; }
     markTranslucent(objbuffers.objectData);
     if (count) objbuffers.objectsPending.fill(true);
 }
@@ -570,6 +531,7 @@ void BppEngine::beginFrame(VkCommandBuffer commands, uint32_t frame) {
     uploader.Begin(frame);
     applyMeshChanges(commands);
     updateTextures(commands, frame);
+    refreshLods();
     objbuffers.Flush(device, phyDevice, frame);
 }
 
@@ -584,6 +546,8 @@ VkCommandBuffer BppEngine::recordCulling(uint32_t frame, const CullingView& view
         gpuProfiler.Begin(cmd, frame, FGpuProfiler::Culling);
         lastView = view;
         CullingView constants = view;
+        // A picture with fewer pixels needs fewer triangles.
+        if (aaMode == EAntiAliasingMode::Scene) constants.pixelsPerUnit *= std::min(1.f, targets.Scale());
         constants.objects = objectscount | (occlusion.IsActive() ? 1u << 31 : 0);
         // Commands and state are shared by all frames, so the previous frame has to finish its draws.
         VkMemoryBarrier previous{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -617,18 +581,21 @@ bool BppEngine::reloadShaders() {
         {"src/shaders/shader.vert", shaderc_vertex_shader}, {"src/shaders/shader.frag", shaderc_fragment_shader},
         {"src/shaders/shader_hud.vert", shaderc_vertex_shader}, {"src/shaders/shader_hud.frag", shaderc_fragment_shader},
         {"src/shaders/compute.comp", shaderc_compute_shader}, {"src/shaders/occlusion.comp", shaderc_compute_shader}, {"src/shaders/depth_pyramid.comp", shaderc_compute_shader},
+        {"src/shaders/scene_output.vert", shaderc_vertex_shader}, {"src/shaders/scene_output.frag", shaderc_fragment_shader},
+        {"src/shaders/shadow.vert", shaderc_vertex_shader}, {"src/shaders/shadow_cull.comp", shaderc_compute_shader}, {"src/shaders/particle.vert", shaderc_vertex_shader}, {"src/shaders/particle.frag", shaderc_fragment_shader}, {"src/shaders/sky.vert", shaderc_vertex_shader}, {"src/shaders/sky.frag", shaderc_fragment_shader},
         {"src/shaders/overlay.vert", shaderc_vertex_shader}, {"src/shaders/overlay.frag", shaderc_fragment_shader}};
     // The results are cached, so creating the pipelines does not compile them again.
     for (const auto& shader : shaders) if (Shejdercompile(NwxReadFile(shader.path), shader.kind, shader.path).empty()) return false;
     vkDeviceWaitIdle(device);
     overlay.ResetPipelines(device);
-    for (auto* pipeline : {&graphicsPipeline, &hudPipeline, &computePipeline}) { vkDestroyPipeline(device, *pipeline, nullptr); *pipeline = VK_NULL_HANDLE; }
-    for (auto* layout : {&graphicspipelineLayout, &hudPipelineLayout, &computePipelineLayout}) { vkDestroyPipelineLayout(device, *layout, nullptr); *layout = VK_NULL_HANDLE; }
+    destroyScenePipelines();
+    for (auto* pipeline : {&hudPipeline, &computePipeline}) { vkDestroyPipeline(device, *pipeline, nullptr); *pipeline = VK_NULL_HANDLE; }
+    for (auto* layout : {&hudPipelineLayout, &computePipelineLayout}) { vkDestroyPipelineLayout(device, *layout, nullptr); *layout = VK_NULL_HANDLE; }
     // The layout of the descriptor sets stays, because existing sets may only be changed as long as it exists.
     createGraphicsPipeline();
     createHudPipeline();
     createComputePipeline();
-    return true;
+    return aaMode == EAntiAliasingMode::MSAA || targets.CreatePipeline();
 }
 
 // end public
@@ -793,6 +760,11 @@ void BppEngine::createLogicalDevice() {
     standardFeatures.samplerAnisotropy = VK_TRUE; 
     standardFeatures.textureCompressionBC = VK_TRUE;
     standardFeatures.multiDrawIndirect = VK_TRUE;
+    // Shadow maps keep objects between the sun and the part of the scene they cover.
+    VkPhysicalDeviceFeatures supportedFeatures{};
+    vkGetPhysicalDeviceFeatures(phyDevice, &supportedFeatures);
+    standardFeatures.depthClamp = supportedFeatures.depthClamp;
+    standardFeatures.drawIndirectFirstInstance = VK_TRUE; // smooth levels of detail, see compute.comp
 
     // Enable Vulkan 1.1 shader features used by the SPIR-V modules.
     VkPhysicalDeviceVulkan11Features features11{};
@@ -939,6 +911,17 @@ void BppEngine::createSwapChain() {
     vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);
     swapChainImages.resize(imageCount);
     vkGetSwapchainImagesKHR(device, swapChain, &imageCount, swapChainImages.data());
+    // A frame fence covers submission only. Reacquiring the same image
+    // orders the next signal after presentation consumed its previous wait.
+    renderFinishedSemaphores.resize(swapChainImages.size(), VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (auto& semaphore : renderFinishedSemaphores) {
+        if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS) {
+            semaphore = VK_NULL_HANDLE;
+            cleanupSwapChain();
+            throw std::runtime_error("Failed to create swapchain presentation semaphore");
+        }
+    }
     swapChainImageFormat = surfaceFormat.format;
     swapChainExtent = extent;
 }
@@ -986,66 +969,6 @@ VkFormat BppEngine::findSupportedFormat(const std::vector<VkFormat>& candidates,
     return VK_FORMAT_UNDEFINED;
 }
 
-void BppEngine::createRenderPass() {
-    // Describe the color/depth attachments and the graphics subpass that writes
-    // them. Attachment layouts and dependencies define how this pass interacts
-    // with surrounding GPU work.
-    VkAttachmentDescription colorAttachment{};
-    colorAttachment.format = swapChainImageFormat;
-    colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-
-    VkAttachmentReference colorAttachmentRef{};
-    colorAttachmentRef.attachment = 0;
-    colorAttachmentRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-    VkAttachmentDescription depthAttachment{};
-    depthAttachment.format = findSupportedFormat({VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT}, VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-    depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    depthAttachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-    VkAttachmentReference depthAttachmentRef{};
-    depthAttachmentRef.attachment = 1;
-    depthAttachmentRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorAttachmentRef;
-    subpass.pDepthStencilAttachment = &depthAttachmentRef;
-
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass = 0;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-
-    std::array<VkAttachmentDescription, 2> attachments = {colorAttachment, depthAttachment};
-    VkRenderPassCreateInfo renderPassInfo{};
-    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    renderPassInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
-    renderPassInfo.pAttachments = attachments.data();
-    renderPassInfo.subpassCount = 1;
-    renderPassInfo.pSubpasses = &subpass;
-    renderPassInfo.dependencyCount = 1;
-    renderPassInfo.pDependencies = &dependency;
-
-    if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass) != VK_SUCCESS) {
-        LOG_ERR("failed to create render pass!");
-    }
-}
 
 void BppEngine::createDescriptorSetLayout() {
     // Declare the shader-visible resources: per-frame uniforms, object data,
@@ -1110,88 +1033,8 @@ void BppEngine::createCommandPool() {
 
 
 
-void BppEngine::createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory) {
-    // Allocate an image with the requested GPU usage, then bind a compatible
-    // memory type selected from the physical device's memory properties.
-    VkImageCreateInfo imageInfo{};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.extent.width = width;
-    imageInfo.extent.height = height;
-    imageInfo.extent.depth = 1;
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.format = format;
-    imageInfo.tiling = tiling;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    imageInfo.usage = usage;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device, &imageInfo, nullptr, &image) != VK_SUCCESS) {
-        LOG_ERR("failed to create image!");
-    }
 
-    VkMemoryRequirements memRequirements;
-    vkGetImageMemoryRequirements(device, image, &memRequirements);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memRequirements.size;
-    allocInfo.memoryTypeIndex = UINT32_MAX; // Initialize to an invalid value
-
-    VkPhysicalDeviceMemoryProperties memProperties;
-    vkGetPhysicalDeviceMemoryProperties(phyDevice, &memProperties);
-
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            allocInfo.memoryTypeIndex = i;
-            break;
-        }
-    }
-
-    if (allocInfo.memoryTypeIndex == UINT32_MAX){
-        LOG_ERR("failed to find suitable memory type!");
-    }
-
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &imageMemory) != VK_SUCCESS) {
-        LOG_ERR("failed to allocate image memory!");
-    }
-
-    vkBindImageMemory(device, image, imageMemory, 0);
-}
-
-VkImageView BppEngine::createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspectFlags) {
-    // An image view exposes the selected image subresources to descriptors and
-    // render passes without changing the underlying image allocation.
-    VkImageViewCreateInfo viewInfo{};
-    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    viewInfo.image = image;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = format;
-    viewInfo.subresourceRange.aspectMask = aspectFlags;
-    viewInfo.subresourceRange.baseMipLevel = 0;
-    viewInfo.subresourceRange.levelCount = 1;
-    viewInfo.subresourceRange.baseArrayLayer = 0;
-    viewInfo.subresourceRange.layerCount = 1;
-
-    VkImageView imageView;
-    if (vkCreateImageView(device, &viewInfo, nullptr, &imageView) != VK_SUCCESS) {
-        LOG_ERR("failed to create image view!");
-    }
-
-    return imageView;
-}
-
-void BppEngine::createDepthResources() {
-    // Depth is stored in a device-local image matching the current swapchain extent.
-    VkFormat depthFormat = findSupportedFormat({VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
-    VK_IMAGE_TILING_OPTIMAL,
-    VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-        
-    createImage(swapChainExtent.width, swapChainExtent.height, depthFormat, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, depthImage, depthImageMemory);
-    depthImageView = createImageView(depthImage, depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT);
-}
 
 void BppEngine::createTransferCommandPool() {
     // This pool allocates short-lived command buffers for upload operations on
@@ -1209,70 +1052,6 @@ void BppEngine::createTransferCommandPool() {
     }
 }
 
-uint32_t BppEngine::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory) {
-    if (size == 0) size = 4; // Vulkan requires a non-zero allocation size.
-    buffer = VK_NULL_HANDLE;
-    bufferMemory = VK_NULL_HANDLE;
-
-    VkBufferCreateInfo bufferInfo{};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = size;
-    bufferInfo.usage = usage;
-
-    QueueFamilyIndices indices = findQueueFamilies(phyDevice);
-    uint32_t queueFamilyIndices[2] = {0, 0};
-    if (indices.graphicsFamily.has_value() && indices.transferFamily.has_value() &&
-        indices.graphicsFamily.value() != indices.transferFamily.value()) {
-        queueFamilyIndices[0] = indices.graphicsFamily.value();
-        queueFamilyIndices[1] = indices.transferFamily.value();
-        bufferInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
-        bufferInfo.queueFamilyIndexCount = 2;
-        bufferInfo.pQueueFamilyIndices = queueFamilyIndices;
-    } else {
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    }
-
-    if (vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS) {
-        return BUFFOR_CREATE_ERROR;
-    }
-
-    VkMemoryRequirements memRequirements{};
-    vkGetBufferMemoryRequirements(device, buffer, &memRequirements);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memRequirements.size;
-    allocInfo.memoryTypeIndex = UINT32_MAX;
-
-    VkPhysicalDeviceMemoryProperties memProperties{};
-    vkGetPhysicalDeviceMemoryProperties(phyDevice, &memProperties);
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
-        if ((memRequirements.memoryTypeBits & (1u << i)) != 0 &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            allocInfo.memoryTypeIndex = i;
-            break;
-        }
-    }
-
-    if (allocInfo.memoryTypeIndex == UINT32_MAX) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_PROPERTIS_ERROR;
-    }
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &bufferMemory) != VK_SUCCESS) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_ALLOCATE_ERROR;
-    }
-    if (vkBindBufferMemory(device, buffer, bufferMemory, 0) != VK_SUCCESS) {
-        vkFreeMemory(device, bufferMemory, nullptr);
-        vkDestroyBuffer(device, buffer, nullptr);
-        bufferMemory = VK_NULL_HANDLE;
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_CREATE_ERROR;
-    }
-    return BUFFOR_SUCES_PASS;
-}
 
 void BppEngine::createUniformBuffers() {
     // Keep one persistently mapped uniform buffer per frame in flight so the CPU
@@ -1287,7 +1066,7 @@ void BppEngine::createUniformBuffers() {
         const uint32_t result = createBuffer(bufferSize,
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            uniformBuffers[i], uniformBuffersMemory[i]);
+            uniformBuffers[i], uniformBuffersMemory[i], device, phyDevice);
         if (result != BUFFOR_SUCES_PASS ||
             vkMapMemory(device, uniformBuffersMemory[i], 0, bufferSize, 0,
                         &uniformBuffersMapped[i]) != VK_SUCCESS) {
@@ -1301,17 +1080,17 @@ void BppEngine::createDescriptorPool() {
     // the bindless texture arrays, and the compute set.
     std::array<VkDescriptorPoolSize, 3> poolSizes{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSizes[0].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 2;
+    poolSizes[0].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 3;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[1].descriptorCount = static_cast<uint32_t>((maxTextureCount + 1) * MAX_FRAMES_IN_FLIGHT); // and the depth pyramid
+    poolSizes[1].descriptorCount = static_cast<uint32_t>((maxTextureCount + 3) * MAX_FRAMES_IN_FLIGHT); // and depth pyramid and shadow map
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 7; // object data for graphics; object data, commands, levels, state, counters and boxes for culling
+    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 14; // object data and materials for graphics; object data, commands, levels, state, counters and boxes for both kinds of culling
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());;
     poolInfo.pPoolSizes = poolSizes.data();
-    poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 2; // A graphics and a compute set per frame.
+    poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 4; // Two graphics sets and two compute sets per frame.
 
     if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
         LOG_ERR("failed to create descriptor pool!");
@@ -1326,8 +1105,8 @@ void BppEngine::submitGeometry(VkDeviceSize vertices,VkDeviceSize indices,VkDevi
     if(indices)vkCmdCopyBuffer(cmd,objbuffers.staging,objbuffers.indexBuffers[0],1,&i);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT;
-    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+    barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
         0,1,&barrier,0,nullptr,0,nullptr);
     endSingleTimeCommands(cmd);
 }
@@ -1517,13 +1296,13 @@ void BppEngine::createDescriptorSets() {
     if (vkAllocateDescriptorSets(device, &computeAllocInfo, computeDescriptorSets.data()) != VK_SUCCESS) {
         LOG_ERR("failed to allocate compute descriptor sets!");
     }
+    createLightSets();
     bindSceneData();
     bindDepthPyramid();
 }
 
 void BppEngine::createFramebuffers() {
-    // FXAA owns the scene and swapchain framebuffers. The engine only needs
-    // one recorded command buffer per swapchain image.
+    // FSceneTargets owns the framebuffers. The engine only needs one recorded command buffer per swapchain image.
     commandBuffers.resize(swapChainImageViews.size());
 
     VkCommandBufferAllocateInfo allocInfo{};
@@ -1540,11 +1319,10 @@ void BppEngine::createFramebuffers() {
 }
 
 void BppEngine::createSyncObjects() {
-    // Per-frame semaphores coordinate acquire/submit/present; fences prevent
+    // Per-frame semaphores coordinate acquire and submit. Fences prevent
     // the CPU from reusing a frame slot while its GPU work is still in flight.
     imageAvailableSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
     inFlightFences.resize(MAX_FRAMES_IN_FLIGHT);
-    renderFinishedSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
 
     VkSemaphoreCreateInfo semaphoreInfo{};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -1555,8 +1333,7 @@ void BppEngine::createSyncObjects() {
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailableSemaphores[i]) != VK_SUCCESS ||
-            vkCreateFence(device, &fenceInfo, nullptr, &inFlightFences[i]) != VK_SUCCESS ||
-            vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]) != VK_SUCCESS) {
+            vkCreateFence(device, &fenceInfo, nullptr, &inFlightFences[i]) != VK_SUCCESS) {
                 LOG_ERR("failed to create frame synchronization objects!");
         }
     }
@@ -1573,34 +1350,21 @@ void BppEngine::cleanupSwapChain() {
         commandBuffers.clear();
     }
 
-    for (VkFramebuffer& framebuffer : swapChainFramebuffers) {
-        if (framebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, framebuffer, nullptr);
-    }
-    swapChainFramebuffers.clear();
-
     for (VkImageView& imageView : swapChainImageViews) {
         if (imageView != VK_NULL_HANDLE) vkDestroyImageView(device, imageView, nullptr);
     }
     swapChainImageViews.clear();
     swapChainImages.clear();
+    for (auto semaphore : renderFinishedSemaphores) {
+        if (semaphore) vkDestroySemaphore(device, semaphore, nullptr);
+    }
+    renderFinishedSemaphores.clear();
 
     if (swapChain != VK_NULL_HANDLE) {
         vkDestroySwapchainKHR(device, swapChain, nullptr);
         swapChain = VK_NULL_HANDLE;
     }
 
-    if (depthImageView != VK_NULL_HANDLE) {
-        vkDestroyImageView(device, depthImageView, nullptr);
-        depthImageView = VK_NULL_HANDLE;
-    }
-    if (depthImage != VK_NULL_HANDLE) {
-        vkDestroyImage(device, depthImage, nullptr);
-        depthImage = VK_NULL_HANDLE;
-    }
-    if (depthImageMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, depthImageMemory, nullptr);
-        depthImageMemory = VK_NULL_HANDLE;
-    }
 }
 
 void BppEngine::cleanup() {
@@ -1610,12 +1374,12 @@ void BppEngine::cleanup() {
     cleanupSwapChain();
     BPP::SetTextMeasure(nullptr, nullptr);
     BPP::Slate::SetTextureResolver(nullptr, nullptr);
+    FAssets::Get().SetTextureLoader({});
     BPP::DestroyFontAtlas(hudFontAtlas);
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         vkDestroySemaphore(device, imageAvailableSemaphores[i], nullptr);
         vkDestroyFence(device, inFlightFences[i], nullptr);
-        vkDestroySemaphore(device, renderFinishedSemaphores[i], nullptr);
     }
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -1645,6 +1409,8 @@ void BppEngine::cleanup() {
     }
 
     overlay.Destroy(device);
+    particles.Destroy(device);
+    lodVertices.Destroy();
     meshLibrary.Clear();
     geometry = {};
     textures.Destroy();
@@ -1667,14 +1433,13 @@ void BppEngine::cleanup() {
 
     if (hudPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, hudPipeline, nullptr);
     if (hudPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, hudPipelineLayout, nullptr);
-    vkDestroyPipeline(device, graphicsPipeline, nullptr);
-    vkDestroyPipelineLayout(device, graphicspipelineLayout, nullptr);
+    destroyScenePipelines();
+    shadows.Destroy();
+    vkDestroyDescriptorSetLayout(device, lightSetLayout, nullptr);
 
     vkDestroyPipeline(device, computePipeline, nullptr);
     vkDestroyPipelineLayout(device, computePipelineLayout, nullptr);
     vkDestroyDescriptorSetLayout(device, computeDescriptorSetLayout, nullptr);
-
-    vkDestroyRenderPass(device, renderPass, nullptr);
 
     for(int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         vkFreeCommandBuffers(device, commandPool, 1, &computeCmdBuffers[i]);
@@ -1682,7 +1447,7 @@ void BppEngine::cleanup() {
 
     vkDestroyCommandPool(device, commandPool, nullptr);
 
-    fxaaDestroy(fxaa, device);
+    targets.Destroy();
     msaaDestroy(msaa, device);
 
     vkDestroyDevice(device, nullptr);

@@ -4,7 +4,9 @@
 namespace BPP {
 void UserWidget::RebuildTree(){
     if(live){
+        const bool game=live->Game;
         *live=Slate::SLayer(Content,this,live->ZOrder);
+        live->Game=game;
         viewport->Invalidate();
     }
     tree.AllWidgets.empty();
@@ -44,6 +46,7 @@ Slate::SLayer* UserWidget::AddToViewport(Viewport& target,int32_t z){
     }
     RemoveFromParent();
     live=std::move(instance);
+    live->Game=!bToolPage&&target.draw.gameArea.Width>0;
     viewport=&target;target.layers.push_back(this);target.Rebuild();
     target.Tick(-1);
     return live.get();
@@ -84,7 +87,16 @@ void Viewport::Tick(float seconds){
 }
 Viewport& Viewport::Get(){static Viewport instance;return instance;}
 Viewport::~Viewport(){Clear();}
+void Viewport::SetGameArea(FRect area){
+    auto& old=draw.gameArea;
+    if(old.X==area.X&&old.Y==area.Y&&old.Width==area.Width&&old.Height==area.Height)return;
+    old=area;
+    ++Revision;
+}
 void Viewport::Clear(){while(!layers.empty())layers.back()->RemoveFromParent();}
+void Viewport::ClearGame(){
+    for(size_t i=layers.size();i-->0;)if(i<layers.size()&&layers[i]->live->Game)layers[i]->RemoveFromParent();
+}
 namespace {
 Button* HitButton(const Slate::SLayer& layer,size_t index,FRect r,FVector2D point,uint32_t first,uint32_t last){
     auto& node=layer.nodes[index];

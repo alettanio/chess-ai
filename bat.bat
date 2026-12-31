@@ -50,8 +50,8 @@ set REBUILD=0
 set GENERATE=0
 for %%A in (%CHOICE%) do (
     set KNOWN=0
-    if "%%A"=="0" set "TARGETS=!TARGETS! app hudeditor" & set KNOWN=1
-    if "%%A"=="1" set "TARGETS=!TARGETS! Core PWidget Slate TextureEngine Engine Physichs SceneEditor" & set KNOWN=1
+    if "%%A"=="0" set "TARGETS=!TARGETS! app hudeditor Game" & set KNOWN=1
+    if "%%A"=="1" set "TARGETS=!TARGETS! Core PWidget Slate TextureEngine Engine Physichs SceneEditor Gameplay Game" & set KNOWN=1
     if "%%A"=="2" set "TARGETS=!TARGETS! app" & set KNOWN=1
     if "%%A"=="3" set "TARGETS=!TARGETS! Engine" & set KNOWN=1
     if "%%A"=="4" set "TARGETS=!TARGETS! TextureEngine" & set KNOWN=1
@@ -71,7 +71,7 @@ for %%A in (%CHOICE%) do (
 )
 
 if "%REBUILD%"=="1" (
-    .\BppBuildTool.exe rebuild app hudeditor
+    .\BppBuildTool.exe rebuild app hudeditor Game
     if errorlevel 1 goto cleanup_fail
 )
 if defined TARGETS (
@@ -118,6 +118,8 @@ if not exist BppBuildTool.exe (
     g++ -std=c++17 -O1 -static -Itools !FILES! -o BppBuildTool.exe
     if errorlevel 1 exit /b 1
 )
+rem Podpowiadanie kodu w VS Code potrzebuje tych plikow.
+if not exist .vscode\c_cpp_properties.json .\BppBuildTool.exe vscode >nul 2>nul
 exit /b 0
 
 :cleanup_fail

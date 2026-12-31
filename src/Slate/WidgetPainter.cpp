@@ -60,6 +60,7 @@ void PaintTextBlock(FPainter& p, SWidget& node, FRect r) {
         if (shadow) p.Text(line, w.Font, {x + w.ShadowOffset.X, y + w.ShadowOffset.Y}, ToColor(w.ShadowColorAndOpacity));
         p.Text(line, w.Font, {x, y}, ToColor(w.ColorAndOpacity));
     };
+    if (w.bEllipsis) { p.TextIn(r, text, w.Font, ToColor(w.ColorAndOpacity), w.Justification, true); return; }
     if (!w.bAutoWrapText && w.Justification == 0 && w.LineHeightPercentage == 1) { draw(text, r.X, r.Y); return; }
     float y = r.Y;
     for (const auto& line : WrapText(text, w.Font, w.bAutoWrapText ? r.Width : 0)) {
@@ -89,7 +90,8 @@ void PaintImage(FPainter& p, SWidget& node, FRect r) {
     const auto& resource = w.Brush.ResourceName;
     // The red channel holds the bindless index of a runtime texture.
     if (resource == "editor/texture") { p.TexturedBox(r, uint32_t(std::max(0.0f, color.R)), c); return; }
-    if (resource.size() > 4 && resource.compare(resource.size() - 4, 4, ".bc7") == 0) {
+    // A texture asset or an old file.
+    if ((resource.size() > 4 && resource.compare(resource.size() - 4, 4, ".bc7") == 0) || resource.find(".bppasset") != std::string::npos) {
         const auto texture = s_Resolver ? s_Resolver(resource, s_ResolverData) : UINT32_MAX;
         if (texture != UINT32_MAX) { p.TexturedBox(r, texture, c); return; }
         // The first picture is built before the GPU can load files.
@@ -412,7 +414,7 @@ void PaintItems(FPainter& p, SWidget& node, FRect r) {
             p.Icon({row.X + indent + left, row.Y, size, height}, w.RowIcon(i), ToColor(w.IconColor));
             left += size + 8;
         }
-        p.TextIn({row.X + indent + left, row.Y, row.Width - indent - left - 4, height}, w.RowText(i), font, ToColor(w.ForegroundColor));
+        p.TextIn({row.X + indent + left, row.Y, row.Width - indent - left - 4, height}, w.RowText(i), font, ToColor(w.MutedRows.count(i) ? w.IconColor : w.ForegroundColor));
     }
     if (w.DropRow >= 0) p.Rect({r.X + 2, r.Y + float(w.DropRow) * height - w.ScrollOffset - 1, r.Width - 4, 2}, accent);
     ScrollBar(p, {r.X + r.Width - 9, r.Y + 1, 8, r.Height - 2}, w.ScrollOffset, w.MaxScroll(), r.Height, true);
@@ -436,7 +438,7 @@ FWidgetPainter Inherited(Widget* w) {
     PAINTER_OF(Border, PaintBorder) PAINTER_OF(GridPanel, PaintGrid) PAINTER_OF(HorizontalBox, PaintGrid) PAINTER_OF(ScrollBox, PaintScroll)
     PAINTER_OF(Button, PaintButton) PAINTER_OF(Image, PaintImage) PAINTER_OF(CheckBox, PaintCheckBox) PAINTER_OF(ProgressBar, PaintProgress)
     PAINTER_OF(Slider, PaintSlider) PAINTER_OF(ComboBoxString, PaintCombo) PAINTER_OF(EditableTextBox, PaintEditable) PAINTER_OF(TextBlock, PaintTextBlock)
-    PAINTER_OF(ItemsView, PaintItems)
+    PAINTER_OF(ItemsView, PaintItems) PAINTER_OF(MultiLineEditableTextBox, PaintMultiLine)
 #undef PAINTER_OF
     return nullptr;
 }

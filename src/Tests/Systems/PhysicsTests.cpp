@@ -1,9 +1,11 @@
 // Physics World: tree, queries, capsules, joints and stability. No window is needed.
 #include "Check.hpp"
+#include "Core/Core.h"
 #include "Physichs/AabbTree.hpp"
 #include "Physichs/Physichs.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <cstring>
 #include <random>
 #include <vector>
 using namespace BPP::Physics;
@@ -207,6 +209,105 @@ void Joints() {
     uint32_t broken = 0;
     CHECK(rope.world.BrokenJoints(&broken, 1) == 1 && broken == lineHandle && rope.world.JointCount() == 1);
 }
+/** Stacks, a pile, chains, triggers, a platform and things that are changed from outside while the simulation runs. */
+void Build(Simulation& sim) {
+    std::mt19937 random(3);
+    sim.Add(Shape::Box, Motion::Static, {0, -.5f, 0}, {80, .5f, 80});
+    for (int i = 0; i < 12; ++i) for (int k = 0; k < 4; ++k) sim.Add(Shape::Box, Motion::Dynamic, {i * 3 - 18, .5f + float(k) * 1.01f, -10}, {.5f, .5f, .5f});
+    for (int i = 0; i < 90; ++i) sim.Add(Shape(i % 3), Motion::Dynamic, {float(random() % 40) / 10, 1 + float(random() % 100) / 10, float(random() % 40) / 10}, {.4f, .3f, .4f}, .35f, {float(random() % 360), 0, 0});
+    for (int i = 0; i < 6; ++i) {
+        uint32_t last = 0;
+        for (int k = 0; k < 5; ++k) {
+            const auto part = sim.Add(Shape::Box, Motion::Dynamic, {-20 + float(i) * 4 + float(k) * .6f, 4, 12}, {.25f, .1f, .1f});
+            Joint joint;
+            joint.a = sim.colliders[part].id;
+            joint.anchorA = {-.3f, 0, 0};
+            if (k) { joint.b = sim.colliders[last].id; joint.anchorB = {.3f, 0, 0}; } else joint.anchorB = sim.positions[part] - glm::vec3(.3f, 0, 0);
+            sim.world.AddJoint(joint);
+            last = part;
+        }
+    }
+    const auto zone = sim.Add(Shape::Box, Motion::Static, {0, 1, 0}, {2, 1, 2});
+    sim.bodies[zone].trigger = true;
+    const auto lift = sim.Add(Shape::Box, Motion::Kinematic, {-18, .2f, 0}, {1, .2f, 1});
+    sim.bodies[lift].velocity = {0, .2f, 0};
+    sim.Add(Shape::Box, Motion::Dynamic, {-18, 1, 0}, {.4f, .4f, .4f});
+}
+struct Trace { std::vector<glm::vec3> places; std::vector<uint32_t> contacts; bool operator==(const Trace& o) const { return contacts == o.contacts && places.size() == o.places.size() && !std::memcmp(places.data(), o.places.data(), places.size() * sizeof(glm::vec3)); } };
+Trace Record(const Settings& settings) {
+    Simulation sim;
+    Build(sim);
+    Trace trace;
+    std::vector<Contact> contacts(8192);
+    for (int i = 0; i < 700; ++i) {
+        if (i == 300) sim.positions[5].x += .3f;                            // a script moves a resting box
+        if (i == 350) { sim.positions[0].y -= .25f; }                       // the floor sinks under everything that rests
+        if (i == 450) sim.bodies[9].motion = Motion::Disabled;
+        if (i == 500) sim.bodies[9].motion = Motion::Dynamic;
+        if (i == 520) sim.colliders[20].half *= 1.2f;
+        if (i == 560) { sim.bodies[30].velocity = {0, 6, 0}; sim.bodies[30].sleeping = false; }
+        if (i == 600) std::swap(sim.colliders[14], sim.colliders[60]);      // the order of the scene changes
+        size_t written = 0;
+        sim.world.Step(sim.colliders.data(), sim.colliders.size(), {0, -9.81f, 0}, 1.f / 120, contacts.data(), contacts.size(), &written, &settings);
+        trace.places.insert(trace.places.end(), sim.positions.begin(), sim.positions.end());
+        trace.places.insert(trace.places.end(), sim.rotations.begin(), sim.rotations.end());
+        for (size_t k = 0; k < written; ++k) { uint32_t bits; std::memcpy(&bits, &contacts[k].impulse, 4); trace.contacts.insert(trace.contacts.end(), {contacts[k].a, contacts[k].b, bits}); }
+        for (const auto& body : sim.bodies) trace.contacts.push_back(uint32_t(body.grounded) | uint32_t(body.sleeping) << 1);
+    }
+    return trace;
+}
+void Options() {
+    NwxSetWorkers(4);
+    Settings plain;
+    plain.iterations = 8;
+    const auto expected = Record(plain);
+    auto settings = plain;
+    // Threads and reused contacts change nothing at all, not even the last bit.
+    settings.parallel = NwxParallel;
+    CHECK(Record(settings) == expected);
+    settings.reuseResting = true;
+    CHECK(Record(settings) == expected);
+    settings.parallel = nullptr;
+    CHECK(Record(settings) == expected);
+    // With threads the approximations are repeatable as well.
+    settings.farDistance = 15;
+    settings.sleepScale = 2;
+    settings.freezeDistance = 25;
+    const auto rough = Record(settings);
+    settings.parallel = NwxParallel;
+    CHECK(Record(settings) == rough && !(rough == expected));
+    NwxSetWorkers(0);
+
+    // Stacks far away stand and fall asleep with fewer passes.
+    Simulation stacks;
+    stacks.Add(Shape::Box, Motion::Static, {0, -.5f, 0}, {80, .5f, 80});
+    for (int k = 0; k < 6; ++k) stacks.Add(Shape::Box, Motion::Dynamic, {50, .5f + float(k) * 1.01f, 0}, {.5f, .5f, .5f});
+    auto far_ = plain;
+    far_.farDistance = 20;
+    for (int i = 0; i < 600; ++i) stacks.world.Step(stacks.colliders.data(), stacks.colliders.size(), {0, -9.81f, 0}, 1.f / 120, nullptr, 0, nullptr, &far_);
+    CHECK(stacks.bodies[6].sleeping && glm::length(stacks.positions[6] - glm::vec3(50, 5.5f, 0)) < .1f);
+
+    // A frozen ball hangs in the air and flies on with its old speed. One that is hit moves although it is far away.
+    Simulation frozen;
+    const auto ball = frozen.Add(Shape::Sphere, Motion::Dynamic, {100, 10, 0}, {.5f, .5f, .5f}), target = frozen.Add(Shape::Sphere, Motion::Dynamic, {0, 0, 100}, {.5f, .5f, .5f}), bullet = frozen.Add(Shape::Sphere, Motion::Dynamic, {0, 0, 0}, {.5f, .5f, .5f});
+    frozen.bodies[ball].velocity = {1, 2, 3};
+    frozen.bodies[bullet].velocity = {0, 0, 20};
+    auto cold = plain;
+    cold.freezeDistance = 50;
+    const auto step = [&](int count, glm::vec3 gravity) { for (int i = 0; i < count; ++i) frozen.world.Step(frozen.colliders.data(), 3, gravity, 1.f / 120, nullptr, 0, nullptr, &cold); };
+    step(60, {0, -9.81f, 0});
+    CHECK(frozen.positions[ball] == glm::vec3(100, 10, 0) && frozen.bodies[ball].velocity == glm::vec3(1, 2, 3) && !frozen.bodies[ball].sleeping && frozen.world.Stats().frozen == 2);
+    CHECK(frozen.positions[bullet].z > 9);
+    cold.focus = {100, 0, 0};
+    step(60, {0, 0, 0});
+    CHECK_NEAR(frozen.positions[ball].x, 100.5, .02);
+    cold.focus = {0, 0, 40};
+    frozen.positions[bullet] = {0, 0, 80};
+    frozen.positions[target] = {0, 0, 91};
+    frozen.bodies[bullet].velocity = {0, 0, 40};
+    step(60, {0, 0, 0});
+    CHECK(frozen.positions[target].z > 91);
+}
 void Speed() {
     const auto build = [](Simulation& sim) {
         sim.Add(Shape::Box, Motion::Static, {0, -.5f, 0}, {80, .5f, 80});
@@ -228,6 +329,7 @@ int main() {
     Capsules();
     Stacks();
     Joints();
+    Options();
     Speed();
     return Finish("Physics");
 }

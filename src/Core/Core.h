@@ -77,7 +77,7 @@ BPP_CORE void Nwxinit(WinResult* result = nullptr);
 BPP_CORE void NwxDestroy();
 
 namespace NwxMouseCursor {
-    enum Type { Default, Hand, Crosshair, TextEdit, ResizeAll };
+    enum Type { Default, Hand, Crosshair, TextEdit, ResizeAll, ResizeWidth, ResizeHeight };
 }
 
 struct MappedView {

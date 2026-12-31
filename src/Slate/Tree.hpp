@@ -40,6 +40,8 @@ struct SWidget {
 /** @brief Compile the paint and input hierarchy once per viewport attachment. */
 struct SLayer {
     int32_t ZOrder;
+    /** Page of the running game. It fills the 3D view instead of the window. */
+    bool Game=false;
     std::vector<SWidget> nodes;
     std::vector<size_t> roots;
     explicit SLayer(const HudDraw& hud,UserWidget* owner=nullptr,int32_t z=0):ZOrder(z){

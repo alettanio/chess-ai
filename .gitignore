@@ -17,3 +17,11 @@ Binaries/
 Engine/Config/Studio.json
 Engine/Config/KeyBindings.json
 Engine/Config/HudEditor.json
+Engine/Config/Layout.json
+Engine/Config/Layout.json.damaged
+
+# Written by "BppBuildTool vscode" for the paths of one computer
+.vscode/
+compile_commands.json
+Engine/Saved/
+Engine/Config/Projects.json

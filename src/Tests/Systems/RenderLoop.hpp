@@ -17,6 +17,7 @@ struct FRenderLoop {
     uint32_t frame = 0;
     float lodPixels = 1, minPixels = .5f;
     int lights = 0;     ///< Lamps above the scene, at most 8.
+    UniformBufferObject look;   ///< Sun, sky and fog.
     double cpu = 0;     ///< Average milliseconds of recording and submitting in the last Run.
     double total = 0;   ///< Average milliseconds of whole frames in the last Run.
 
@@ -64,11 +65,11 @@ struct FRenderLoop {
             submit.pWaitDstStageMask = &stage;
             submit.commandBufferCount = 2;
             submit.pCommandBuffers = list;
-            submit.pSignalSemaphores = &engine.renderFinishedSemaphores[frame];
+            submit.pSignalSemaphores = &engine.renderFinishedSemaphores[image];
             vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]);
             VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             present.waitSemaphoreCount = present.swapchainCount = 1;
-            present.pWaitSemaphores = &engine.renderFinishedSemaphores[frame];
+            present.pWaitSemaphores = &engine.renderFinishedSemaphores[image];
             present.pSwapchains = &engine.swapChain;
             present.pImageIndices = &image;
             recording += Clock::now() - recordStart;
@@ -116,18 +117,18 @@ struct FRenderLoop {
         data.append(reinterpret_cast<const char*>(pixels.data()), pixels.size() * 4);
         NwxWriteFile(path, data.data(), data.size());
     }
-private:
-    std::vector<VkFence> images;
     void Resize() {
         vkDeviceWaitIdle(engine.device);
         engine.recswapchain();
         engine.editorViewport.extent = engine.swapChainExtent;
         images.clear();
     }
+private:
+    std::vector<VkFence> images;
     CullingView Prepare() {
         CullingView view;
         const float width = float(engine.editorViewport.extent.width), height = float(engine.editorViewport.extent.height);
-        UniformBufferObject ubo{};
+        UniformBufferObject ubo = look;
         ubo.view = camera.View();
         ubo.proj = camera.Projection(width / height);
         ubo.sceneInfo = {lights, -1, 0, 0};
@@ -135,7 +136,7 @@ private:
             ubo.lightPositionRange[i] = {i * 4 - 14, 8, -i * 6, 80};
             ubo.lightColorPower[i] = {1, 1 - i * .05f, .7f + i * .04f, .5f};
         }
-        std::memcpy(engine.uniformBuffersMapped[frame], &ubo, sizeof ubo);
+        engine.setFrameUniforms(frame, ubo);
         view.lodPixels = lodPixels;
         view.minPixels = minPixels;
         view.pixelsPerUnit = std::abs(ubo.proj[1][1]) * height * .5f;

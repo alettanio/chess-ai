@@ -6,9 +6,10 @@
  *   BppBuildTool clean [target...]  delete outputs produced by this tool
  *   BppBuildTool run app -- --demo  build and start a program
  *   BppBuildTool test [name...]     build and run tests
- *   BppBuildTool list | graph | commands
+ *   BppBuildTool scripts            build only Game.dll, used by the Play button
+ *   BppBuildTool list | graph | commands | vscode
  *
- * Options: -j N, -v, --keep-going, --dry-run, --timing, --no-gpu
+ * Options: -j N, -v, --keep-going, --dry-run, --timing, --no-gpu, --only
  */
 #include "BuildTool/Graph.hpp"
 #include "BuildTool/Process.hpp"
@@ -32,30 +33,35 @@ const char* help =
     "  test        Build and run tests, or only the named ones\n"
     "  list        Show all targets\n"
     "  graph       Print the module graph in Graphviz format\n"
-    "  commands    Write compile_commands.json for code editors\n\n"
+    "  commands    Write compile_commands.json for code editors\n"
+    "  vscode      Set up Visual Studio Code: completion, build tasks and snippets\n"
+    "  scripts     Build only the scripts of a game (Binaries/Game.dll in its folder)\n\n"
     "Options:\n"
     "  --config X  Release (default), Debug or Shipping\n"
     "  -j N        Number of parallel jobs\n"
     "  -v          Show commands and the reason for every action\n"
-    "  --keep-going, --dry-run, --timing, --no-gpu\n";
+    "  --keep-going, --dry-run, --timing, --no-gpu\n"
+    "  --only      Do not look at the modules that the targets use\n"
+    "  --project X Folder or .bppproject file of a game, for scripts and vscode\n";
 
 struct Request {
     std::string command = "build";
     std::vector<std::string> targets, arguments;
     Options options;
-    bool gpu = true, relaunched = false;
+    std::string game;
+    bool gpu = true, relaunched = false, only = false;
 };
-Request ParseArguments(int argc, char** argv) {
-    static const std::set<std::string> commands = {"build", "rebuild", "clean", "run", "test", "list", "graph", "commands", "help"};
+Request ParseArguments(const std::vector<std::string>& given) {
+    static const std::set<std::string> commands = {"build", "rebuild", "clean", "run", "test", "list", "graph", "commands", "vscode", "scripts", "help"};
     Request request;
     bool commandSeen = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string text = argv[i];
+    for (size_t i = 0; i < given.size(); ++i) {
+        const auto& text = given[i];
         auto value = [&]() -> std::string {
-            if (++i >= argc) throw std::runtime_error("error: " + text + " needs a value");
-            return argv[i];
+            if (++i >= given.size()) throw std::runtime_error("error: " + text + " needs a value");
+            return given[i];
         };
-        if (text == "--") { for (++i; i < argc; ++i) request.arguments.push_back(argv[i]); break; }
+        if (text == "--") { for (++i; i < given.size(); ++i) request.arguments.push_back(given[i]); break; }
         if (text == "--config") request.options.profile = value();
         else if (text == "-j") {
             const auto number = value();
@@ -67,6 +73,8 @@ Request ParseArguments(int argc, char** argv) {
         else if (text == "--dry-run") request.options.dryRun = true;
         else if (text == "--timing") request.options.timing = true;
         else if (text == "--no-gpu") request.gpu = false;
+        else if (text == "--project") request.game = value();
+        else if (text == "--only") request.only = true;
         else if (text == "--relaunched") request.relaunched = true;
         else if (text == "--help" || text == "-h") request.command = "help";
         else if (text[0] == '-') throw std::runtime_error("error: Unknown option " + text);
@@ -76,6 +84,19 @@ Request ParseArguments(int argc, char** argv) {
     return request;
 }
 
+/** @brief Two builds at once would write the same files, for example a task of the code editor and the Play button. */
+struct BuildLock {
+    HANDLE mutex = nullptr;
+    void Take() {
+        mutex = CreateMutexW(nullptr, FALSE, (L"BppBuildTool." + tool::fs::path(tool::Hex(tool::Hash(tool::Lower(tool::Slashes(tool::fs::current_path()))))).wstring()).c_str());
+        if (!mutex || WaitForSingleObject(mutex, 0) != WAIT_TIMEOUT) return;
+        std::cout << "Waiting for another build" << std::endl;
+        WaitForSingleObject(mutex, INFINITE);
+    }
+    void Release() { if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); mutex = nullptr; } }
+};
+BuildLock lock;
+
 struct Builder {
     Project& project;
     Request& request;
@@ -84,7 +105,7 @@ struct Builder {
     bool Execute(const std::vector<const Target*>& targets, const std::map<std::string, std::string>& generated, bool database = false) {
         Planner planner(project, request.options);
         auto actions = planner.Plan(targets, generated);
-        if (database) tool::WriteIfChanged("compile_commands.json", planner.CompileCommands(actions));
+        if (database) tool::WriteIfChanged(Database(), planner.CompileCommands(actions));
         Executor executor(project, request.options);
         const auto summary = executor.Run(actions);
         total.executed += summary.executed;
@@ -93,6 +114,19 @@ struct Builder {
         total.warnings += summary.warnings;
         total.seconds += summary.seconds;
         return !summary.failed;
+    }
+    /** @brief List of compiler commands for code editors, in the folder that the user opens there. */
+    std::string Database() const { return (project.gameFolder.empty() ? "" : project.gameFolder + "/") + "compile_commands.json"; }
+    void WriteDatabase(const std::map<std::string, std::string>& generated) {
+        Planner planner(project, request.options);
+        std::vector<const Target*> targets;
+        if (!project.gameFolder.empty()) targets = {&project.Find("Game")};
+        else {
+            std::vector<std::string> all;
+            for (const auto& entry : project.targets) all.push_back(entry.first);
+            targets = project.Closure(all);
+        }
+        tool::WriteIfChanged(Database(), planner.CompileCommands(planner.Plan(targets, generated)));
     }
     /** @brief Build the tools first. Replacing this program requires starting the new copy. */
     bool BuildTools(const std::vector<std::string>& arguments, int& code) {
@@ -109,6 +143,7 @@ struct Builder {
         std::cout << "BppBuildTool was updated, continuing with the new version" << std::endl;
         std::vector<std::string> command{tool::Slashes(tool::fs::absolute("BppBuildTool.exe")), "--relaunched"};
         command.insert(command.end(), arguments.begin(), arguments.end());
+        lock.Release();
         code = RunProcess(command, {}, true).code;
         return false;
     }
@@ -117,7 +152,7 @@ struct Builder {
         std::vector<std::string> command{tool::Slashes(tool::fs::absolute("BppHeaderTool.exe")), "--manifest", project.manifest};
         for (const auto& [name, target] : project.targets) {
             if (target.reflect.empty()) continue;
-            const auto output = project.intermediate + "/generated/" + name + ".generated.cpp";
+            const auto output = project.GeneratedFile(target);
             generated[name] = output;
             command.insert(command.end(), {"--module", name});
             command.insert(command.end(), target.reflect.begin(), target.reflect.end());
@@ -164,7 +199,12 @@ struct Builder {
         std::map<std::string, std::string> generated;
         WriteAssembly();
         if (!Reflect(generated)) return false;
-        return Execute(project.Closure(names), generated, database);
+        // New files appear in the completion of the code editor right away.
+        if (!request.options.dryRun && (!project.gameFolder.empty() || tool::fs::exists(Database()))) WriteDatabase(generated);
+        if (!request.only) return Execute(project.Closure(names), generated, database);
+        std::vector<const Target*> targets;
+        for (const auto& name : names) targets.push_back(&project.Find(name));
+        return Execute(targets, generated, database);
     }
     void Clean(const std::vector<std::string>& names) {
         Planner planner(project, request.options);
@@ -194,6 +234,7 @@ struct Builder {
         std::vector<std::string> build;
         for (const auto* test : tests) build.push_back(test->name);
         if (!Build(build)) return 1;
+        lock.Release();
         // Child processes find engine DLLs through PATH when they run in a fresh directory.
         AddKnownToolFolders({tool::fs::absolute(project.binaryFolder.empty() ? "." : project.binaryFolder).string()});
         std::mutex output;
@@ -240,15 +281,16 @@ void Report(const Summary& summary, bool ok) {
 }
 }
 
-int main(int argc, char** argv) try {
-    std::vector<std::string> raw(argv + 1, argv + argc);
-    auto request = ParseArguments(argc, argv);
+int main() try {
+    const auto raw = tool::Arguments();
+    auto request = ParseArguments(raw);
     if (request.command == "help") { std::cout << help; return 0; }
     wchar_t module[32768]{};
     GetModuleFileNameW(nullptr, module, 32768);
     if (!tool::EnterProject(tool::fs::path(module).parent_path()) && !tool::EnterProject(tool::fs::current_path()))
         throw std::runtime_error("error: BppEngine.project was not found");
     auto project = LoadProject("BppEngine.project");
+    if (!request.game.empty()) UseGameProject(project, request.game);
     for (const auto& entry : project.profiles) if (tool::Lower(entry.first) == tool::Lower(request.options.profile)) request.options.profile = entry.first;
     Builder builder{project, request, {}};
 
@@ -284,18 +326,26 @@ int main(int argc, char** argv) try {
         if (FindProgram(name).empty()) throw std::runtime_error("error: " + name + " was not found. Install it or add its folder to PATH");
 
     int code = 0;
-    if (!builder.BuildTools(raw, code)) return code;
+    if (!request.options.dryRun) lock.Take();
+    if (request.command == "scripts") {
+        // The editor is running, so its own modules are not touched.
+        request.only = true;
+        request.command = "build";
+        request.targets = {"Game"};
+        // A new game can be opened in the code editor right away.
+        if (!project.gameFolder.empty() && !request.options.dryRun && !tool::fs::exists(project.gameFolder + "/.vscode/c_cpp_properties.json")) WriteEditorFiles(project, request.options.profile);
+    }
+    // The engine itself runs in the editor, so a game never builds the tools.
+    if (!project.gameFolder.empty()) request.only = true;
+    if (!request.only && !builder.BuildTools(raw, code)) return code;
     auto names = request.targets.empty() ? project.defaultTargets : request.targets;
-    if (request.command == "commands") {
+    if (request.command == "commands" || request.command == "vscode") {
         std::map<std::string, std::string> generated;
         builder.WriteAssembly();
         if (!builder.Reflect(generated)) return 1;
-        std::vector<const Target*> targets;
-        std::vector<std::string> all;
-        for (const auto& entry : project.targets) all.push_back(entry.first);
-        Planner planner(project, request.options);
-        tool::WriteIfChanged("compile_commands.json", planner.CompileCommands(planner.Plan(project.Closure(all), generated)));
-        std::cout << "Wrote compile_commands.json" << std::endl;
+        builder.WriteDatabase(generated);
+        std::cout << "Wrote " << builder.Database() << std::endl;
+        if (request.command == "vscode") WriteEditorFiles(project, request.options.profile);
         return 0;
     }
     if (request.command == "rebuild") builder.Clean(names);
@@ -311,6 +361,7 @@ int main(int argc, char** argv) try {
     if (request.command == "run") {
         const auto& target = project.Find(names[0]);
         if (target.kind == Kind::SharedLibrary) throw std::runtime_error("error: " + target.name + " is a library and cannot be started");
+        lock.Release();
         std::vector<std::string> command{tool::Slashes(tool::fs::absolute(target.Output()))};
         command.insert(command.end(), request.arguments.begin(), request.arguments.end());
         return RunProcess(command, {}, true).code;

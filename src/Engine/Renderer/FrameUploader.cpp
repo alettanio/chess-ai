@@ -1,5 +1,6 @@
 #include "Engine/Renderer/FrameUploader.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include <algorithm>
 
 void FFrameUploader::Create(VkDevice owner, VkPhysicalDevice physicalDevice, uint32_t frames) {
@@ -39,14 +40,10 @@ FFrameUploader::FPart FFrameUploader::Allocate(VkDeviceSize bytes) {
         if (vkCreateBuffer(device, &info, nullptr, &block.buffer) != VK_SUCCESS) return {};
         VkMemoryRequirements needed{};
         vkGetBufferMemoryRequirements(device, block.buffer, &needed);
-        VkPhysicalDeviceMemoryProperties types{};
-        vkGetPhysicalDeviceMemoryProperties(physical, &types);
         constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = needed.size;
-        allocation.memoryTypeIndex = UINT32_MAX;
-        for (uint32_t i = types.memoryTypeCount; i--;)
-            if (needed.memoryTypeBits >> i & 1 && (types.memoryTypes[i].propertyFlags & wanted) == wanted) allocation.memoryTypeIndex = i;
+        allocation.memoryTypeIndex = FindMemoryType(physical, needed.memoryTypeBits, wanted);
         if (allocation.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device, &allocation, nullptr, &block.memory) != VK_SUCCESS ||
             vkBindBufferMemory(device, block.buffer, block.memory, 0) != VK_SUCCESS || vkMapMemory(device, block.memory, 0, VK_WHOLE_SIZE, 0, &block.map) != VK_SUCCESS) {
             LOG_ERR("no memory for uploads");

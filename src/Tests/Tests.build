@@ -47,7 +47,7 @@ Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
 [physics-tests]
 Type = Test
 Sources = Systems/PhysicsTests.cpp
-Depends = Physichs
+Depends = Physichs, Core
 
 [core-tests]
 Type = Test
@@ -95,4 +95,52 @@ Libraries = user32, kernel32
 Type = Test
 Sources = Systems/TextureTests.cpp
 Depends = TextureEngine, Core
+Libraries = user32, kernel32
+
+[gameplay-tests]
+Type = Test
+Sources = Gameplay/GameplayTests.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Reflect = src/Tests/Gameplay
+Scripts = true
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[area-tests]
+Type = Test
+Sources = Systems/AreaTests.cpp, ../App/AreaTree.cpp
+Depends = PWidget, Core
+Libraries = user32, kernel32, gdi32, winmm
+
+[modifier-tests]
+Type = Test
+Sources = ModifierTests.cpp
+Depends = SceneEditor, Physichs, Engine, Core
+Libraries = user32, kernel32, gdi32, winmm
+
+[lod-tests]
+Type = Test
+Sources = Systems/LodTests.cpp
+Depends = SceneEditor, Physichs, Engine, Core
+FreshDirectory = true
+
+# Times with and without each option: Binaries/Tests/optimization-tests.exe --bench
+[optimization-tests]
+Type = Test
+Sources = Optimization/OptimizationTests.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Reflect = src/Tests/Optimization
+Scripts = true
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[asset-tests]
+Type = Test
+Sources = Systems/AssetTests.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+FreshDirectory = true
+
+[project-tests]
+Type = Test
+Sources = Systems/ProjectTests.cpp, ../App/ScriptFiles.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, PWidget, Core
+FreshDirectory = true
 Libraries = user32, kernel32

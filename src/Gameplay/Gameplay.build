@@ -1,0 +1,20 @@
+# Classes for game code: actors, world, input, timers, saved games.
+[Gameplay]
+Type = SharedLibrary
+Sources = *.cpp, !GameModule.cpp
+Depends = AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Defines = BPP_GAMEPLAY_EXPORTS
+Reflect = src/Gameplay
+Libraries = user32, kernel32, gdi32, winmm
+
+# The scripts in Engine/Content. BPP Studio builds and loads this module when Play is pressed or a script is saved.
+[Game]
+Type = SharedLibrary
+Sources = GameModule.cpp, ../../Engine/Content/**/*.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Reflect = Engine/Content
+Scripts = true
+# Prepared once, so a changed script compiles in about a second.
+PrecompiledHeader = src/Gameplay/Game.hpp
+CompilerFlags = -O1
+Libraries = user32, kernel32, gdi32, winmm

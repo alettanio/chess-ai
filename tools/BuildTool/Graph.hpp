@@ -15,7 +15,8 @@ struct Action {
     std::vector<std::string> inputs;        ///< Explicit inputs. Headers come from the dependency file.
     std::vector<std::string> outputs;
     std::string dependencyFile;
-    std::string responseFile, responseText; ///< Long linker commands go through @file.
+    std::string responseFile, responseText; ///< Text file written before the command, for example long linker arguments.
+    std::string folder;                     ///< The command runs here. Empty is the folder of the engine.
     std::string stagedLibrary, library;     ///< Import library kept untouched while its bytes are the same.
     std::vector<size_t> after;              ///< Actions that must finish first.
     bool link = false;
@@ -61,6 +62,8 @@ private:
     static uint64_t Signature(const Action& action);
     void Save();
 };
+/** @brief Settings, tasks and snippets for Visual Studio Code. Settings of the user are kept. */
+void WriteEditorFiles(const Project& project, const std::string& profile);
 /** @brief Read a make-style dependency file written by GCC. */
 std::vector<std::string> ReadDependencies(const std::string& file);
 }

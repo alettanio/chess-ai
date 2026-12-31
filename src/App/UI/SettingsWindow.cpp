@@ -12,6 +12,7 @@ const char* CategoryIcon(const std::string& name) {
     if (name == "Physics") return Icon::Physics;
     if (name == "Interface") return Icon::Layout;
     if (name == "Performance") return Icon::Speed;
+    if (name == "Optimization") return Icon::Chart;
     return name == KeyBindings ? Icon::Keyboard : Icon::Settings;
 }
 }

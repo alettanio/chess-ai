@@ -1,0 +1,50 @@
+#version 460
+// Chooses the objects of every shadow cascade and their level of detail. An error below one texel cannot be seen.
+struct ObjectData { vec3 position; float radius; vec3 rotation; uint texturePair; vec3 scale; uint selected; };
+struct Command { uint indexCount, instanceCount, firstIndex, vertexOffset, firstInstance; };
+struct MeshLod { uint firstIndex, indexCount; float error; uint vertexOffset; };
+struct ObjectBounds { vec3 low; uint turnsToCamera; vec3 high; uint lod; };     // see compute.comp
+const uint MaxLods = 8;
+layout(std430, set = 0, binding = 0) readonly buffer Objects { ObjectData objects[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Commands { Command commands[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Lods { MeshLod lods[]; };
+layout(std430, set = 0, binding = 7) readonly buffer Bounds { ObjectBounds bounds[]; };
+layout(push_constant) uniform Constants {
+    mat4 matrix;
+    vec4 eye;               // position of the camera, w: 0 when the scene shows only full meshes
+    uint objects, first;    // number of objects, first command of the cascade
+    float size;             // of the map in texels
+} pc;
+layout(local_size_x = 256) in;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.objects) return;
+    ObjectData o = objects[id];
+    vec3 scale = abs(o.scale);
+    float size = max(scale.x, max(scale.y, scale.z)), radius = o.radius * size;
+    vec3 axis = vec3(pc.matrix[0].x, pc.matrix[1].x, pc.matrix[2].x);
+    float perUnit = length(axis), reach = 1.0 + radius * perUnit;
+    vec4 place = pc.matrix * vec4(o.position, 1.0);
+    vec3 deep = vec3(pc.matrix[0].z, pc.matrix[1].z, pc.matrix[2].z);
+    bool translucent = (o.texturePair & 0x80000000u) != 0u && o.texturePair != 0xFFFFFFFFu;
+    bool visible = o.radius >= 0.0 && !translucent && bounds[id].turnsToCamera == 0u && all(lessThan(abs(place.xy), vec2(reach))) && place.z < 1.0 + radius * length(deep);
+    float texels = perUnit * pc.size * 0.5;
+    if (radius * texels < 0.5) visible = false;
+    uint rule = bounds[id].lod, level = 0u, morph = 0u;
+    float away = distance(pc.eye.xyz, o.position), farthest = unpackHalf2x16(rule).y;
+    if (farthest > 0.0 && away > farthest) visible = false;
+    if ((rule & 15u) != 0u) level = (rule & 15u) - 1u;
+    else if ((rule & 32u) != 0u && pc.eye.w > 0.5) {
+        // Levels at chosen distances may be coarse, so the shadow needs the same shape as the object.
+        while (level + 1u < MaxLods && lods[id * MaxLods + level + 1u].error <= away) ++level;
+        if ((rule & 16u) != 0u && level + 1u < MaxLods) {
+            MeshLod now = lods[id * MaxLods + level], next = lods[id * MaxLods + level + 1u];
+            float start = min(1.5, next.error / max(now.error, next.error * 0.1)), left = next.error / max(away, 0.0001);
+            uint way = start > 1.0001 ? uint(clamp((start - left) / (start - 1.0), 0.0, 1.0) * 32767.0 + 0.5) : 0u;
+            if (way != 0u) morph = (next.vertexOffset - now.vertexOffset) / 2u << 15 | way;
+        }
+    } else if ((rule & 32u) == 0u) while (level + 1u < MaxLods && lods[id * MaxLods + level + 1u].error * size * texels <= 1.0) ++level;
+    MeshLod lod = lods[id * MaxLods + level];
+    commands[pc.first + id] = Command(lod.indexCount, visible ? 1u : 0u, lod.firstIndex, lod.vertexOffset, morph);
+}

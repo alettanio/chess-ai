@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/Project.hpp"
 #include "Core/Json.hpp"
 #include "Core/Reflection.hpp"
 #include "Engine/Hud/hud.hpp"
@@ -20,11 +21,11 @@ struct ClassInfo {
     std::vector<std::string> bindings;   ///< Names of widgets that BindWidget properties need.
 };
 /** New widget classes get their C++ files here. */
-constexpr const char* kWidgetCodeFolder = "Engine/Content/UI";
+inline std::string WidgetCodeFolder() { return FProject::Get().Source("UI"); }
 
 /**
  * @brief Functions and classes available to the editor.
- * They come from build/Reflection.json, so the editor lists game code without containing it.
+ * They come from Reflection.json of the project, so the editor lists game code without containing it.
  */
 class FunctionLibrary {
 public:
@@ -65,8 +66,9 @@ public:
         return true;
     }
     /** @brief Read the file again after the project was built. Returns true when the list changed. */
-    bool Refresh(const std::string& path = "build/Reflection.json") {
+    bool Refresh(const std::string& name = FProject::Get().Intermediate("Reflection.json")) {
         std::error_code error;
+        const auto path = std::filesystem::u8path(name);
         const auto written = std::filesystem::last_write_time(path, error);
         if (error || written == stamp) return false;
         std::ifstream file(path, std::ios::binary);

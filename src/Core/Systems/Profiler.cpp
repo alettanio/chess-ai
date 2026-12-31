@@ -18,6 +18,9 @@ struct ThreadLog {
 };
 constexpr size_t MaxCapture = 400000, History = 240;
 thread_local std::shared_ptr<ThreadLog> t_Log;
+struct CounterList { std::mutex guard; std::vector<FStatCounter*> all; };
+/** Never destroyed, because counters of other modules may end later. */
+CounterList& StatCounters() { static auto* list = new CounterList; return *list; }
 }
 
 struct FProfiler::Data {
@@ -39,6 +42,9 @@ struct FProfiler::Data {
         return *t_Log;
     }
 };
+
+FStatCounter::FStatCounter(const char* n, bool t) : name(n), time(t) { auto& list = StatCounters(); std::lock_guard<std::mutex> lock(list.guard); list.all.push_back(this); }
+FStatCounter::~FStatCounter() { auto& list = StatCounters(); std::lock_guard<std::mutex> lock(list.guard); list.all.erase(std::remove(list.all.begin(), list.all.end(), this), list.all.end()); }
 
 FProfiler::FProfiler() : data(new Data) {}
 FProfiler::~FProfiler() { delete data; }
@@ -111,6 +117,12 @@ void FProfiler::BeginFrame() {
         }
     }
     data->stats.swap(next);
+    // Counters of one frame. New code of a script adds a second one with the same name, so they are summed.
+    auto& list = StatCounters();
+    std::lock_guard<std::mutex> inner(list.guard);
+    std::map<std::string, double> sums;
+    for (auto* counter : list.all) { const auto value = counter->value.exchange(0, std::memory_order_relaxed); sums[counter->name] += counter->time ? ToMilliseconds(uint64_t(value)) : double(value); }
+    for (const auto& [name, value] : sums) data->counters[name] = value;
 }
 std::vector<FProfileStat> FProfiler::Stats() const { std::lock_guard<std::mutex> lock(data->guard); return data->stats; }
 std::vector<float> FProfiler::FrameTimes() const { std::lock_guard<std::mutex> lock(data->guard); return {data->frames.begin(), data->frames.end()}; }

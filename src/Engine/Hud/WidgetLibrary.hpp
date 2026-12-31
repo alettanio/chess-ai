@@ -78,8 +78,11 @@ private:
 /**
  * @brief Read a .hud file and all other .hud files in its folder into memory.
  * Every file may contain any number of classes. When two files have the same class, the main file wins.
+ * Pages in Content of the open project follow. A finished game has no main file: an empty name reads only those.
  */
 BPP_ENGINE HResult InitHudFolder(const std::string& mainFile);
+/** Pages of the editor. */
+constexpr const char* MainHudFile = "Engine/assets/hud/hud.hud";
 /** @brief Create a widget by class name. The class comes from memory. */
 BPP_ENGINE std::unique_ptr<UserWidget> CreateWidget(const std::string& className);
 /** @brief Reflected class of a C++ type (Unreal T::StaticClass()). */

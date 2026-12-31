@@ -1,7 +1,10 @@
 #include "App/UI/Windows.hpp"
+#include "Core/Text.hpp"
 #include "App/ScriptFiles.hpp"
 #include "App/UI/ContentTile.hpp"
 #include "App/UI/Icons.hpp"
+#include "AssetTools/AssetTools.hpp"
+#include "Engine/Assets/Assets.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -9,13 +12,8 @@ namespace fs = std::filesystem;
 using namespace BPP;
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 bool Matches(const fs::path& path, const std::string& search) { return Lower(path.filename().u8string()).find(Lower(search)) != std::string::npos; }
-bool IsImage(const fs::path& path) {
-    static const std::string formats = " .png .jpg .jpeg .jpe .jfif .bmp .gif .tga .psd .hdr .pic .pnm .pgm .ppm .dib .tpic ";
-    const auto extension = Lower(path.extension().u8string());
-    return !extension.empty() && formats.find(" " + extension + " ") != std::string::npos;
-}
 }
 
 // ---- Import ----------------------------------------------------------------
@@ -32,7 +30,7 @@ void ImportWindow::Scan() {
         std::error_code ignored;
         if (!Matches(it->path(), SearchBox->Text)) continue;
         if (it->is_directory(ignored)) items.push_back(it->path());
-        else if (IsImage(it->path())) files.push_back(it->path());
+        else if (UAssetTools::CanImport(it->path().u8string())) files.push_back(it->path());
     }
     std::sort(items.begin(), items.end());
     std::sort(files.begin(), files.end());
@@ -46,7 +44,9 @@ void ImportWindow::Scan() {
     for (size_t i = 0; i < items.size(); ++i) {
         const bool directory = i < folders + drives;
         Files->Items.push_back((items[i].has_filename() ? items[i].filename() : items[i]).u8string());
-        Files->ItemIcons.push_back(directory ? Icon::Folder : Icon::Picture);
+        const auto extension = Lower(items[i].extension().u8string());
+        const bool model = extension == ".fbx" || extension == ".obj" || extension == ".gltf" || extension == ".glb" || extension == ".stl";
+        Files->ItemIcons.push_back(directory ? Icon::Folder : model ? Icon::Mesh : extension == ".wav" ? Icon::Sound : Icon::Picture);
     }
     Files->ClearSelection();
     Files->ScrollOffset = 0;
@@ -55,7 +55,7 @@ void ImportWindow::Scan() {
     size_t start = 0;
     while (start < full.size() && MeasureTextWidth((start ? "..." : "") + full.substr(start), PathText->Font) > 428) start = TextEdit::Next(full, start);
     PathText->Text = (start ? "..." : "") + full.substr(start);
-    Notice->Text = error ? "This folder cannot be opened" : "Images: " + std::to_string(files.size()) + ".  Double click to import";
+    Notice->Text = error ? "This folder cannot be opened" : "Models, pictures and sounds: " + std::to_string(files.size()) + ".  Double click to import";
 }
 void ImportWindow::ParentFolder() { folder = folder.parent_path(); SearchBox->Text.clear(); Scan(); Studio().dirty = true; }
 void ImportWindow::SearchChanged(std::string) { Scan(); Studio().dirty = true; }
@@ -66,13 +66,14 @@ void ImportWindow::OpenItem() {
     std::error_code ignored;
     Studio().dirty = true;
     if (fs::is_directory(path, ignored)) { folder = path; SearchBox->Text.clear(); Scan(); return; }
-    try {
-        const auto texture = Studio().ImportFile(path);
-        if (texture.empty()) { Notice->Text = "This image is damaged or has an unknown format"; return; }
-        Studio().Notify("Imported " + texture.filename().u8string(), Slate::ENotification::Success);
-        if (Studio().ApplyTexture(texture)) Close();
-        else Notice->Text = "Imported " + texture.filename().u8string();
-    } catch (const std::exception& error) { Notice->Text = error.what(); }
+    const auto asset = Studio().ImportFile(path);
+    if (asset.empty()) { Notice->Text = "This file cannot be imported"; return; }
+    // The usual next step: a model appears in the scene, a picture on the selected mesh.
+    const auto type = FAssets::TypeOf(FAssets::Get().Find(asset));
+    auto& scene = Studio().scene;
+    const bool mesh = scene.active >= 0 && SceneEditor::IsMesh(scene.components[size_t(scene.active)].kind);
+    Close();
+    if (type == EAssetType::Model || (type == EAssetType::Texture && mesh)) Studio().UseAsset(asset, type);
 }
 
 // ---- Textures --------------------------------------------------------------
@@ -84,13 +85,8 @@ void TextureWindow::NativeTick(float) {
     rebuild = false;
     Tiles->ClearChildren();
     rows.clear();
-    std::error_code error;
-    const fs::path library = "Engine/assets/texture";
-    fs::create_directories(library, error);
     std::vector<fs::path> files;
-    for (fs::directory_iterator it(library, error), end; !error && it != end; it.increment(error))
-        if (Lower(it->path().extension().u8string()) == ".bc7" && Matches(it->path(), SearchBox->Text)) files.push_back(fs::absolute(it->path()));
-    std::sort(files.begin(), files.end());
+    for (const auto& item : FAssets::Get().List(EAssetType::Texture)) if (Matches(fs::u8path(item.File), SearchBox->Text)) files.push_back(fs::absolute(fs::u8path(item.File)));
     for (const auto& file : files) {
         auto tile = CreateWidget<ContentTile>();
         if (!tile || !tile->MissingWidgets.empty()) break;
@@ -118,6 +114,9 @@ void HelpWindow::OnRefresh() {
     add("Mouse", "Alt+Left button", "Select a loop in Edit Mode, with Ctrl a ring");
     add("Mouse", "Drag", "Rectangle in Edit Mode or from an empty place");
     add("Mouse", "0-9 . -", "Exact value while something moves");
+    add("Mouse", "Corner of an area", "Drag inside to split, onto a neighbor to join, with Ctrl to swap");
+    add("Mouse", "Border of an area", "Drag to resize, right button for a menu");
+    add("Mouse", "Header of an area", "Double click maximizes, right button for a menu");
     for (const auto* command : Studio().commands.Ordered()) if (command->Chord.IsValid()) add(command->Category, command->Chord.ToString(), command->Label);
     // Both columns get about the same number of lines.
     size_t total = 0, used = 0;
@@ -135,15 +134,23 @@ void HelpWindow::OnRefresh() {
 void ScriptWindow::Setup(EAction next) {
     action = next;
     const auto& old = Studio().selectedScript;
-    const auto folder = Studio().assetPath.filename().u8string();
-    const char* titles[] = {"New C++ class", "Rename class", "Move class to trash", "New folder"};
-    const char* buttons[] = {"Create", "Rename", "Move to trash", "Create"};
+    const auto folder = (action == EAction::Create ? Studio().ScriptFolder() : Studio().assetPath).filename().u8string();
+    const char* titles[] = {"New C++ class", "Rename class", "Move class to trash", "New folder", "Save level as"};
+    const char* buttons[] = {"Create", "Rename", "Move to trash", "Create", "Save"};
     Title->Text = titles[int(action)];
     ApplyText->Text = buttons[int(action)];
-    Info->Text = action == EAction::Rename ? "New name of " + old : action == EAction::Delete ? old + ".hpp and " + old + ".cpp move to build/Trash" : "Created in " + folder;
+    Info->Text = action == EAction::Rename ? "New name of " + old : action == EAction::Delete ? old + ".hpp and " + old + ".cpp move to the trash of the project" : action == EAction::Level ? "Name of the level. Scripts open it with OpenLevel" : "Created in " + folder;
     Notice->Text.clear();
-    NameBox->Text = action == EAction::Rename ? old : std::string();
+    NameBox->Text = action == EAction::Rename ? old : action == EAction::Level ? Studio().level : std::string();
     SetShown(NameBox, action != EAction::Delete);
+    SetShown(Kind, action == EAction::Create);
+    SetShown(KindInfo, action == EAction::Create);
+    KindChanged();
+}
+void ScriptWindow::KindChanged() {
+    const char* const infos[] = {"Runs on an object. Add it in Details, Scripts, or create it with SpawnActor", "Walks, jumps and has a camera already. Add it to a capsule", "Exists once and starts together with Play", "Page made in HudEditor, shown with CreateWidget and AddToViewport"};
+    KindInfo->Text = infos[std::clamp(Kind->SelectedIndex, 0, 3)];
+    Studio().dirty = true;
 }
 void ScriptWindow::Apply() {
     auto& studio = Studio();
@@ -151,12 +158,26 @@ void ScriptWindow::Apply() {
     studio.dirty = true;
     try {
         if (action != EAction::Delete && name.empty()) throw std::runtime_error("Enter a name");
+        if (action == EAction::Folder || action == EAction::Level)
+            for (const char c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != ' ' && !(c == '/' && action == EAction::Level && &c != &name.front() && &c != &name.back())) throw std::runtime_error("Use letters, digits, spaces, - and _");
+        if (action == EAction::Level) {
+            if (const auto type = FAssets::TypeOf(FProject::Get().Content(name) + BPP::AssetExtension); type != EAssetType::None && type != EAssetType::Scene) throw std::runtime_error("Another asset has this name");
+            else if (type == EAssetType::Scene && name != studio.level) throw std::runtime_error("This level exists already");
+            studio.level = name;
+            studio.SaveScene();
+            Close();
+            return;
+        }
         if (action == EAction::Folder) {
-            if (!ScriptFiles::Writable(studio.assetPath)) throw std::runtime_error("Only Content is writable");
-            for (const char c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != ' ') throw std::runtime_error("Use letters, digits, spaces, - and _");
+            if (!ScriptFiles::Writable(studio.assetPath)) throw std::runtime_error("Only Content and Source of the project can be changed");
             if (!fs::create_directory(studio.assetPath / fs::u8path(name))) throw std::runtime_error("This folder already exists");
-        } else ScriptFiles::Change(studio.assetPath, action == EAction::Create ? std::string() : studio.selectedScript, action == EAction::Delete ? std::string() : name);
-        studio.Notify(action == EAction::Folder ? "Folder created" : action == EAction::Create ? "Class " + name + " created. Build the project to use it" : action == EAction::Rename ? "Class renamed" : "Class moved to build/Trash", Slate::ENotification::Success);
+        } else if (action == EAction::Create) {
+            const auto folder = studio.ScriptFolder();
+            ScriptFiles::CreateClass(folder, name, ScriptFiles::EKind(std::clamp(Kind->SelectedIndex, 0, 3)));
+            OpenInCodeEditor(folder / (name + ".cpp"));
+            if (folder != studio.assetPath) studio.Navigate(folder);
+        } else ScriptFiles::Change(studio.assetPath, studio.selectedScript, action == EAction::Delete ? std::string() : name);
+        studio.Notify(action == EAction::Folder ? "Folder created" : action == EAction::Create ? "Class " + name + " created. It is ready in a moment" : action == EAction::Rename ? "Class renamed" : "Class moved to the trash of the project", Slate::ENotification::Success);
         studio.selectedScript.clear();
         studio.ReloadAssets();
         Close();

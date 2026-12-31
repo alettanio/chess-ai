@@ -1,6 +1,6 @@
 // Edit Mode without a window: conversion, every operation, selection, tools, undo and scene files.
 #include "Systems/Check.hpp"
-#include "App/SceneFile.hpp"
+#include "SceneEditor/SceneFile.hpp"
 #include "SceneEditor/MeshEdit.hpp"
 #include "SceneEditor/MeshEditor.hpp"
 #include "SceneEditor/SceneEditor.hpp"
@@ -880,6 +880,7 @@ void Physics() {
     scene.Initialize(UINT32_MAX);
     scene.Remove(1);
     scene.Add(Primitive::Plane);
+    CHECK(!scene.HasBody(1) && scene.AddBody(1, EBodyKind::Static));   // new objects have no physics
     scene.objects[1].data.position = {0, 0, 0};
     scene.objects[1].data.scale = {20, 1, 20};
     auto mesh = MeshOf(Primitive::Cube);
@@ -956,7 +957,7 @@ void Files() {
     std::ifstream in("build/test-mesh.scene");
     std::string text((std::istreambuf_iterator<char>(in)), {});
     in.close();
-    CHECK(text.rfind("BPP_SCENE_2 ", 0) == 0);
+    CHECK(text.rfind("BPP_SCENE_3 ", 0) == 0);
     auto old = text;
     old.replace(0, 11, "BPP_SCENE_1");
     old.resize(old.find("MESHES"));

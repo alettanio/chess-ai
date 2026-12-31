@@ -35,5 +35,9 @@ public:
     BPP::Button* NewScriptButton = nullptr;
     BppProperty(BindWidget)
     BPP::Button* NewFolderButton = nullptr;
+    BppProperty(BindWidget)
+    BPP::Button* ExportButton = nullptr;
+    BppProperty(BindWidget)
+    BPP::Button* TrashButton = nullptr;
     void OnRefresh() override;
 };

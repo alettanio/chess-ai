@@ -118,14 +118,21 @@ void StudioUI::UpdateOverlay() {
     auto& overlay = engine.overlay;
     const auto size = engine.editorViewport.extent;
     edit.view = {float(std::max(1u, size.width)), float(std::max(1u, size.height))};
-    if (!edit.Active()) { overlay.Clear(); overlayRevision = 0; return; }
+    if (!edit.Active()) {
+        overlayRevision = 0;
+        FFrameHost::UpdateOverlay();
+        return;
+    }
+    shapeRevision = 0;
     if (overlayRevision != edit.Revision()) {
         overlayRevision = edit.Revision();
         edit.Shapes(overlay.shapes);
         overlay.Changed();
     }
     overlay.matrix = edit.OverlayMatrix();
-    overlay.hidden = edit.xray ? .4f : 0.f;
+    // A modifier may cover the cage with its result, for example a thicker shell. It stays faintly visible.
+    const auto& modifiers = scene.components[size_t(edit.Object())].modifiers;
+    overlay.hidden = edit.xray ? .4f : modifiers.empty() ? 0.f : .22f;
 }
 void StudioUI::BeginTool(ETool tool) {
     Begin();
@@ -248,7 +255,8 @@ bool StudioUI::PressViewport(glm::vec2 window) {
         const auto p = Local(window);
         const auto size = engine.editorViewport.extent;
         const int object = scene.Pick(p.x, p.y, float(size.width), float(size.height));
-        scene.Select(object, Held(VK_SHIFT));
+        // Alt takes a single part out of a group.
+        if (Held(VK_MENU)) scene.Select(object, Held(VK_SHIFT)); else scene.SelectGroup(object, Held(VK_SHIFT));
         if (object >= 0 || scene.preview >= 0) return true;
     }
     if (scene.preview >= 0) return false;

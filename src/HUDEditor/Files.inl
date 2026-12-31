@@ -3,17 +3,20 @@ std::string filePath = kDefaultHudSavePath;
 std::vector<std::string> recentFiles;         ///< Newest first.
 static constexpr const char* kPreferences = "Engine/Config/HudEditor.json";
 
-static std::filesystem::path HudFolder() { return std::filesystem::path(kDefaultHudSavePath).parent_path(); }
+/** @brief Folder for new pages: Content/UI of the project. Without a project it is the folder with the pages of the engine. */
+static std::filesystem::path HudFolder() { return FProject::Get().IsOpen() ? std::filesystem::u8path(FProject::Get().Content("UI")) : std::filesystem::path(kDefaultHudSavePath).parent_path(); }
 /** @brief Path relative to the project when the file is inside it, so settings work on other computers. */
 static std::string ProjectPath(const std::filesystem::path& path) {
     std::error_code error;
     const auto relative = std::filesystem::relative(path, error);
     return (error || relative.empty() || *relative.begin() == ".." ? path : relative).generic_string();
 }
-/** @brief The same folder as hud.hud: app.exe loads all classes from there. */
+/** @brief app.exe loads all classes from the folder of hud.hud, and a game from everywhere in its Content. */
 static bool LoadedByGame(const std::string& path) {
     std::error_code error;
-    return std::filesystem::equivalent(std::filesystem::absolute(path).parent_path(), HudFolder(), error);
+    const auto file = std::filesystem::absolute(std::filesystem::u8path(path), error).lexically_normal();
+    if (FProject::Get().IsOpen()) return !file.generic_u8string().rfind(FProject::Get().Content(), 0);
+    return std::filesystem::equivalent(file.parent_path(), HudFolder(), error);
 }
 void RememberFile(const std::string& path) {
     recentFiles.erase(std::remove(recentFiles.begin(), recentFiles.end(), path), recentFiles.end());

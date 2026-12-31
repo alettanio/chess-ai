@@ -1,4 +1,5 @@
 #include "Core/Core.h"
+#include "Core/Assets/Package.hpp"
 #include "TextureEngine/TextureLoader.hpp"
 #include <cassert>
 #include <filesystem>
@@ -21,13 +22,17 @@ int main(){
     assert(IsWindow(second)&&!PeekMessageW(&msg,nullptr,WM_QUIT,WM_QUIT,PM_NOREMOVE));
     NwxDestroyWindow(second);
     fs::create_directories("build/check-bc7");
+    // A picture without a pattern, so every block is different work.
+    FImage image{512,512,{}};
+    for(uint32_t i=0,random=1;i<512*512*4;++i){random=random*1664525u+1013904223u;image.Pixels.push_back(i%4==3?255:uint8_t((i/4%512)/4+(random>>25)));}
+    const auto convert=[&]{BPP::FPackageWriter package;return AddTexture(package,"Picture",image)&&package.Save("build/check-bc7/Picture.bppasset");};
     NwxSetWorkers(0);
-    assert(ConvertAndSaveTextureBC7("huj.png","build/check-bc7"));
-    auto bytes=NwxReadFile("build/check-bc7/huj.bc7");
+    assert(convert());
+    auto bytes=NwxReadFile("build/check-bc7/Picture.bppasset");
     NwxSetWorkers(NwxWorkerLimit()+1);
     assert(NwxWorkers()==NwxWorkerLimit());
-    assert(ConvertAndSaveTextureBC7("huj.png","build/check-bc7"));
-    assert(!bytes.empty()&&bytes==NwxReadFile("build/check-bc7/huj.bc7"));
+    assert(convert());
+    assert(!bytes.empty()&&bytes==NwxReadFile("build/check-bc7/Picture.bppasset"));
     std::cout<<"Two independent windows and BC7 match on "<<NwxWorkers()<<" workers.\n";
     NwxDestroy();
 }

@@ -4,6 +4,8 @@
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/FileWatcher.hpp"
 #include "Core/Systems/Memory.hpp"
+#include "Core/Systems/Parallel.hpp"
+#include "Core/Systems/SpatialGrid.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Core/Systems/TaskGraph.hpp"
 #include "Core/Systems/Timers.hpp"
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <random>
 #include <thread>
 
 namespace {
@@ -194,6 +197,139 @@ void Watcher() {
     CHECK(std::count(changes.begin(), changes.end(), "inner/one.hud") == 1);
     CHECK(!FFileWatcher("build/no-such-folder", [](const std::string&) {}).IsValid());
 }
+void Parallel() {
+    std::vector<double> numbers(100000);
+    std::iota(numbers.begin(), numbers.end(), 1);
+    for (auto& v : numbers) v = 1 / v;
+    double expected = 0;
+    for (const unsigned workers : {0u, 1u, 4u}) {
+        NwxSetWorkers(workers);
+        std::vector<int> visits(10007);
+        ParallelFor(int(visits.size()), [&](int i) { ++visits[size_t(i)]; }, 10);
+        CHECK(std::count(visits.begin(), visits.end(), 1) == 10007);
+        ParallelFor(0, [&](int) { visits[0] = 9; });
+        ParallelFor(-5, [&](int) { visits[0] = 9; });
+        CHECK(visits[0] == 1);
+        // Rounding depends on the order, so equal bits prove that the order is always the same.
+        const double sum = ParallelReduce(int(numbers.size()), 0.0, [&](int i) { return numbers[size_t(i)]; }, [](double a, double b) { return a + b; });
+        if (!workers) expected = sum;
+        CHECK(sum == expected && std::abs(sum - 12.0901) < 1e-3);
+        CHECK(ParallelReduce(1000, false, [](int i) { return i == 777; }, [](bool a, bool b) { return a || b; }, 1) && ParallelReduce(0, 5, [](int) { return 1; }, std::plus<int>()) == 5);
+        // A loop inside of a loop, and an exception that ends one.
+        std::atomic<int> inner{0};
+        ParallelFor(20, [&](int) { ParallelFor(20, [&](int) { ++inner; }, 1); }, 1);
+        CHECK(inner == 400);
+        bool caught = false;
+        try { ParallelFor(1000, [](int i) { if (i == 500) throw std::runtime_error("expected"); }, 1); } catch (const std::runtime_error& e) { caught = std::string(e.what()) == "expected"; }
+        CHECK(caught);
+        // Many short loops in a row: no index may get lost or run twice, and none may hang.
+        std::atomic<int64_t> total{0};
+        for (int round = 0; round < 20000; ++round) NwxFor(unsigned(round % 13), [&](unsigned i) { total += i + 1; });
+        int64_t right = 0;
+        for (int round = 0; round < 20000; ++round) right += int64_t(round % 13) * (round % 13 + 1) / 2;
+        CHECK(total == right);
+        // Loops of several threads wait for each other.
+        std::vector<std::thread> threads;
+        std::atomic<int> shared{0};
+        for (int i = 0; i < 3; ++i) threads.emplace_back([&] { for (int k = 0; k < 500; ++k) NwxFor(7, [&](unsigned) { ++shared; }); });
+        for (auto& thread : threads) thread.join();
+        CHECK(shared == 3 * 500 * 7);
+    }
+    NwxSetWorkers(4);
+    std::vector<float> values(4000000);
+    const auto work = [&](int i) { values[size_t(i)] = std::sin(float(i)) * std::sqrt(float(i)); };
+    const double plain = Milliseconds([&] { for (int i = 0; i < int(values.size()); ++i) work(i); }), threads = Milliseconds([&] { ParallelFor(int(values.size()), work, 4096); });
+    std::cout << "  4 million square roots and sines: " << plain << " ms, ParallelFor " << threads << " ms\n";
+    NwxSetWorkers(0);
+
+    TSpscQueue<std::unique_ptr<int>> queue(100);
+    CHECK(queue.Capacity() == 128 && queue.Num() == 0);
+    for (int i = 0; i < 128; ++i) CHECK(queue.Push(std::make_unique<int>(i)));
+    auto extra = std::make_unique<int>(5);
+    CHECK(!queue.Push(std::move(extra)) && extra && queue.Num() == 128);
+    std::unique_ptr<int> out;
+    for (int i = 0; i < 128; ++i) CHECK(queue.Pop(out) && *out == i);
+    CHECK(!queue.Pop(out));
+    TSpscQueue<uint64_t> numbersQueue(256);
+    constexpr uint64_t many = 2000000;
+    std::thread producer([&] { for (uint64_t i = 0; i < many;) if (numbersQueue.Push(i)) ++i; else std::this_thread::yield(); });
+    bool ordered = true;
+    for (uint64_t i = 0, value = 0; i < many;) if (numbersQueue.Pop(value)) ordered &= value == i++; else std::this_thread::yield();
+    producer.join();
+    CHECK(ordered && numbersQueue.Num() == 0);
+}
+void Containers() {
+    TSoaArray<int, std::string, float> table;
+    for (int i = 0; i < 100; ++i) CHECK(table.Add(i, std::to_string(i), float(i) / 2) == size_t(i));
+    table.RemoveSwap(10);
+    table.RemoveSwap(98);
+    CHECK(table.Num() == 98 && table.Get<0>(10) == 99 && table.Get<1>(10) == "99" && table.Column<2>()[10] == 49.5f && table.Get<0>(97) == 97);
+    table.Clear();
+    CHECK(table.Num() == 0);
+    // Moving bullets that carry other data, as an array of objects and as columns.
+    struct FBullet { glm::vec3 position{0}, velocity{1}; float life = 1; char other[180]{}; };
+    std::vector<FBullet> objects(100000);
+    TSoaArray<glm::vec3, glm::vec3> columns;
+    for (size_t i = 0; i < objects.size(); ++i) columns.Add(glm::vec3(0), glm::vec3(1));
+    const double large = Milliseconds([&] { for (int round = 0; round < 20; ++round) for (auto& bullet : objects) bullet.position += bullet.velocity * .01f; });
+    const double small = Milliseconds([&] { for (int round = 0; round < 20; ++round) { auto* p = columns.Column<0>(); const auto* v = columns.Column<1>(); for (size_t i = 0; i < columns.Num(); ++i) p[i] += v[i] * .01f; } });
+    CHECK(columns.Get<0>(5) == objects[5].position);
+    std::cout << "  2 million movements: objects " << large << " ms, TSoaArray " << small << " ms\n";
+
+    FArena arena;
+    { TArenaVector<int> list(arena); for (int i = 0; i < 1000; ++i) list.push_back(i); CHECK(list[999] == 999 && arena.Capacity() >= 4000); }
+    arena.Reset();
+
+    std::mt19937 random(3);
+    std::uniform_real_distribution<float> where(-60, 60), size(0, 25);
+    FSpatialGrid grid(3);
+    std::vector<glm::vec3> points(3000);
+    std::vector<char> used(points.size());
+    const auto place = [&] { return glm::vec3(where(random), where(random) * .1f, where(random)); };
+    bool exact = true, nearest = true;
+    for (int round = 0; round < 6000; ++round) {
+        const auto id = uint32_t(random() % points.size());
+        if (random() % 8) { points[id] = place(); used[id] = 1; grid.Set(id, points[id]); } else { used[id] = 0; grid.Remove(id); }
+        if (round % 20) continue;
+        const auto center = place();
+        const float radius = size(random);
+        std::vector<uint32_t> found, slow;
+        grid.InRadius(center, radius, [&](uint32_t i, float) { found.push_back(i); });
+        uint32_t best = FSpatialGrid::None;
+        const auto distance = [&](uint32_t i) { const auto way = points[i] - center; return glm::dot(way, way); };
+        for (uint32_t i = 0; i < points.size(); ++i) if (used[i]) {
+            if (distance(i) <= radius * radius) slow.push_back(i);
+            if (i % 3 == 0 && (best == FSpatialGrid::None || distance(i) < distance(best))) best = i;
+        }
+        std::sort(found.begin(), found.end());
+        exact &= found == slow;
+        nearest &= grid.Nearest(center, 1e9f, [](uint32_t i) { return i % 3 == 0; }) == best;
+    }
+    CHECK(exact && nearest && grid.Num() == size_t(std::count(used.begin(), used.end(), 1)));
+    // Places that do not fit into the numbers of a cube.
+    grid.Clear();
+    grid.Set(1, {1e30f, 0, 0});
+    grid.Set(2, {NAN, 0, 0});
+    grid.Set(3, {0, 0, 0});
+    CHECK(grid.Nearest({1, 0, 0}, 100) == 3 && grid.Nearest({1e30f, 0, 0}, 1) == 1 && grid.Num() == 3);
+}
+void Counters() {
+    auto& profiler = FProfiler::Get();
+    const auto count = [] { BPP_COUNT("Test counter", 2); BPP_SCOPE_TIMER("Test time (ms)"); std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+    const auto read = [&](const std::string& name) { for (const auto& [key, value] : profiler.Counters()) if (key == name) return value; return -1.0; };
+    count();
+    profiler.SetEnabled(true);
+    profiler.BeginFrame();
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) threads.emplace_back(count);
+    for (auto& thread : threads) thread.join();
+    profiler.BeginFrame();
+    // Times of all threads are added, and nothing was counted before the profiler was on.
+    CHECK(read("Test counter") == 8 && read("Test time (ms)") >= 8);
+    profiler.BeginFrame();
+    CHECK(read("Test counter") == 0);
+    profiler.SetEnabled(false);
+}
 }
 int main() {
     std::cout << std::unitbuf;
@@ -204,5 +340,8 @@ int main() {
     Console();
     Profiler();
     Watcher();
+    Parallel();
+    Containers();
+    Counters();
     return Finish("Core systems");
 }

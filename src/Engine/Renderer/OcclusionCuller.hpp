@@ -16,9 +16,9 @@ public:
     /** What automatic mode found out about the scene. */
     enum class EDecision : uint8_t { Waiting, Trying, Active };
 
-    void Create(VkDevice device, VkPhysicalDevice physical, VkFormat colorFormat, VkFormat depthFormat, VkPipelineCache cache);
-    /** @brief Replace everything that depends on the size of the window. The GPU must be idle. */
-    void Resize(VkImage depthImage, VkImageView depthView, VkExtent2D extent);
+    void Create(VkDevice device, VkPhysicalDevice physical, VkFormat depthFormat, VkPipelineCache cache);
+    /** @brief Replace everything that depends on the depth image. The GPU must be idle. */
+    void Resize(VkImage depthImage, VkImageView depthView, VkExtent2D extent, bool multisampled = false);
     /** @brief Build the pipelines again. The layout is the one of the culling pass. */
     void CreatePipelines(VkDescriptorSetLayout cullingLayout);
     void Destroy();
@@ -35,11 +35,9 @@ public:
     bool IsActive() const { return active; }
     void Forget() { decision = EDecision::Waiting; frames = 0; }
 
-    VkRenderPass FirstPass() const { return firstPass; }
-    VkRenderPass SecondPass() const { return secondPass; }
     VkImageView Pyramid() const { return pyramidView; }
     VkSampler Sampler() const { return sampler; }
-    /** @brief Commands between both passes: build the pyramid and test all objects. */
+    /** @brief Commands between both passes: build the pyramid and test all objects. The viewport is the used part of the depth image. */
     void Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects);
 private:
     struct FLevel { VkImageView view = VK_NULL_HANDLE; VkDescriptorSet set = VK_NULL_HANDLE; };
@@ -49,12 +47,12 @@ private:
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-    VkRenderPass firstPass = VK_NULL_HANDLE, secondPass = VK_NULL_HANDLE;
+    bool supported = false, multisampled = false;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout reduceLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPipelineLayout reducePipelineLayout = VK_NULL_HANDLE, cullPipelineLayout = VK_NULL_HANDLE;
-    VkPipeline reducePipeline = VK_NULL_HANDLE, cullPipeline = VK_NULL_HANDLE;
+    VkPipeline reducePipeline = VK_NULL_HANDLE, samplesPipeline = VK_NULL_HANDLE, cullPipeline = VK_NULL_HANDLE;
     VkImage depth = VK_NULL_HANDLE, pyramid = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView pyramidView = VK_NULL_HANDLE;

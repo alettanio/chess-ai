@@ -1578,6 +1578,8 @@ public:
     void SetFont(const FSlateFontInfo& InFontInfo);
     /** Wraps at the slot width when enabled. */
     bool bAutoWrapText = false;
+    /** One line that ends with dots when it is wider than its place. */
+    bool bEllipsis = false;
     /** 0 left, 1 center, 2 right. */
     int32_t Justification = 0;
     float LineHeightPercentage = 1.0f;
@@ -1626,6 +1628,7 @@ struct HudDraw {
     std::vector<std::unique_ptr<Widget>> allWidgets; ///< Complete owner storage for all UI nodes.
     std::vector<Widget*> rootWidgets;               ///< Non-owning pointers to top-level root widgets.
     std::vector<uint32_t> widgetIds;
+    FRect gameArea;                                 ///< Place of the pages of the running game.
     HudDraw()=default;
     HudDraw(HudDraw&&)=default;
     HudDraw& operator=(HudDraw&& other) noexcept {
@@ -1729,6 +1732,8 @@ public:
     FSlateColor ForegroundColor{};
     FMargin Padding{};
     int32_t ZOrder=0;
+    /** Page of a tool. It uses the whole window while a game runs in a part of it. */
+    bool bToolPage=false;
     ~UserWidget() override;
     void RebuildTree();
     /** @brief Compile the Slate hierarchy on first attachment and sort it by layer. */
@@ -1772,6 +1777,10 @@ public:
     void Clear();
     HudDraw& Draw(){return draw;}
     size_t Num() const{return layers.size();}
+    /** @brief Pages added from now on belong to the game and fill this area. An empty area ends it. */
+    void SetGameArea(FRect area);
+    /** @brief Remove every page of the game that is still visible. */
+    void ClearGame();
     /** @brief Construct new widgets and tick all of them. Widgets may be added or removed meanwhile. */
     void Tick(float seconds);
     /** @brief Resolve buttons from front to back, including active switcher pages. */

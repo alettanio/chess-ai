@@ -26,12 +26,13 @@ layout(std430, set = 0, binding = 1) buffer IndirectBuffer {
 struct MeshLod {
     uint firstIndex;
     uint indexCount;
-    float error;        // in local units
+    float error;        // in local units, or the distance at which the level begins
     uint vertexOffset;
 };
 const uint MaxLods = 8;
 
-// Eight levels per object, from the full to the simplest mesh. Missing levels repeat the last one.
+// Eight levels per object, from the full to the simplest mesh. Missing levels repeat the last one. With a smooth
+// transition the vertices of a level are followed by as many vertices with their places in the next level.
 layout(std430, set = 0, binding = 2) readonly buffer LodBuffer {
     MeshLod lods[];
 };
@@ -51,7 +52,7 @@ layout(std430, set = 0, binding = 4) buffer StatsBuffer {
 
 struct ObjectBounds {
     vec3 low; uint turnsToCamera;
-    vec3 high; uint padding;
+    vec3 high; uint lod;    // bits 0-3: 1 + forced level, 4: smooth, 5: levels begin at a distance, 16-31: largest distance or 0
 };
 layout(std430, set = 0, binding = 7) readonly buffer BoundsBuffer {
     ObjectBounds bounds[];
@@ -112,19 +113,39 @@ void main() {
     float pixels = camera.pixelsPerUnit / near;
     if (objects[gID].selected == 0u && radius * 2.0 * pixels < camera.minPixels) visible = false;
 
+    uint rule = bounds[gID].lod;
+    float away = distance(camera.position.xyz, center), farthest = unpackHalf2x16(rule).y;
+    if (farthest > 0.0 && away > farthest) visible = false;
+
     // Use the simplest mesh whose error cannot be seen. A simpler mesh than before needs some reserve,
     // so an object at the limit does not change back and forth.
     uint state = states[gID];
     uint level = 0u, safe = 0u;
+    bool smoothly = (rule & 16u) != 0u, byDistance = (rule & 32u) != 0u;
+    float limit = byDistance ? away : camera.lodPixels, reserve = byDistance ? 0.95 : 0.75;
     for (uint i = 1u; i < MaxLods; i++) {
-        float error = lods[gID * MaxLods + i].error * size * pixels;
-        if (error > camera.lodPixels) break;
+        float error = lods[gID * MaxLods + i].error;
+        if (!byDistance) error = error * size * pixels;
+        if (error > limit) break;
         level = i;
-        if (error <= camera.lodPixels * 0.75) safe = i;
+        if (error <= limit * reserve) safe = i;
     }
-    if ((state & 32u) != 0u) level = max(safe, min(level, state & 15u));
+    // A smooth change ends with equal pictures, so it needs no reserve.
+    if (!smoothly && (state & 32u) != 0u) level = max(safe, min(level, state & 15u));
     if (camera.lodPixels <= 0.0) level = 0u;
+    bool forced = (rule & 15u) != 0u;
+    if (forced) level = (rule & 15u) - 1u;
     MeshLod lod = lods[gID * MaxLods + level];
+
+    // The vertices glide on the last third of the way to the next level, or on all of it when the level is short.
+    uint morph = 0u;
+    if (smoothly && !forced && camera.lodPixels > 0.0 && level + 1u < MaxLods) {
+        MeshLod next = lods[gID * MaxLods + level + 1u];
+        float start = min(1.5, next.error / max(lod.error, next.error * 0.1));
+        float left = (byDistance ? next.error : next.error * size * pixels) / limit;    // 1 where the next level begins
+        uint way = start > 1.0001 ? uint(clamp((start - left) / (start - 1.0), 0.0, 1.0) * 32767.0 + 0.5) : 0u;
+        if (way != 0u) morph = (next.vertexOffset - lod.vertexOffset) / 2u << 15 | way;
+    }
 
     // Objects that were hidden in the last frame wait for the occlusion test.
     bool tested = (camera.totalObjects & 0x80000000u) != 0u;
@@ -136,7 +157,7 @@ void main() {
         commands[total * i + gID].indexCount = lod.indexCount;
         commands[total * i + gID].firstIndex = lod.firstIndex;
         commands[total * i + gID].vertexOffset = lod.vertexOffset;
-        commands[total * i + gID].firstInstance = 0u;
+        commands[total * i + gID].firstInstance = morph;     // see shader.vert
     }
     commands[gID].instanceCount = visible && !translucent && !waits ? 1u : 0u;
     commands[total + gID].instanceCount = visible && !translucent && waits ? 1u : 0u;

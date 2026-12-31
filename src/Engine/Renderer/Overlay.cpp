@@ -1,11 +1,11 @@
 #include "Engine/Renderer/Overlay.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
 
-uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory, VkDevice device, VkPhysicalDevice pshydevice);
 
 namespace {
 struct Constants { glm::mat4 matrix; glm::vec2 screen; float strength; };

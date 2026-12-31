@@ -1,4 +1,5 @@
 #include "Core/Systems/Console.hpp"
+#include "Core/Text.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Core/Logger/Logger.hpp"
 #include <algorithm>
@@ -10,7 +11,7 @@
 #include <mutex>
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 std::string Trim(const std::string& text) {
     const auto first = text.find_first_not_of(" \t\r\n");
     return first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
@@ -201,7 +202,7 @@ uint64_t FConsole::OutputRevision() const { std::lock_guard<std::recursive_mutex
 void FConsole::ClearOutput() { std::lock_guard<std::recursive_mutex> lock(data->guard); data->output.clear(); ++data->revision; }
 
 bool FConsole::LoadConfig(const std::string& path) {
-    std::ifstream file(path);
+    std::ifstream file(std::filesystem::u8path(path));
     if (!file) return false;
     std::lock_guard<std::recursive_mutex> lock(data->guard);
     for (std::string line; std::getline(file, line);) {
@@ -220,7 +221,7 @@ bool FConsole::SaveConfig(const std::string& path) const {
     for (const auto& [key, variable] : data->variables) if (variable->Flags() & ConsoleSave) left[key] = variable;
     std::vector<std::string> lines;
     {
-        std::ifstream file(path);
+        std::ifstream file(std::filesystem::u8path(path));
         for (std::string line; std::getline(file, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const auto equals = line.find('=');
@@ -234,15 +235,15 @@ bool FConsole::SaveConfig(const std::string& path) const {
         lines.push_back(variable->Name() + " = " + variable->Value().AsString());
     if (lines.empty()) return true;
     std::error_code error;
-    if (const auto folder = std::filesystem::path(path).parent_path(); !folder.empty()) std::filesystem::create_directories(folder, error);
+    if (const auto folder = std::filesystem::u8path(path).parent_path(); !folder.empty()) std::filesystem::create_directories(folder, error);
     // The old file stays valid until the new one is complete.
     const auto temporary = path + ".tmp";
     {
-        std::ofstream file(temporary, std::ios::binary);
+        std::ofstream file(std::filesystem::u8path(temporary), std::ios::binary);
         for (const auto& line : lines) file << line << "\n";
         if (!file) return false;
     }
-    std::filesystem::rename(temporary, path, error);
+    std::filesystem::rename(std::filesystem::u8path(temporary), std::filesystem::u8path(path), error);
     if (error) LOG_ERR("Cannot save " + path);
     return !error;
 }

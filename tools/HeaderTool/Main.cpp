@@ -28,16 +28,17 @@ int Usage() {
 }
 }
 
-int main(int argc, char** argv) try {
+int main() try {
+    const auto given = tool::Arguments();
     const auto started = std::chrono::steady_clock::now();
     std::vector<Job> jobs;
     std::string manifest;
     bool check = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string option = argv[i];
+    for (size_t i = 0; i < given.size(); ++i) {
+        const auto& option = given[i];
         auto value = [&]() -> std::string {
-            if (++i >= argc) throw std::runtime_error(option + " needs a value");
-            return argv[i];
+            if (++i >= given.size()) throw std::runtime_error(option + " needs a value");
+            return given[i];
         };
         if (option == "--help" || option == "-h") { Usage(); return 0; }
         else if (option == "--root") tool::fs::current_path(value());
@@ -69,7 +70,11 @@ int main(int argc, char** argv) try {
                 if (uht::ParseHeader(file, source, job.module, diagnostics)) job.module.headers.push_back(file);
             }
         }
-        uht::Validate(job.module, diagnostics);
+    }
+    std::vector<const uht::Module*> all;
+    for (const auto& job : jobs) all.push_back(&job.module);
+    for (auto& job : jobs) {
+        uht::Validate(job.module, all, diagnostics);
         for (const auto& info : job.module.classes) {
             ++classes;
             functions += info.functions.size();
@@ -90,7 +95,7 @@ int main(int argc, char** argv) try {
     if (!check) {
         std::vector<uht::Module> modules;
         for (auto& job : jobs) {
-            written += tool::WriteIfChanged(job.output, uht::GenerateSource(job.module, job.output, job.scripts));
+            written += tool::WriteIfChanged(job.output, uht::GenerateSource(job.module, all, job.output, job.scripts));
             modules.push_back(job.module);
         }
         if (!manifest.empty()) written += tool::WriteIfChanged(manifest, uht::GenerateManifest(modules));

@@ -35,7 +35,7 @@ unsigned PageOfRoot(uint32_t id) const {
 /** @brief True when the class is written by hand elsewhere in the project, so the editor must not rename it. */
 static bool IsEngineClass(const std::string& className) {
     const auto* info = GFunctions.FindClass(className);
-    return info && info->file.rfind(kWidgetCodeFolder, 0) != 0;
+    return info && info->file.rfind(WidgetCodeFolder(), 0) != 0;
 }
 /** @brief Valid C++ name that no other page, widget type or engine class uses. */
 std::string UniqueClass(const std::string& text, unsigned ignore = UINT32_MAX) const {
@@ -190,7 +190,7 @@ std::vector<std::string> MissingWidgets(unsigned index) const {
 }
 /** @brief New tabs get a header and a source file, renamed tabs keep the code that was written for them. */
 void WriteClassFiles() {
-    const std::filesystem::path folder = kWidgetCodeFolder;
+    const std::filesystem::path folder = std::filesystem::u8path(WidgetCodeFolder());
     for (const auto& entry : pages) {
         const auto saved = savedClasses.find(entry.RootId);
         const auto old = saved == savedClasses.end() ? std::string() : saved->second;

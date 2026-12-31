@@ -79,6 +79,42 @@ public:
 private:
     bool Active;
 };
+
+/**
+ * @brief Number or time that is added up during a frame and shown in the Statistics editor.
+ *
+ * Unlike BPP_PROFILE_SCOPE it counts on every thread and needs no lock, so it may stand inside of a parallel loop.
+ * A time is the sum of all threads. Nothing is counted while the profiler is off.
+ *
+ *     BPP_COUNT("Enemies updated", 1);
+ *     { BPP_SCOPE_TIMER("Path search (ms)"); FindPath(); }
+ */
+class BPP_CORE FStatCounter {
+public:
+    /** @param name A string literal. Counters with the same name are shown as one. */
+    explicit FStatCounter(const char* name, bool time = false);
+    ~FStatCounter();
+    FStatCounter(const FStatCounter&) = delete;
+    FStatCounter& operator=(const FStatCounter&) = delete;
+    void Add(int64_t amount) { if (FProfiler::Get().IsEnabled()) value.fetch_add(amount, std::memory_order_relaxed); }
+private:
+    friend class FProfiler;
+    const char* name;
+    bool time;
+    std::atomic<int64_t> value{0};
+};
+class FScopeTimer {
+public:
+    explicit FScopeTimer(FStatCounter& counter) : Counter(FProfiler::Get().IsEnabled() ? &counter : nullptr), Start(Counter ? FProfiler::Now() : 0) {}
+    ~FScopeTimer() { if (Counter) Counter->Add(int64_t(FProfiler::Now() - Start)); }
+    FScopeTimer(const FScopeTimer&) = delete;
+    FScopeTimer& operator=(const FScopeTimer&) = delete;
+private:
+    FStatCounter* Counter;
+    uint64_t Start;
+};
+#define BPP_COUNT(name, amount) do { static FStatCounter counter(name); counter.Add(amount); } while (false)
+#define BPP_SCOPE_TIMER(name) static FStatCounter BPP_PROFILE_JOIN(timerCounter, __LINE__)(name, true); const FScopeTimer BPP_PROFILE_JOIN(scopeTimer, __LINE__)(BPP_PROFILE_JOIN(timerCounter, __LINE__))
 #define BPP_PROFILE_JOIN2(a, b) a##b
 #define BPP_PROFILE_JOIN(a, b) BPP_PROFILE_JOIN2(a, b)
 #define BPP_PROFILE_SCOPE(name) const FProfileScope BPP_PROFILE_JOIN(profileScope, __LINE__)(name)

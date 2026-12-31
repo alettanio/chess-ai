@@ -49,6 +49,8 @@ public:
     void CloseAllPopups();
     /** @brief Widget below the position that reacts to the mouse, or null. */
     Widget* WidgetAt(FVector2D position) const;
+    /** @brief Painted rectangle of a widget in window pixels. Empty when it was not painted last time. */
+    FRect GeometryOf(const Widget* widget) const;
 
     /** @brief True once after a change that is not visible yet. Includes animations. */
     bool ConsumeRepaint();

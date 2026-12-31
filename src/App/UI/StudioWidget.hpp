@@ -11,6 +11,7 @@
 BppClass(Category="Studio")
 class StudioWidget : public BPP::UserWidget {
 public:
+    StudioWidget() { bToolPage = true; }
     static StudioUI& Studio() { return *StudioUI::Get(); }
     /** @brief Show the present state of the editor. Never adds or removes widgets. */
     virtual void OnRefresh() {}
@@ -42,7 +43,9 @@ public:
     BppProperty(BindWidget)
     BPP::Border* Frame = nullptr;
     BppFunction(Category="Window")
-    void Close();
+    virtual void Close();
+    /** @brief False keeps the window on the screen. Escape does nothing then. */
+    virtual bool CanClose() const { return true; }
 
     /** Escape closes the window even while one of its controls has the keyboard. */
     BPP::FReply OnKeyDown(const BPP::FKeyEvent& event) override;

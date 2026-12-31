@@ -22,7 +22,7 @@ struct FFileWatcher::Data {
 FFileWatcher::FFileWatcher(const std::string& folder, std::function<void(const std::string&)> changed, bool recursive) : data(new Data) {
     data->changed = std::move(changed);
     data->recursive = recursive;
-    data->folder = CreateFileW(std::filesystem::path(folder).c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    data->folder = CreateFileW(std::filesystem::u8path(folder).c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
     if (data->folder == INVALID_HANDLE_VALUE) return;
     data->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);

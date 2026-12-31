@@ -1,4 +1,5 @@
 #include "Engine/Renderer/CacheFiles.hpp"
+#include "Core/Project.hpp"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -7,7 +8,7 @@
 namespace BPP::Cache {
 namespace fs = std::filesystem;
 namespace {
-constexpr char Folder[] = "build/Cache";
+fs::path Folder() { return fs::u8path(FProject::Get().Cache()); }
 struct Header { uint32_t magic = 0x43505042, version = 1; uint64_t key = 0, bytes = 0, check = 0; };
 
 uint64_t Check(const char* data, size_t bytes) {
@@ -29,7 +30,7 @@ uint64_t Hash(const std::string& text, uint64_t seed) {
     return seed;
 }
 bool Load(const std::string& name, uint64_t key, std::vector<char>& data) {
-    std::ifstream file(fs::path(Folder) / name, std::ios::binary | std::ios::ate);
+    std::ifstream file(Folder() / name, std::ios::binary | std::ios::ate);
     if (!file) return false;
     const auto size = uint64_t(file.tellg());
     Header header;
@@ -43,7 +44,7 @@ bool Load(const std::string& name, uint64_t key, std::vector<char>& data) {
 }
 bool Save(const std::string& name, uint64_t key, const void* data, size_t bytes) {
     std::error_code ec;
-    const auto target = fs::path(Folder) / name;
+    const auto target = Folder() / name;
     fs::create_directories(target.parent_path(), ec);
     auto temporary = target;
     temporary += ".tmp";
@@ -66,7 +67,7 @@ void Trim(const std::string& folder, uint64_t bytes) {
     std::vector<Entry> files;
     uint64_t sum = 0;
     std::error_code ec;
-    for (fs::directory_iterator it(fs::path(Folder) / folder, ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(Folder() / folder, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code ignored;
         if (!it->is_regular_file(ignored)) continue;
         files.push_back({it->path(), it->last_write_time(ignored), it->file_size(ignored)});

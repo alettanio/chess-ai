@@ -72,6 +72,20 @@ private:
     }
 };
 
+/** @brief Lets containers of the standard library use an arena. Memory of a vector that grew is free again only after Reset. */
+template<class T> struct TArenaAllocator {
+    using value_type = T;
+    FArena* Arena;
+    TArenaAllocator(FArena& arena) : Arena(&arena) {}
+    template<class U> TArenaAllocator(const TArenaAllocator<U>& other) : Arena(other.Arena) {}
+    T* allocate(size_t count) { return static_cast<T*>(Arena->Allocate(count * sizeof(T), alignof(T))); }
+    void deallocate(T*, size_t) {}
+    template<class U> bool operator==(const TArenaAllocator<U>& other) const { return Arena == other.Arena; }
+    template<class U> bool operator!=(const TArenaAllocator<U>& other) const { return Arena != other.Arena; }
+};
+/** @brief List that takes its memory from an arena: TArenaVector<AActor*> Near(GetWorld()->GetFrameArena()); */
+template<class T> using TArenaVector = std::vector<T, TArenaAllocator<T>>;
+
 /** @brief Stable reference to a pool object. It stops resolving when the object is removed. */
 struct FHandle {
     uint32_t Index = UINT32_MAX, Generation = 0;

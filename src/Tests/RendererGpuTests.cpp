@@ -1,4 +1,4 @@
-// Level of detail, textures and culling on a real device. "renderer-gpu-tests bench" prints timings of large scenes.
+// Level of detail, its settings, textures and culling on a real device. "renderer-gpu-tests bench" prints timings of large scenes.
 #include "Systems/Check.hpp"
 #include "Systems/RenderLoop.hpp"
 #include "Core/Systems/Console.hpp"
@@ -274,6 +274,113 @@ void Detail(FRenderLoop& loop) {
     }
     CHECK(changes <= 1);
 }
+/** Settings of single objects: fixed levels, distances, limits, and changes that cannot be seen. */
+void LodSettings(FRenderLoop& loop) {
+    auto& engine = loop.engine;
+    auto& camera = loop.camera;
+    camera = {};
+    camera.yaw = .3f; camera.pitch = .2f;
+    const auto at = [&](float distance, int frames = 6) { camera.distance = distance; loop.Run(frames); };
+    std::vector<Object> objects{Ball(80, 120, .04f, {0, 0, 0})};
+    objects.reserve(2);
+    auto& lod = objects[0].lod;
+    lod.method = ELodMethod::AveragePosition;
+    loop.Rebuild(objects);
+    const auto* mesh = engine.drawnMesh(0);
+    CHECK(mesh && mesh->lodCount == MaxMeshLods && !engine.drawnMesh(1));
+    const auto drawn = [&] { return engine.sceneStats.triangles; };
+    const auto level = [&](int i) { return uint64_t(mesh->NumTriangles(uint32_t(i))); };
+    at(3);
+    for (const int forced : {5, 0, 7}) {
+        lod.forcedLevel = forced;
+        CHECK(engine.updateLodSettings(objects));
+        loop.Run(6);
+        CHECK(drawn() == level(forced) && engine.currentLod(0) == forced && engine.sceneStats.lods[size_t(forced)] == 1);
+    }
+    lod.forcedLevel = -1;
+    lod.distance = {5, 10, 20};
+    CHECK(engine.updateLodSettings(objects));
+    for (const auto& [distance, expected] : std::vector<std::pair<float, int>>{{4.9f, 0}, {5.5f, 1}, {9.8f, 1}, {11, 2}, {21.5f, 3}, {43, 4}, {19, 2}, {4.8f, 0}}) {
+        at(distance);
+        CHECK(drawn() == level(expected) && engine.currentLod(0) == expected);
+    }
+    // The level that the processor calculates is the one of the graphics card, also when the error decides.
+    lod.distance = {};
+    CHECK(engine.updateLodSettings(objects));
+    engine.objbuffers.stateChanged = true;
+    for (float distance = 1; distance < 80; distance *= 1.3f) {
+        engine.objbuffers.stateChanged = true;
+        at(distance);
+        CHECK(drawn() == level(engine.currentLod(0)));
+    }
+    // Limits of the distance, of one object and of all of them.
+    lod.maxDrawDistance = 12;
+    objects.push_back(Ball(80, 120, .04f, {1.5f, 0, 0}));
+    CHECK(!engine.updateLodSettings(objects));
+    loop.Rebuild(objects);
+    const auto visible = [&](float distance) { at(distance); return engine.sceneStats.visible; };
+    CHECK(visible(11.5f) == 2 && visible(12.5f) == 1 && engine.currentLod(0) == -1 && engine.currentLod(1) >= 0);
+    Set("r.MaxDrawDistance 20");
+    CHECK(visible(18) == 1 && visible(24) == 0);
+    Set("r.MaxDrawDistance 0");
+    CHECK(visible(24) == 1 && visible(11) == 2);
+    const auto before = drawn();
+    Set("r.LodBias 2");
+    CHECK(visible(11) == 2 && drawn() < before / 2);
+    Set("r.LodBias 0");
+    CHECK(visible(11) == 2 && drawn() == before);
+
+    // The picture right before and right after a change. The first level has so few vertices that it is easy to see.
+    objects.resize(1);
+    for (const auto method : {ELodMethod::AveragePosition, ELodMethod::Collapse}) {
+        double jump[2]{}, way = 0;
+        for (const auto transition : {ELodTransition::Instant, ELodTransition::Smooth}) {
+            lod = {};
+            lod.method = method;
+            lod.transition = transition;
+            lod.share = {.01f};
+            lod.distance = {3};
+            loop.Rebuild(objects);
+            mesh = engine.drawnMesh(0);
+            at(2.9995f);
+            CHECK(drawn() == level(0));
+            const auto closer = loop.Picture();
+            // Without a memory of the last frame the reserve for trembling cameras does not matter.
+            engine.objbuffers.stateChanged = true;
+            at(3.0005f);
+            CHECK(drawn() == level(1));
+            const auto farther = loop.Picture();
+            const bool smooth = transition == ELodTransition::Smooth;
+            jump[smooth] = Compare(closer, farther, 12).share;
+            loop.Save(std::string("build/renderer-test/change-") + (method == ELodMethod::Collapse ? "collapse" : "average") + (smooth ? "-smooth.bmp" : "-instant.bmp"));
+            if (!smooth) continue;
+            // In between every step is small, and at the start of the way the mesh is still the full one.
+            auto last = farther;
+            for (int i = 1; i <= 20; ++i) {
+                at(3 - float(i) * .055f, 4);
+                CHECK(drawn() == level(0));
+                auto now = loop.Picture();
+                way = std::max(way, Compare(last, now, 40).share);
+                if (i == 8) loop.Save(std::string("build/renderer-test/change-") + (method == ELodMethod::Collapse ? "collapse" : "average") + "-half.bmp");
+                last = std::move(now);
+            }
+            at(1.9f);
+            const auto start = loop.Picture();
+            lod.forcedLevel = 0;
+            CHECK(engine.updateLodSettings(objects));
+            loop.Run(6);
+            CHECK(Compare(start, loop.Picture(), 2).share == 0);
+        }
+        std::cout << "  " << (method == ELodMethod::Collapse ? "collapse" : "average") << ": pixels that change with the level, at once " << jump[0] << ", smooth " << jump[1] << ", largest step on the way " << way << "\n";
+        CHECK(jump[1] < jump[0] / 10 && jump[1] < 2e-3);
+    }
+    loop.lodPixels = 0;
+    lod.forcedLevel = -1;
+    CHECK(engine.updateLodSettings(objects));
+    at(8);
+    CHECK(drawn() == level(0) && engine.currentLod(0) == 0);
+    loop.lodPixels = 1;
+}
 void Textures(FRenderLoop& loop) {
     namespace fs = std::filesystem;
     fs::remove_all("build/Cache/textures");
@@ -384,6 +491,180 @@ void Textures(FRenderLoop& loop) {
     loop.Save("build/renderer-test/glass.bmp");
     Set("r.Occlusion 1");
 }
+/** Average error on the pixels that belong to edges of the exact picture. */
+double EdgeError(const std::vector<uint32_t>& exact, const std::vector<uint32_t>& picture, size_t width) {
+    double sum = 0, count = 0;
+    const auto green = [](uint32_t p) { return int(p >> 8 & 255); };
+    for (size_t i = width + 1; i + width + 1 < exact.size(); ++i) {
+        const int m = green(exact[i]);
+        if (std::max({std::abs(m - green(exact[i - 1])), std::abs(m - green(exact[i + 1])), std::abs(m - green(exact[i - width])), std::abs(m - green(exact[i + width]))}) < 12) continue;
+        sum += double(std::pow(m - green(picture[i]), 2));
+        ++count;
+    }
+    return count ? std::sqrt(sum / count) : 0;
+}
+void Edges(FRenderLoop& loop) {
+    // Flat lines that rise slowly show steps best.
+    std::vector<Object> objects;
+    for (int i = 0; i < 5; ++i) { objects.push_back(Box({i * 1.4f - 2.8f, i * .25f - .4f, -i * .5f}, {1, 1, 1})); objects.back().data.rotation = {i * 7.f, 15.f * i + 8, i * 3.f}; }
+    loop.camera = {};
+    loop.camera.target = {0, 0, -1}; loop.camera.yaw = .35f; loop.camera.pitch = .2f; loop.camera.distance = 6;
+    loop.engine.rebuildScene(objects, loop.hud);
+    const size_t width = loop.engine.swapChainExtent.width;
+    const auto shot = [&](const char* name, const std::string& settings) { Set(settings.c_str()); loop.Run(6); loop.Save(std::string("build/renderer-test/aa-") + name + ".bmp"); return loop.Picture(); };
+    const auto exact = shot("exact", "r.RenderScale 2; r.MSAA 8; r.FXAA 0");
+    Set("r.RenderScale 1");
+    std::vector<double> errors;
+    const char* modes[][2]{{"none", "r.MSAA 1; r.FXAA 0"}, {"fxaa", "r.MSAA 1; r.FXAA 1"}, {"fxaa2", "r.MSAA 1; r.FXAA 2"}, {"msaa2", "r.MSAA 2; r.FXAA 0"}, {"msaa4", "r.MSAA 4; r.FXAA 0"},
+                           {"msaa8", "r.MSAA 8; r.FXAA 0"}};
+    for (const auto& mode : modes) {
+        errors.push_back(EdgeError(exact, shot(mode[0], mode[1]), width));
+        std::cout << "  " << std::setw(10) << mode[0] << ": error on edges " << errors.back() << ", scene " << loop.engine.gpuProfiler.Milliseconds(FGpuProfiler::Scene) << " ms\n";
+    }
+    CHECK(errors[1] < errors[0] * .75 && errors[4] < errors[0] * .4 && errors[5] < errors[4]);
+    // Half the resolution shows the same scene, also in a part of the window and with the occlusion test.
+    const auto whole = loop.engine.editorViewport;
+    for (const char* occlusion : {"r.Occlusion 0", "r.Occlusion 2"}) for (const char* samples : {"r.MSAA 1", "r.MSAA 4"}) {
+        Set(occlusion); Set(samples); Set("r.RenderScale 1");
+        loop.engine.editorViewport = {{313, 91}, {1101, 655}};
+        loop.Run(6);
+        const auto full = loop.Picture();
+        Set("r.RenderScale 0.5");
+        loop.Run(6);
+        const auto half = Compare(full, loop.Picture(), 60);
+        std::cout << "  half resolution, " << occlusion << ", " << samples << ": changed pixels " << half.share << "\n";
+        CHECK(half.share < .004 && loop.engine.sceneStats.visible == objects.size());
+        loop.engine.editorViewport = whole;
+    }
+    Set("r.Occlusion 1"); Set("r.RenderScale 1"); Set("r.MSAA 8; r.FXAA 1");
+    // A target that cannot be reached leads to the lowest scale, an easy one back to the full picture.
+    Set("r.DynamicResolution 1; r.TargetFps 500; r.MinRenderScale 0.5");
+    auto city = City();
+    loop.lights = 8;
+    loop.lodPixels = 0;
+    loop.Rebuild(city);
+    loop.camera.target = {0, 0, -40}; loop.camera.pitch = .9f; loop.camera.distance = 60;
+    loop.Run(400);
+    const float low = loop.engine.targets.Scale();
+    const double slow = loop.engine.gpuProfiler.Milliseconds(FGpuProfiler::Scene);
+    Set("r.TargetFps 10");
+    loop.Run(400);
+    std::cout << "  dynamic resolution: scale " << low << " with " << slow << " ms, then " << loop.engine.targets.Scale() << "\n";
+    CHECK(loop.engine.targets.Scale() == 1);
+    Set("r.DynamicResolution 0; r.TargetFps 60");
+    loop.lights = 0;
+    loop.lodPixels = 1;
+}
+void Light(FRenderLoop& loop) {
+    // Every point of a slice of the view has to lie inside of its map, and so has everything between it and the sun.
+    for (const bool ortho : {false, true}) for (int i = 0; i < 40; ++i) {
+        BPP::SceneEditor::Camera camera;
+        camera.yaw = float(i) * .7f; camera.pitch = std::sin(float(i)) * 1.4f; camera.distance = 1 + float(i); camera.ortho = ortho; camera.target = {i, 0, -i * 2};
+        FShadowView view;
+        view.view = camera.View(); view.proj = camera.Projection(1.7f);
+        view.toSun = {std::cos(float(i)), .1f + i * .05f, .3f};
+        view.cascades = uint32_t(1 + i % 4); view.distance = 80; view.top = 500;
+        const auto fit = FShadowMaps::Fit(view);
+        const auto back = glm::inverse(view.proj * view.view);
+        bool inside = true, ordered = true;
+        float before = -1e9f;
+        for (uint32_t c = 0; c < view.cascades; ++c) {
+            ordered = ordered && fit.ends[int(c)] > before;
+            for (int s = 0; s < 64; ++s) {
+                const auto at = [&](float z) { const auto p = back * glm::vec4((s & 7) / 3.5f - 1, (s >> 3) / 3.5f - 1, z, 1); return glm::vec3(p) / p.w; };
+                const auto a = at(0), b = at(1);
+                const float za = -(view.view * glm::vec4(a, 1)).z, zb = -(view.view * glm::vec4(b, 1)).z, wanted = glm::mix(c ? before : za, fit.ends[int(c)], .5f);
+                const auto p = fit.matrices[c] * glm::vec4(glm::mix(a, b, (wanted - za) / (zb - za)), 1);
+                inside = inside && std::abs(p.x) <= 1.01f && std::abs(p.y) <= 1.01f && p.z >= -.001f && p.z <= 1.001f;
+            }
+            before = fit.ends[int(c)];
+        }
+        CHECK(inside && ordered);
+    }
+    Object floor = Box({0, -1, 0}, {40, .1f, 40});
+    std::vector<Object> objects{floor};
+    for (int i = 0; i < 7; ++i) {
+        objects.push_back(Ball(120, 200, 0, {i * 1.2f - 3.6f, -.45f, 0}));
+        objects.back().material.roughness = float(i) / 6;
+        objects.push_back(objects.back());
+        objects.back().data.position.z = -1.5f;
+        objects.back().material.metallic = 1;
+        objects.back().material.color = {1, .55f, .15f, 1};
+        objects.push_back(Box({i * 1.2f - 3.6f, -.6f, -3}, {.7f, .7f, .7f}));
+        objects.back().material.color = glm::vec4(glm::mix(glm::vec3(.1f, .5f, 1), glm::vec3(1, .1f, .1f), float(i) / 6), 1);
+        objects.back().data.rotation.y = i * 13.f;
+    }
+    loop.camera = {};
+    loop.camera.target = {0, -.5f, -1}; loop.camera.yaw = .3f; loop.camera.pitch = .35f; loop.camera.distance = 7;
+    loop.lodPixels = 0;
+    loop.Rebuild(objects);
+    const auto shot = [&](const char* name, const std::string& settings) { Set(settings.c_str()); loop.Run(6); loop.Save(std::string("build/renderer-test/light-") + name + ".bmp"); return loop.Picture(); };
+    const auto plain = shot("none", "r.Shadows 0"), shaded = shot("shadows", "r.Shadows 1");
+    size_t darker = 0, brighter = 0;
+    for (size_t i = 0; i < plain.size(); ++i) { const int d = int(shaded[i] >> 8 & 255) - int(plain[i] >> 8 & 255); darker += d < -10; brighter += d > 3; }
+    std::cout << "  shadows cover " << double(darker) / double(plain.size()) << " of the picture, " << loop.engine.gpuProfiler.Milliseconds(FGpuProfiler::Shadows) << " ms\n";
+    CHECK(darker > plain.size() / 100 && darker < plain.size() / 4 && brighter == 0);
+    // The prepass and maps that are drawn less often do not change the picture.
+    CHECK(Compare(shaded, shot("prepass", "r.DepthPrepass 1"), 2).share < 1e-5);
+    CHECK(Compare(shaded, shot("interval", "r.DepthPrepass 0; r.ShadowInterval 4"), 2).share < 1e-5);
+    Set("r.ShadowInterval 1");
+    // Sky and fog change the background and the distance.
+    loop.look.skyTop.w = 1;
+    const auto sky = shot("sky", "r.Shadows 1");
+    CHECK(Compare(shaded, sky, 20).share > .2);
+    loop.look.fogColor.w = .08f; loop.look.fogShape.z = 1;
+    CHECK(Compare(sky, shot("fog", "r.Shadows 1"), 10).share > .2);
+    loop.look = {};
+    // Clear objects let the ones behind them through and cast no shadow.
+    for (size_t i = 1; i < objects.size(); i += 3) objects[i].material.color.w = .3f;
+    loop.engine.updateObjects(objects);
+    CHECK(loop.engine.hasTranslucent && Compare(shaded, shot("glass", "r.Shadows 1"), 10).share > .01);
+    // Seen from the sun nothing is in the shadow, also while a coarse mesh glides to the next level.
+    std::vector<Object> alone{Ball(60, 90, .06f, {0, 0, 0})};
+    alone[0].lod.method = ELodMethod::AveragePosition;
+    alone[0].lod.transition = ELodTransition::Smooth;
+    alone[0].lod.share = {.1f, .04f, .02f};
+    alone[0].lod.distance = {3, 5, 8};
+    loop.Rebuild(alone);
+    loop.camera = {}; loop.camera.target = {0, 0, 0};
+    const glm::vec3 sun = glm::normalize(glm::vec3(.5f, 1, .3f));
+    loop.camera.yaw = std::atan2(sun.x, sun.z); loop.camera.pitch = std::asin(sun.y);
+    for (const float distance : {2.f, 2.7f, 3.5f, 4.6f, 6.f, 7.5f, 10.f}) for (const float detail : {0.f, 1.f}) {
+        loop.lodPixels = detail;
+        loop.camera.distance = distance;
+        const auto light = shot("sunny", "r.Shadows 0");
+        const double wrong = Compare(light, shot("sunny", "r.Shadows 1"), 12).share * double(light.size());
+        std::cout << "  coarse levels at " << distance << ": " << loop.engine.sceneStats.triangles << " triangles, " << wrong << " pixels in their own shadow\n";
+        CHECK(wrong < 400 / distance);
+    }
+    loop.lodPixels = 0;
+    // Glass looks the same in every order of the objects.
+    std::vector<Object> glass;
+    for (int i = 0; i < 6; ++i) { glass.push_back(Box({i * .15f, 0, -i * .8f}, {1.5f, 1.5f, .05f})); glass.back().material.color = {i % 3 == 0, i % 3 == 1, i % 3 == 2, .5f}; }
+    loop.camera.target = {0, 0, -2}; loop.camera.yaw = .2f; loop.camera.pitch = .1f; loop.camera.distance = 5;
+    loop.Rebuild(glass);
+    loop.Run(6);
+    const auto sorted = loop.Picture();
+    loop.Save("build/renderer-test/light-panes.bmp");
+    std::reverse(glass.begin(), glass.end());
+    loop.Rebuild(glass);
+    loop.Run(6);
+    CHECK(Compare(sorted, loop.Picture(), 2).share < 1e-5);
+    // Many lamps and walls: the prepass lights every pixel once.
+    auto walls = Walls();
+    loop.Rebuild(walls);
+    loop.camera = {}; loop.camera.target = {0, 0, 0}; loop.camera.yaw = 0; loop.camera.pitch = .02f; loop.camera.distance = 3;
+    loop.lights = 8;
+    Set("r.Occlusion 0; r.DepthPrepass 0");
+    loop.Run(60);
+    const double without = loop.engine.gpuProfiler.Milliseconds(FGpuProfiler::Scene);
+    Set("r.DepthPrepass 1");
+    loop.Run(60);
+    std::cout << "  200 walls with 8 lamps: " << without << " ms, with the depth prepass " << loop.engine.gpuProfiler.Milliseconds(FGpuProfiler::Scene) << " ms\n";
+    Set("r.Occlusion 1; r.DepthPrepass 0");
+    loop.lights = 0;
+    loop.lodPixels = 1;
+}
 void Editing(FRenderLoop& loop) {
     std::vector<Object> objects{Ball(120, 200, .04f, {-.7f, 0, 0}), Ball(120, 200, .04f, {.7f, 0, 0})};
     objects[1].editing = true;
@@ -431,8 +712,17 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("build/renderer-test");
     if (argc > 1 && !std::strcmp(argv[1], "bench")) Bench(loop);
     else {
+        CHECK(loop.engine.renderFinishedSemaphores.size() == loop.engine.swapChainImages.size());
         loop.Run(4);
+        loop.Resize();
+        CHECK(loop.engine.renderFinishedSemaphores.size() == loop.engine.swapChainImages.size());
+        loop.Run(12);
+        if (argc > 1 && !std::strcmp(argv[1], "edges")) { Edges(loop); loop.Stop(); return Finish("Edges"); }
+        if (argc > 1 && !std::strcmp(argv[1], "light")) { Light(loop); loop.Stop(); return Finish("Light"); }
+        Edges(loop);
+        Light(loop);
         Detail(loop);
+        LodSettings(loop);
         Occlusion(loop);
         Textures(loop);
         Editing(loop);

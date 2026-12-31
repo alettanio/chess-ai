@@ -2,6 +2,7 @@
 #include "Core/Core.h"
 #include "PWidget/TextEngine.hpp"
 #include "Engine/Engine.hpp"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/MeshOptimizer.hpp"
 #include "Slate/Icons.hpp"
 #include "Slate/Slate.hpp"
@@ -106,77 +107,6 @@ void destroyobjectsbuffers(VkDevice device, ObjectBuffers& objbuffers) {
     objbuffers={};
 }
 
-uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory, VkDevice device, VkPhysicalDevice pshydevice) {
-    if (size == 0) size = 4;
-    buffer = VK_NULL_HANDLE;
-    bufferMemory = VK_NULL_HANDLE;
-
-    VkBufferCreateInfo bufferInfo{};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = size;
-    bufferInfo.usage = usage;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-    uint32_t graphicsFamily = UINT32_MAX;
-    uint32_t transferFamily = UINT32_MAX;
-    uint32_t queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(pshydevice, &queueFamilyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(pshydevice, &queueFamilyCount, queueFamilies.data());
-
-    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
-        const VkQueueFlags flags = queueFamilies[i].queueFlags;
-        if (graphicsFamily == UINT32_MAX && (flags & VK_QUEUE_GRAPHICS_BIT)) graphicsFamily = i;
-        if (transferFamily == UINT32_MAX && (flags & VK_QUEUE_TRANSFER_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT)) transferFamily = i;
-    }
-    if (transferFamily == UINT32_MAX && graphicsFamily != UINT32_MAX) transferFamily = graphicsFamily;
-
-    uint32_t queueFamilyIndices[2] = {graphicsFamily, transferFamily};
-    if (graphicsFamily != UINT32_MAX && transferFamily != UINT32_MAX && graphicsFamily != transferFamily) {
-        bufferInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
-        bufferInfo.queueFamilyIndexCount = 2;
-        bufferInfo.pQueueFamilyIndices = queueFamilyIndices;
-    }
-
-    if (vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS) return BUFFOR_CREATE_ERROR;
-
-    VkMemoryRequirements memRequirements{};
-    vkGetBufferMemoryRequirements(device, buffer, &memRequirements);
-    VkPhysicalDeviceMemoryProperties memProperties{};
-    vkGetPhysicalDeviceMemoryProperties(pshydevice, &memProperties);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memRequirements.size;
-    allocInfo.memoryTypeIndex = UINT32_MAX;
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
-        if ((memRequirements.memoryTypeBits & (1u << i)) != 0 &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            allocInfo.memoryTypeIndex = i;
-            break;
-        }
-    }
-
-    if (allocInfo.memoryTypeIndex == UINT32_MAX) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_PROPERTIS_ERROR;
-    }
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &bufferMemory) != VK_SUCCESS) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_ALLOCATE_ERROR;
-    }
-    if (vkBindBufferMemory(device, buffer, bufferMemory, 0) != VK_SUCCESS) {
-        vkFreeMemory(device, bufferMemory, nullptr);
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        bufferMemory = VK_NULL_HANDLE;
-        return BUFFOR_CREATE_ERROR;
-    }
-    return BUFFOR_SUCES_PASS;
-}
-
 /** @brief Grow only after the previous submission has completed. Keep the old allocation on failure. */
 static void reserveBuffer(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes,VkBufferUsageFlags usage,
                           VkBuffer& buffer,VkDeviceMemory& memory,VkDeviceSize& capacity,void** mapping=nullptr,VkMemoryPropertyFlags preferred=0){
@@ -214,8 +144,11 @@ void ObjectBuffers::Flush(VkDevice device,VkPhysicalDevice physical,uint32_t fra
         auto* region=static_cast<char*>(objectMap)+objectStride*frame;
         std::memcpy(region+objectDataOffset,objectData.data(),sizeof(ObjectData)*objectData.size());
         if(!bounds.empty())std::memcpy(region+boundsOffset,bounds.data(),sizeof(ObjectBounds)*bounds.size());
+        if(!materials.empty())std::memcpy(region+materialOffset,materials.data(),sizeof(ObjectMaterial)*materials.size());
     }
     objectsPending[frame]=false;
+    if(lodsPending[frame]&&objectMap&&!lods.empty())std::memcpy(static_cast<char*>(objectMap)+objectStride*frame+lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
+    lodsPending[frame]=false;
     if(!hudPending[frame])return;
     hudPending[frame]=false;
     hudIndexCounts[frame]=uint32_t(hudIndexData.size());
@@ -374,9 +307,11 @@ void createbuffers(
     const auto start=std::make_pair(arena.vertices,arena.indices);
     arena.meshes.swap(next);
     arena.vertices=end.first;arena.indices=end.second;
-    std::vector<MeshLod> lods;
+    auto& lods=b.lods;
+    lods.clear();b.lodSettings.clear();b.meshes=meshes;
+    b.lodGlobals=BPP::Mesh::LodGlobals();
     lods.reserve(size_t(objectscount)*MaxMeshLods);
-    b.places.clear();b.textureDensity.clear();b.bounds.clear();b.fullTriangles=0;
+    b.places.clear();b.materials.clear();b.textureDensity.clear();b.bounds.clear();b.fullTriangles=0;
     for (uint32_t i = 0; i < objectscount; ++i) {
         Object& object = objects[i];
         const auto* mesh=meshes[i].get();
@@ -388,9 +323,12 @@ void createbuffers(
         for(auto lod:mesh->lods){lod.firstIndex+=at.index;lod.vertexOffset+=at.vertex;lods.push_back(lod);}
         b.places.push_back({at.vertex,at.index,uint32_t(mesh->vertices.size()),uint32_t(mesh->indices.size()),object.editing});
         b.textureDensity.push_back(mesh->textureDensity);
-        b.bounds.push_back({mesh->low,mesh->turnsToCamera?1u:0u,mesh->high});
+        b.lodSettings.push_back(object.lod);
+        const auto rule=BPP::Mesh::MakeLodTable(*mesh,BPP::Mesh::ResolveLodSettings(object.lod),&lods[size_t(i)*MaxMeshLods]);
+        b.bounds.push_back({mesh->low,mesh->turnsToCamera?1u:0u,mesh->high,rule});
         b.fullTriangles+=mesh->lods[0].indexCount/3;
         dataToUpload.push_back(object.data);
+        b.materials.push_back(object.material);
     }
 
     const VkDeviceSize vb=sizeof(Vertex)*VkDeviceSize(end.first-start.first);
@@ -415,6 +353,7 @@ void createbuffers(
     engine.markTranslucent(dataToUpload);
     objbuffers.objectData=dataToUpload;
     objbuffers.objectsPending.fill(false);
+    objbuffers.lodsPending.fill(false);
     if (objectscount == 0) {
         objbuffers.objectDataOffset = objbuffers.objectStride = objbuffers.lodOffset = 0;
         return;
@@ -429,9 +368,10 @@ void createbuffers(
     objbuffers.objectDataOffset = 0;
     VkDeviceSize dataSize = sizeof(ObjectData) * objectscount;
     objbuffers.boundsOffset = align(dataSize);
-    objbuffers.objectStride = align(objbuffers.boundsOffset + sizeof(ObjectBounds) * objectscount);
-    objbuffers.lodOffset = objbuffers.objectStride * ObjectBuffers::FrameSlots;
-    VkDeviceSize bufferSize = objbuffers.lodOffset + sizeof(MeshLod) * lods.size();
+    objbuffers.materialOffset = align(objbuffers.boundsOffset + sizeof(ObjectBounds) * objectscount);
+    objbuffers.lodOffset = align(objbuffers.materialOffset + sizeof(ObjectMaterial) * objectscount);
+    objbuffers.objectStride = align(objbuffers.lodOffset + sizeof(MeshLod) * lods.size());
+    VkDeviceSize bufferSize = objbuffers.objectStride * ObjectBuffers::FrameSlots;
     // Most cards have some memory that is fast for the GPU and visible to the CPU.
     reserveBuffer(device,pshydevice,bufferSize,VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         b.ObjectDataBuffer,b.ObjectDataBufferMemory,b.objectCapacity,&b.objectMap,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -439,8 +379,9 @@ void createbuffers(
     for(uint32_t frame=0;frame<ObjectBuffers::FrameSlots;++frame){
         std::memcpy(data+b.objectStride*frame,dataToUpload.data(),static_cast<size_t>(dataSize));
         std::memcpy(data+b.objectStride*frame+b.boundsOffset,b.bounds.data(),sizeof(ObjectBounds)*b.bounds.size());
+        std::memcpy(data+b.objectStride*frame+b.materialOffset,b.materials.data(),sizeof(ObjectMaterial)*b.materials.size());
+        std::memcpy(data+b.objectStride*frame+b.lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
     }
-    std::memcpy(data+b.lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
 
     b.stateOffset=align(sizeof(DrawIndexedIndirectCommand)*3*VkDeviceSize(objectscount));
     reserveBuffer(device,pshydevice,b.stateOffset+sizeof(uint32_t)*VkDeviceSize(objectscount),

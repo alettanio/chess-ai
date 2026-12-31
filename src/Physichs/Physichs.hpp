@@ -28,6 +28,9 @@ struct Body {
     bool lockRotation = false;             // keeps orientation fixed (characters, crates)
     bool trigger = false;                  // reports contacts without a collision response
     float sleepTimer = 0.f;
+    // Bits 1, 2 and 4 stand for X, Y and Z.
+    uint8_t lockMove = 0;                  // world axes along which the body never moves by itself
+    uint8_t lockTurn = 0;                  // local axes around which it never turns
 };
 
 struct Collider {
@@ -60,6 +63,20 @@ struct Settings {
     float correction = .8f;                // fraction of penetration removed per substep
     float restitutionThreshold = .5f;      // slower impacts do not bounce
     float sleepVelocity = .05f, sleepTime = .5f;
+
+    // Optional optimizations, used by World::Step only. These defaults switch all of them off.
+    /** Splits work over threads, for example NwxParallel. Bodies that do not touch are solved at the same time. The result is the same bit for bit. */
+    void (*parallel)(unsigned count, void (*run)(void*, unsigned), void* data) = nullptr;
+    /** Keep the contacts of bodies that rest instead of finding them again. The result is the same bit for bit. */
+    bool reuseResting = false;
+    /** Above 1 slow bodies fall asleep sooner: the speed limit is multiplied, the delay divided. */
+    float sleepScale = 1;
+    glm::vec3 focus{0};                    // place that must look right, usually the camera
+    /** Groups of touching bodies that are all farther from the focus use fewer passes and fall asleep four times as easily. 0 is off. */
+    float farDistance = 0;
+    int farIterations = 4;
+    /** Bodies farther away stop in place and go on with their old speed when the focus comes back. 0 is off. */
+    float freezeDistance = 0;
 };
 
 // Advances all colliders. Contacts from the last substep are written to `contacts`
@@ -91,11 +108,14 @@ struct Joint {
     float motorSpeed = 0, motorTorque = 0;     // hinge motor in radians per second, off without torque
     float breakImpulse = 0;                    // the joint is removed above this impulse, 0 never breaks
     bool collide = false;                      // connected bodies may touch
+    bool limited = false;                      // hinge angles stay between the two values below, in radians
+    float minAngle = -1.5707963f, maxAngle = 1.5707963f;   // 0 is the pose in which the bodies were connected
     uint32_t handle = 0;                       // set by World::AddJoint
     glm::vec3 linearImpulse{0}, angularImpulse{0};
 };
 struct WorldStats {
     uint32_t bodies = 0, awake = 0, pairs = 0, contacts = 0, warmStarted = 0, treeMoves = 0, joints = 0;
+    uint32_t islands = 0, reused = 0, frozen = 0;  // only counted by the optional optimizations
     int treeHeight = 0, substeps = 0;
 };
 

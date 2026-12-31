@@ -106,3 +106,48 @@
 - HudEditor zapisuje dwa pliki: `.hud` dla silnika i `.names` z nazwami. Dodano zapis pod dowolną nazwą, ostatnie pliki,
   zapis jednej zakładki i dodawanie zakładek z innego pliku. Silnik wczytuje wszystkie `.hud` z folderu.
 - Ścieżki plików w Core są w UTF-8, więc działają polskie znaki w nazwach.
+
+## Play, żywe skrypty, okna i modyfikatory
+
+- Skrypty są osobnym modułem `Binaries/Game.dll`. Play buduje tylko zmienione pliki, a zapis w trakcie gry podmienia kod.
+- Nowy moduł `Gameplay`: `AActor`, `APawn`, `ACharacter`, `UWorld`, `FVector`, `FMath`, dźwięk, zapis gry i poziomy.
+- Skrypty działają tylko podczas Play. Klasy z `AActor` dodaje się do obiektów w Details, Scripts.
+- Błąd w skrypcie zatrzymuje grę, a nie edytor.
+- Klawisze gry w kodzie: `AddAction`, `AddAxis` i `BindKey` w `SetupInput`.
+- Okna jak w Blenderze: podział, łączenie, zmiana rodzaju, okna nad innymi i przestrzenie robocze.
+- Details ma pionowe zakładki. Fizykę dodaje się do obiektu, a nowa płaszczyzna nie ma już kolizji.
+- 15 modyfikatorów siatek i plik sceny `BPP_SCENE_3`. Starsze sceny nadal się otwierają.
+- `BppBuildTool vscode` włącza podpowiadanie kodu, a `docs/PROGRAMOWANIE.md` opisuje całe API.
+
+## Gładkie krawędzie, cienie i optymalizacje z kodu
+
+- FXAA przesuwało obraz w złą stronę krawędzi, więc prawie nie działało. Jest naprawione, a domyślnie działa MSAA 8x.
+- Skala obrazu, wyostrzanie i dynamiczna rozdzielczość.
+- Cienie słońca, niebo i mgła. Ustawia się je w Details, Scene, i zapisują się ze sceną.
+- Materiały: kolor, chropowatość, metal, blask, przezroczystość i powtarzanie tekstury.
+- Cząsteczki: ogień, dym, iskry, wybuch i śnieg, także bez kodu przez `AParticleEmitter`.
+- Przezroczyste obiekty są rysowane od najdalszego.
+- LOD z uśrednianych wierzchołków, płynne przejścia, zasięg rysowania i własne metody upraszczania.
+- Strona Optimization i klasa `UOptimization`: 19 optymalizacji wyłączonych na początku.
+- `SpawnActor<AActor>()` tworzy obiekt bez własnej klasy, a `DisableInput()` nie włącza się już samo z powrotem.
+- Duże siatki przygotują się raz od nowa przy pierwszym uruchomieniu.
+
+## Modele i jeden format assetów
+
+- Import i eksport FBX, OBJ, GLB i STL oraz import glTF. FBX czyta biblioteka ufbx 0.25 (MIT). Pliki można przeciągać na okno.
+- Wszystkie assety są w plikach `.bppasset`: tekstury, siatki, materiały, modele, sceny i dźwięki. Stare formaty nadal się otwierają.
+- `FAssets` to jedno miejsce, które szuka i wczytuje assety. Zastąpiło trzy osobne w edytorze, skryptach i interfejsie.
+- Skrypty i edytor używają tych samych funkcji sceny: `Create`, `Copy`, `SetTexture`, `SetMaterial`, `SetMeshAsset`, `AddModel`, `Wake`, `Ray`.
+- Grupy obiektów (Ctrl+G) i zapisywanie zaznaczenia jako assetu.
+- Brakująca tekstura lub model nie blokuje już otwarcia sceny.
+- Pamięć karty graficznej przydziela jeden plik, `GpuMemory`, zamiast ośmiu kopii tego samego kodu.
+
+## Projekty i gra bez edytora
+
+- Każda gra jest projektem w swoim folderze: `Content`, `Source`, `Config`, `Saved` i `Binaries`. Silnik zostaje na swoim miejscu.
+- `FProject` podaje wszystkie ścieżki edytorowi, grze, skryptom i HudEditorowi. Bez projektu działają foldery silnika.
+- Alt+P uruchamia grę w osobnym oknie, a **Package game** tworzy gotową grę z assetami i wszystkimi DLL.
+- Edytor i gotowa gra mają tę samą pętlę, sesję i ustawienia (`src/Runtime`).
+- `BppBuildTool scripts --project` buduje skrypty w folderze projektu. Ścieżki mogą mieć spacje i polskie litery.
+- Poziomy mają nazwy: **Save level as** tworzy kolejny, a pierwszy wybiera się w Game settings.
+- Usunięto Project Input. Klawisze ustawia się w skrypcie, w `SetupInput`.

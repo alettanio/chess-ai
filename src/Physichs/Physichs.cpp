@@ -10,6 +10,8 @@
 namespace BPP::Physics {
 // Shapes this close already form a contact. It stops resting bodies from losing it on tiny gaps.
 constexpr float ContactMargin = .004f;
+// Fewer passes leave high stacks trembling a little. Without this they would never rest and cost more than before.
+constexpr float FarSleepScale = 4;
 bool moving(const Body& b) {
     return (b.motion == Motion::Dynamic && !b.sleeping) || b.motion == Motion::Kinematic;
 }
@@ -251,6 +253,7 @@ void refresh(const Collider& c, State& s) {
             I = m / 3.f * glm::vec3(h2.y + h2.z, h2.x + h2.z, h2.x + h2.y);
         }
         s.invILocal = 1.f / glm::max(I, glm::vec3(1e-6f));
+        for (int k = 0; k < 3; ++k) if (b.lockTurn >> k & 1) s.invILocal[k] = 0;
     }
     s.invI = s.R * glm::mat3(s.invILocal.x, 0, 0, 0, s.invILocal.y, 0, 0, 0, s.invILocal.z) * glm::transpose(s.R);
 }
@@ -268,11 +271,21 @@ float massAlong(const State& a, const State& b, glm::vec3 ra, glm::vec3 rb, glm:
 }
 
 }
+void lockAxes(Body& b) {
+    if (b.lockMove && b.motion == Motion::Dynamic) for (int k = 0; k < 3; ++k) if (b.lockMove >> k & 1) b.velocity[k] = 0;
+}
 void apply(Body& A, State& a, Body& B, State& b, glm::vec3 ra, glm::vec3 rb, glm::vec3 impulse) {
-    A.velocity += impulse * a.invMass;
-    A.angularVelocity += a.invI * glm::cross(ra, impulse);
-    B.velocity -= impulse * b.invMass;
-    B.angularVelocity -= b.invI * glm::cross(rb, impulse);
+    // Bodies without mass are not even written, because several threads may use the same floor.
+    if (a.invMass > 0) {
+        A.velocity += impulse * a.invMass;
+        A.angularVelocity += a.invI * glm::cross(ra, impulse);
+        lockAxes(A);
+    }
+    if (b.invMass > 0) {
+        B.velocity -= impulse * b.invMass;
+        B.angularVelocity -= b.invI * glm::cross(rb, impulse);
+        lockAxes(B);
+    }
 }
 
 namespace {
@@ -282,22 +295,31 @@ glm::vec3 relative(const Body& A, const Body& B, glm::vec3 ra, glm::vec3 rb) {
 
 void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity, float h,
              const Settings& cfg, std::vector<Manifold>& manifolds, StepContext* world) {
-    for (size_t i = 0; i < count; ++i) {
+    const bool reuse = world && cfg.reuseResting, islands = world && (cfg.parallel || cfg.farDistance > 0);
+    if (reuse) { if (world->seen.size() != count) world->seen.resize(count); world->still.assign(count, 0); }
+    const auto begin = [&](size_t i) {
         Body& b = *c[i].body;
-        refresh(c[i], s[i]);
+        if (reuse) world->Refresh(c[i], s[i], i); else refresh(c[i], s[i]);
         if (b.motion == Motion::Static || b.motion == Motion::Disabled) {
             b.velocity = b.angularVelocity = glm::vec3(0);
             b.grounded = false;
-            continue;
+            return;
         }
-        if (b.motion == Motion::Kinematic) { b.grounded = false; continue; }
-        if (b.sleeping) continue;
+        if (b.motion == Motion::Kinematic) { b.grounded = false; return; }
+        if (b.sleeping) return;
         b.grounded = false;
         b.velocity += gravity * b.gravityScale * h;
         b.velocity /= 1.f + h * std::max(0.f, b.linearDamping);
         b.angularVelocity /= 1.f + h * std::max(0.f, b.angularDamping);
         if (b.lockRotation) b.angularVelocity = glm::vec3(0);
-    }
+        else if (b.lockTurn) {
+            auto turn = glm::transpose(s[i].R) * b.angularVelocity;
+            for (int k = 0; k < 3; ++k) if (b.lockTurn >> k & 1) turn[k] = 0;
+            b.angularVelocity = s[i].R * turn;
+        }
+        lockAxes(b);
+    };
+    StepContext::ForBodies(cfg, world, count, begin);
 
     // Bounds of all colliders.
     static thread_local std::vector<uint32_t> order;
@@ -312,15 +334,16 @@ void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity
         order.push_back(i);
     }
     manifolds.clear();
-    auto pair = [&](uint32_t i, uint32_t j) {
+    auto pair = [&](uint32_t i, uint32_t j, const Manifold* known = nullptr) {
             Body& A = *c[i].body;
             Body& B = *c[j].body;
             bool am = moving(A), bm = moving(B);
             bool asleep = A.motion == Motion::Dynamic && A.sleeping;
             bool bsleep = B.motion == Motion::Dynamic && B.sleeping;
             if (!am && !bm && !asleep && !bsleep) return;
-            Manifold m;
-            if (!collide(c, s.data(), i, j, m)) return;
+            auto& m = manifolds.emplace_back();
+            if (known) m = *known;
+            else if (!collide(c, s.data(), i, j, m)) { manifolds.pop_back(); return; }
             bool solve = !m.trigger;
             if (solve && am && bsleep) { wake(B); refresh(c[j], s[j]); }
             if (solve && bm && asleep) { wake(A); refresh(c[i], s[i]); }
@@ -329,9 +352,36 @@ void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity
                 if (A.motion == Motion::Dynamic && m.n.y > .7f) A.grounded = true;
                 if (B.motion == Motion::Dynamic && m.n.y < -.7f) B.grounded = true;
             }
-            manifolds.push_back(m);
     };
-    if (world) world->Pairs(c, count, lo.data(), hi.data(), h, pair);
+    if (world && (reuse || cfg.parallel)) {
+        auto& w = *world;
+        w.Update(c, count, lo.data(), hi.data(), h);
+        w.FindPairs(c, count, lo.data(), hi.data(), cfg);
+        w.RemoveIgnored();
+        // Shapes are compared on all threads. What follows from a contact depends on the order and stays on this one.
+        const auto total = w.pairs.size();
+        constexpr size_t batch = 24;
+        if (w.found.size() < total) w.found.resize(total);
+        w.hits.assign(total, 0);
+        static thread_local std::vector<uint32_t> open;
+        open.clear();
+        size_t from = 0;
+        for (size_t k = 0; k < total; ++k) {
+            const int old = reuse ? w.Known(w.pairs[k], from) : -1;
+            if (old < 0) { open.push_back(uint32_t(k)); continue; }
+            ++w.stats.reused;
+            if ((w.hits[k] = w.lastHits[size_t(old)])) w.found[k] = w.lastFound[size_t(old)];
+        }
+        // Another thread would see its own empty list.
+        const auto& todo = open;
+        const uint32_t* list = todo.data();
+        const size_t left = todo.size();
+        StepContext::For(cfg, unsigned((left + batch - 1) / batch), [&](unsigned b) {
+            for (size_t k = b * batch, end = std::min(left, k + batch); k < end; ++k) { const auto n = list[k]; w.hits[n] = collide(c, s.data(), uint32_t(w.pairs[n] >> 32), uint32_t(w.pairs[n]), w.found[n]); }
+        });
+        for (size_t k = 0; k < total; ++k) if (w.hits[k]) pair(uint32_t(w.pairs[k] >> 32), uint32_t(w.pairs[k]), &w.found[k]);
+        if (reuse) { w.lastPairs.swap(w.pairs); w.lastFound.swap(w.found); w.lastHits.swap(w.hits); }
+    } else if (world) world->Pairs(c, count, lo.data(), hi.data(), h, [&](uint32_t i, uint32_t j) { pair(i, j); });
     else {
         // Sweep and prune along X.
         std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return lo[x].x < lo[y].x; });
@@ -361,50 +411,57 @@ void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity
         }
     }
     if (world) world->Prepare(c, s, h, manifolds);
-    for (int it = 0; it < cfg.iterations; ++it) {
-        if (world) world->SolveJoints(c, s, h);
-        // Every second pass runs backwards. A fixed order would push stacks to one side.
-        for (size_t order_ = 0; order_ < manifolds.size(); ++order_) {
-            auto& m = manifolds[it % 2 ? manifolds.size() - 1 - order_ : order_];
-            if (!m.solve) continue;
-            Body& A = *c[m.a].body;
-            Body& B = *c[m.b].body;
-            State& a = s[m.a];
-            State& b = s[m.b];
-            float mu = std::sqrt(std::max(0.f, A.friction) * std::max(0.f, B.friction));
-            glm::vec3 t1, t2;
-            tangents(m.n, t1, t2);
-            for (int turn = 0; turn < m.count; ++turn) {
-                const int p = it % 2 ? m.count - 1 - turn : turn;
-                glm::vec3 ra = m.points[p] - a.p, rb = m.points[p] - b.p;
-                float k = massAlong(a, b, ra, rb, m.n);
-                if (k <= 1e-9f) continue;
-                float vn = glm::dot(relative(A, B, ra, rb), m.n);
-                float next = std::max(m.pn[p] + (m.target[p] - vn) / k, 0.f);
-                float delta = next - m.pn[p];
-                m.pn[p] = next;
-                apply(A, a, B, b, ra, rb, m.n * delta);
-                float limit = mu * m.pn[p];
-                for (int t = 0; t < 2; ++t) {
-                    glm::vec3 dir = t ? t2 : t1;
-                    float& acc = t ? m.pt2[p] : m.pt1[p];
-                    float kt = massAlong(a, b, ra, rb, dir);
-                    if (kt <= 1e-9f) continue;
-                    float vt = glm::dot(relative(A, B, ra, rb), dir);
-                    float value = std::clamp(acc - vt / kt, -limit, limit);
-                    apply(A, a, B, b, ra, rb, dir * (value - acc));
-                    acc = value;
-                }
+    const auto solve = [&](Manifold& m, int it) {
+        Body& A = *c[m.a].body;
+        Body& B = *c[m.b].body;
+        State& a = s[m.a];
+        State& b = s[m.b];
+        float mu = std::sqrt(std::max(0.f, A.friction) * std::max(0.f, B.friction));
+        glm::vec3 t1, t2;
+        tangents(m.n, t1, t2);
+        for (int turn = 0; turn < m.count; ++turn) {
+            const int p = it % 2 ? m.count - 1 - turn : turn;
+            glm::vec3 ra = m.points[p] - a.p, rb = m.points[p] - b.p;
+            float k = massAlong(a, b, ra, rb, m.n);
+            if (k <= 1e-9f) continue;
+            float vn = glm::dot(relative(A, B, ra, rb), m.n);
+            float next = std::max(m.pn[p] + (m.target[p] - vn) / k, 0.f);
+            float delta = next - m.pn[p];
+            m.pn[p] = next;
+            apply(A, a, B, b, ra, rb, m.n * delta);
+            float limit = mu * m.pn[p];
+            for (int t = 0; t < 2; ++t) {
+                glm::vec3 dir = t ? t2 : t1;
+                float& acc = t ? m.pt2[p] : m.pt1[p];
+                float kt = massAlong(a, b, ra, rb, dir);
+                if (kt <= 1e-9f) continue;
+                float vt = glm::dot(relative(A, B, ra, rb), dir);
+                float value = std::clamp(acc - vt / kt, -limit, limit);
+                apply(A, a, B, b, ra, rb, dir * (value - acc));
+                acc = value;
             }
         }
+    };
+    // Every second pass runs backwards. A fixed order would push stacks to one side.
+    if (islands) {
+        world->FindIslands(c, s, manifolds, cfg);
+        world->ForIslands(cfg, [&](const StepContext::Island& island) {
+            for (int it = 0; it < island.iterations; ++it) {
+                for (uint32_t k = 0; k < island.joints; ++k) world->SolveJoint(world->islandJoints[island.firstJoint + k], c, s, h);
+                for (uint32_t k = 0; k < island.contacts; ++k) solve(manifolds[world->islandContacts[island.firstContact + (it % 2 ? island.contacts - 1 - k : k)]], it);
+            }
+        });
+    } else for (int it = 0; it < cfg.iterations; ++it) {
+        if (world) world->SolveJoints(c, s, h);
+        for (size_t k = 0; k < manifolds.size(); ++k) if (auto& m = manifolds[it % 2 ? manifolds.size() - 1 - k : k]; m.solve) solve(m, it);
     }
 
     if (world) world->Store(c, s, manifolds);
 
     // Integrate positions and orientations.
-    for (size_t i = 0; i < count; ++i) {
+    StepContext::ForBodies(cfg, world, count, [&](size_t i) {
         Body& b = *c[i].body;
-        if (!moving(b)) continue;
+        if (!moving(b)) return;
         s[i].p += b.velocity * h;
         if (!b.lockRotation && glm::dot(b.angularVelocity, b.angularVelocity) > 1e-12f) {
             glm::quat w(0, b.angularVelocity.x, b.angularVelocity.y, b.angularVelocity.z);
@@ -413,61 +470,79 @@ void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity
             s[i].rotated = true;
         }
         *c[i].position = s[i].p;
-    }
+    });
 
     // Remove remaining penetration without adding velocity.
-    for (int pass = 0; pass < 2; ++pass) {
-        for (auto& m : manifolds) {
-            if (!m.solve) continue;
-            float inv = s[m.a].invMass + s[m.b].invMass;
-            if (inv <= 0) continue;
-            Manifold now;
-            if (!collide(c, s.data(), m.a, m.b, now)) continue;
-            if (now.depth <= cfg.slop) continue;
-            State &a = s[m.a], &b = s[m.b];
-            // Correct every point with rotation, so a tilted box is laid flat again.
-            glm::vec3 moveA{0}, moveB{0}, turnA{0}, turnB{0};
-            for (int p = 0; p < now.count; ++p) {
-                glm::vec3 ra = now.points[p] - a.p, rb = now.points[p] - b.p;
-                float moved = glm::dot(moveA + glm::cross(turnA, ra) - moveB - glm::cross(turnB, rb), now.n);
-                float push = std::max(now.depths[p] - moved - cfg.slop, 0.f) * cfg.correction / std::max(1e-9f, massAlong(a, b, ra, rb, now.n));
-                moveA += now.n * push * a.invMass;
-                moveB -= now.n * push * b.invMass;
-                turnA += a.invI * glm::cross(ra, now.n * push);
-                turnB -= b.invI * glm::cross(rb, now.n * push);
-            }
-            auto shift = [&](uint32_t i, glm::vec3 move, glm::vec3 turn) {
-                State& state = s[i];
-                if (state.invMass <= 0) return;
-                state.p += move;
-                *c[i].position = state.p;
-                if (c[i].body->lockRotation || glm::dot(turn, turn) < 1e-14f) return;
-                state.q = glm::normalize(state.q + .5f * (glm::quat(0, turn.x, turn.y, turn.z) * state.q));
-                state.R = glm::mat3_cast(state.q);
-                state.rotated = true;
-            };
-            shift(m.a, moveA, turnA);
-            shift(m.b, moveB, turnB);
+    const auto separate = [&](const Manifold& m) {
+        float inv = s[m.a].invMass + s[m.b].invMass;
+        if (inv <= 0) return;
+        Manifold now;
+        if (!collide(c, s.data(), m.a, m.b, now)) return;
+        if (now.depth <= cfg.slop) return;
+        State &a = s[m.a], &b = s[m.b];
+        // Correct every point with rotation, so a tilted box is laid flat again.
+        glm::vec3 moveA{0}, moveB{0}, turnA{0}, turnB{0};
+        for (int p = 0; p < now.count; ++p) {
+            glm::vec3 ra = now.points[p] - a.p, rb = now.points[p] - b.p;
+            float moved = glm::dot(moveA + glm::cross(turnA, ra) - moveB - glm::cross(turnB, rb), now.n);
+            float push = std::max(now.depths[p] - moved - cfg.slop, 0.f) * cfg.correction / std::max(1e-9f, massAlong(a, b, ra, rb, now.n));
+            moveA += now.n * push * a.invMass;
+            moveB -= now.n * push * b.invMass;
+            turnA += a.invI * glm::cross(ra, now.n * push);
+            turnB -= b.invI * glm::cross(rb, now.n * push);
         }
-    }
-    for (size_t i = 0; i < count; ++i)
+        auto shift = [&](uint32_t i, glm::vec3 move, glm::vec3 turn) {
+            State& state = s[i];
+            if (state.invMass <= 0) return;
+            for (int k = 0; k < 3; ++k) if (c[i].body->lockMove >> k & 1) move[k] = 0;
+            state.p += move;
+            *c[i].position = state.p;
+            if (c[i].body->lockRotation || glm::dot(turn, turn) < 1e-14f) return;
+            state.q = glm::normalize(state.q + .5f * (glm::quat(0, turn.x, turn.y, turn.z) * state.q));
+            state.R = glm::mat3_cast(state.q);
+            state.rotated = true;
+        };
+        shift(m.a, moveA, turnA);
+        shift(m.b, moveB, turnB);
+    };
+    if (islands) world->ForIslands(cfg, [&](const StepContext::Island& island) {
+        for (int pass = 0; pass < 2; ++pass) for (uint32_t k = 0; k < island.contacts; ++k) separate(manifolds[world->islandContacts[island.firstContact + k]]);
+    });
+    else for (int pass = 0; pass < 2; ++pass) for (const auto& m : manifolds) if (m.solve) separate(m);
+    StepContext::ForBodies(cfg, world, count, [&](size_t i) {
         if (s[i].rotated && c[i].rotation && moving(*c[i].body)) *c[i].rotation = glm::degrees(glm::eulerAngles(s[i].q));
+    });
 
     // Contacts were generated before integration. A jumping body may already
     // have left its support, while a sleeping body can lose its platform.
     for(size_t i=0;i<count;++i)c[i].body->grounded=false;
-    for(const auto& m:manifolds){
-        if(m.trigger)continue;
+    const auto stands=[&](const Manifold& m){
+        // Two bodies that did not move touch each other as before.
+        if(reuse&&s[m.a].invMass<=0&&s[m.b].invMass<=0&&!moving(*c[m.a].body)&&!moving(*c[m.b].body))return m.n.y;
         Manifold support;
-        if(!collide(c,s.data(),m.a,m.b,support))continue;
-        if(support.n.y>.7f)c[m.a].body->grounded=true;
-        if(support.n.y<-.7f)c[m.b].body->grounded=true;
+        return collide(c,s.data(),m.a,m.b,support)?support.n.y:0.f;
+    };
+    static thread_local std::vector<float> support;
+    support.resize(manifolds.size());
+    float* up=support.data();
+    constexpr size_t group=32;
+    const auto measure=[&](unsigned b){for(size_t k=b*group,end=std::min(manifolds.size(),k+group);k<end;++k)up[k]=manifolds[k].trigger?0:stands(manifolds[k]);};
+    if(world)StepContext::For(cfg,unsigned((manifolds.size()+group-1)/group),measure);
+    else for(unsigned b=0;b*group<manifolds.size();++b)measure(b);
+    for(size_t k=0;k<manifolds.size();++k){
+        if(up[k]>.7f)c[manifolds[k].a].body->grounded=true;
+        if(up[k]<-.7f)c[manifolds[k].b].body->grounded=true;
     }
     // A body held by a joint may rest without standing on anything.
     static thread_local std::vector<char> held;
     held.assign(count, 0);
     if (world) for (const auto& [x, y] : world->Connected()) { held[x] = 1; if (y != UINT32_MAX) held[y] = 1; }
     // Put resting bodies to sleep.
+    const auto scale = [&](size_t i) {
+        if (!world || !(cfg.farDistance > 0)) return cfg.sleepScale;
+        const auto away = *c[i].position - cfg.focus;
+        return glm::dot(away, away) > cfg.farDistance * cfg.farDistance ? cfg.sleepScale * FarSleepScale : cfg.sleepScale;
+    };
     for (size_t i = 0; i < count; ++i) {
         Body& b = *c[i].body;
         if (b.motion != Motion::Dynamic) continue;
@@ -475,8 +550,9 @@ void substep(Collider* c, size_t count, std::vector<State>& s, glm::vec3 gravity
             wake(b);b.sleepTimer=0;continue;
         }
         if(b.sleeping)continue;
-        bool slow = glm::length(b.velocity) < cfg.sleepVelocity && glm::length(b.angularVelocity) < cfg.sleepVelocity * 2;
-        b.sleepTimer = slow ? b.sleepTimer + h : 0.f;
+        const float limit = cfg.sleepVelocity * scale(i);
+        bool slow = glm::length(b.velocity) < limit && glm::length(b.angularVelocity) < limit * 2;
+        b.sleepTimer = slow ? b.sleepTimer + h * scale(i) : 0.f;
     }
     // Touching bodies fall asleep together. One that is still moving would wake the others at once.
     static thread_local std::vector<uint32_t> island;

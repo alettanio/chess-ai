@@ -49,7 +49,7 @@ void StudioMenu::PlaceAt(FVector2D position) {
 void StudioWindow::Close() { Studio().ClosePage(this); }
 FReply StudioWindow::OnKeyDown(const FKeyEvent& event) {
     if (event.Key != VK_ESCAPE) return FReply::Unhandled();
-    Close();
+    if (CanClose()) Close();
     return FReply::Handled();
 }
 FReply StudioWindow::OnMouseButtonDown(const FPointerEvent& event) {

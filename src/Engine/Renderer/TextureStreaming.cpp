@@ -1,6 +1,8 @@
 #include "Engine/Renderer/TextureStreaming.hpp"
+#include "Core/Assets/Package.hpp"
 #include "Core/Core.h"
 #include "Engine/Renderer/CacheFiles.hpp"
+#include "Core/Project.hpp"
 #include "Engine/Renderer/FrameUploader.hpp"
 #include <algorithm>
 #include <cmath>
@@ -21,13 +23,9 @@ constexpr uint64_t CacheBytes = 1024ull << 20;
 
 /** Name for a prepared file. Equal files share one, whatever their names are. */
 std::string CachePath(const std::vector<uint8_t>& data) {
-    uint64_t hash = 0xCBF29CE484222325ull ^ data.size();
-    size_t i = 0;
-    for (; i + 8 <= data.size(); i += 8) { uint64_t word; std::memcpy(&word, data.data() + i, 8); hash = (hash ^ word) * 0x9E3779B97F4A7C15ull; hash ^= hash >> 32; }
-    for (; i < data.size(); ++i) hash = (hash ^ data[i]) * 0x100000001B3ull;
     char name[64];
-    std::snprintf(name, sizeof name, "build/Cache/textures/%016llx.bc7", static_cast<unsigned long long>(hash));
-    return name;
+    std::snprintf(name, sizeof name, "textures/%016llx.bc7", static_cast<unsigned long long>(BPP::HashBytes(data.data(), data.size())));
+    return FProject::Get().Cache(name);
 }
 bool WriteFileSafely(const std::string& path, const std::vector<uint8_t>& data) {
     std::error_code ec;
@@ -41,9 +39,11 @@ bool WriteFileSafely(const std::string& path, const std::vector<uint8_t>& data) 
 /** Files are compared by name and time, so a file that was imported again is loaded again. */
 std::string Identity(const std::string& path) {
     std::error_code ec;
-    const auto time = fs::last_write_time(path, ec);
-    const auto full = fs::weakly_canonical(path, ec);
-    return (ec ? path : full.string()) + "|" + std::to_string(time.time_since_epoch().count());
+    std::string file = path, asset;
+    BPP::SplitAssetPath(path, file, asset);
+    const auto time = fs::last_write_time(fs::u8path(file), ec);
+    const auto full = fs::weakly_canonical(fs::u8path(file), ec);
+    return (ec ? path : full.u8string()) + ":" + asset + "|" + std::to_string(time.time_since_epoch().count());
 }
 VkImageMemoryBarrier Barrier(VkImage image, uint32_t levels, VkImageLayout before, VkImageLayout after, VkAccessFlags from, VkAccessFlags to) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};

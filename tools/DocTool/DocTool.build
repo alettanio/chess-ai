@@ -1,0 +1,9 @@
+# Writes the list of all functions in docs/PROGRAMOWANIE.md from the headers.
+[build_docs]
+Type = Program
+Category = Tools
+Sources = *.cpp
+Includes = tools
+OutputFolder = Binaries
+CompilerFlags = -O1
+LinkerFlags = -static

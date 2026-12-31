@@ -7,13 +7,17 @@
 #include "Slate/Commands.hpp"
 #include "Slate/DevTools.hpp"
 #include "Slate/Notifications.hpp"
-#include "App/Settings.hpp"
+#include "Runtime/FrameLoop.hpp"
+#include "Core/Project.hpp"
+#include "Core/Assets/Package.hpp"
 #include "Core/ReflectionMarkers.hpp"
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <unordered_map>
 
+class AreaManager;
 class MainHud;
 class StudioWidget;
 
@@ -23,7 +27,7 @@ class StudioWidget;
  * Every BppFunction can be chosen for a button in HudEditor. The button calls it directly.
  */
 BppClass(Category="Studio")
-class StudioUI {
+class StudioUI : public FFrameHost {
 public:
     // ---- Window ------------------------------------------------------------
     BppFunction(Category="Window", Tooltip="Close the program")
@@ -58,13 +62,56 @@ public:
     void OpenImport();
     BppFunction(Category="Tools", Opens="TextureWindow")
     void OpenLibrary();
+    BppFunction(Category="Assets", Tooltip="Write the selected objects, or all of them, as FBX, GLB, OBJ or STL")
+    void OpenExport();
+    BppFunction(Category="Assets", Tooltip="Write the asset under the mouse as a file for other programs")
+    void ExportAsset();
+    BppFunction(Category="Assets", Tooltip="Place an asset in front of the camera")
+    void PlaceModel(std::string Asset);
+    BppFunction(Category="Assets", Tooltip="Save the selected objects as one model asset")
+    void SaveSelectionAsAsset();
+    BppFunction(Category="Assets", Tooltip="Save the look of the active object as a material asset")
+    void SaveMaterialAsAsset();
+    BppFunction(Category="Assets", Tooltip="Move the asset under the mouse to the trash of the project")
+    void TrashAsset();
+    BppFunction(Category="Assets", Tooltip="Write .bc7, .wav and .scene files of older versions as .bppasset files")
+    void ConvertOldFiles();
+    BppFunction(Category="Selection", Tooltip="A click on one object selects the whole group")
+    void GroupSelection();
+    BppFunction(Category="Selection")
+    void UngroupSelection();
     BppFunction(Category="Tools", Opens="HelpWindow")
     void OpenHelp();
 
+    // ---- Project, see StudioProject.cpp ------------------------------------
+    BppFunction(Category="Project", Opens="ProjectWindow", Tooltip="Make a new project or open another one")
+    void OpenProjects();
+    BppFunction(Category="Project", Opens="GameWindow", Tooltip="First level, window and files of the finished game")
+    void OpenGameSettings();
+    BppFunction(Category="Project", Tooltip="Start the game in a window of its own, without the editor")
+    void PlayGame();
+    BppFunction(Category="Project", Tooltip="Make windows and menus of the game in HudEditor")
+    void OpenHudEditor();
+    /** @brief Open a page in HudEditor. */
+    void EditPage(const std::filesystem::path& file);
+    BppFunction(Category="Project", Tooltip="Show the folder of the project in Windows")
+    void ShowProjectFolder();
+    /** @brief Start the editor again with another project. Returns the reason when that is not possible. */
+    std::string OpenProject(const std::string& file);
+    /** @brief Make a project and open it. Returns the reason when that is not possible. */
+    std::string CreateProject(const FNewProject& project);
+    /** @brief Write the finished game to a folder in the background. A message tells when it is done. */
+    void PackageGame(const std::string& folder);
+    bool IsPackaging() const { return packaging.valid(); }
+    /** @brief Show the first level of the project. A new project gets one. */
+    void OpenStartLevel();
+
     // ---- Scene -------------------------------------------------------------
-    BppFunction(Category="Scene", Tooltip="Save Engine/Content/Studio.scene")
+    BppFunction(Category="Scene", Tooltip="Save the level that is open")
     void SaveScene();
-    BppFunction(Category="Scene", Tooltip="Load Engine/Content/Studio.scene")
+    BppFunction(Category="Scene", Opens="ScriptWindow", Tooltip="Save the scene as another level of the project")
+    void SaveSceneAs();
+    BppFunction(Category="Scene", Tooltip="Open the saved level again")
     void LoadScene();
     BppFunction(Category="Scene")
     void Undo();
@@ -98,12 +145,14 @@ public:
     void AddTeleCamera();
     BppFunction(Category="Scene", Tooltip="Add a small physics scene")
     void PhysicsDemo();
-    BppFunction(Category="Scene", Tooltip="Start or pause physics")
+    BppFunction(Category="Scene", Tooltip="Start or pause the game with scripts and physics")
     void TogglePlay();
-    BppFunction(Category="Scene", Tooltip="Stop physics and restore the scene")
+    BppFunction(Category="Scene", Tooltip="End the game and restore the scene")
     void StopPlay();
-    BppFunction(Category="Scene", Tooltip="Move physics forward by one sixtieth of a second")
+    BppFunction(Category="Scene", Tooltip="Move the game forward by one sixtieth of a second")
     void StepPlay();
+    BppFunction(Category="Scene", Tooltip="Build the scripts and load them")
+    void ReloadScripts();
     BppFunction(Category="Scene", Tooltip="Look through a scene camera")
     void TogglePreview();
 
@@ -247,6 +296,12 @@ public:
     void ArrayTool();
     BppFunction(Category="Object", Tooltip="Put the selected objects on the surface below them")
     void DropToFloor();
+    BppFunction(Category="Object", Tooltip="Add a modifier to the active object, for example Array")
+    void AddModifier(std::string Type);
+    BppFunction(Category="Object", Tooltip="Change an option of a modifier of the active object. The first modifier is 0")
+    void SetModifier(int32_t Modifier, std::string Option, std::string Value);
+    BppFunction(Category="Object", Tooltip="Give the active object physics: Dynamic, Static, Kinematic, Trigger, Character or None")
+    void SetPhysics(std::string Kind);
     BppFunction(Category="Selection", Tooltip="Select with a rectangle. Shift adds, Ctrl removes")
     void BoxSelect();
 
@@ -261,7 +316,7 @@ public:
     void CycleViewMode();
 
     // ---- Content browser ---------------------------------------------------
-    BppFunction(Category="Content")
+    BppFunction(Category="Content", Tooltip="Show or hide the content browser")
     void ToggleDrawer();
     BppFunction(Category="Content", Tooltip="Browse the whole Engine folder")
     void ToggleEngineFolder();
@@ -273,10 +328,14 @@ public:
     void NewScript();
     BppFunction(Category="Content", Tooltip="Rename the C++ class chosen in the content browser", Opens="ScriptWindow")
     void RenameScript();
-    BppFunction(Category="Content", Tooltip="Move the C++ class chosen in the content browser to build/Trash", Opens="ScriptWindow")
+    BppFunction(Category="Content", Tooltip="Move the C++ class chosen in the content browser to the trash of the project", Opens="ScriptWindow")
     void DeleteScript();
     BppFunction(Category="Content", Opens="ScriptWindow")
     void NewFolder();
+
+    // ---- Areas -------------------------------------------------------------
+    BppFunction(Category="Areas", Tooltip="Bring an editor to the front: Viewport, Outliner, Properties, Content, Text, Console or Statistics")
+    void ShowEditor(const std::string& Type);
 
     // ---- Developer tools ---------------------------------------------------
     BppFunction(Category="Developer", Tooltip="Console with all commands and settings")
@@ -292,33 +351,32 @@ public:
 
     /** @param persistent False keeps the settings files of the user untouched, for tests. */
     StudioUI(BppEngine& engine, BPP::SceneEditor::Scene& scene, bool persistent = true);
-    ~StudioUI();
-    StudioUI(const StudioUI&) = delete;
-    StudioUI& operator=(const StudioUI&) = delete;
+    ~StudioUI() override;
     static StudioUI* Get() { return current; }
 
-    void Resize();
-    void FramePresented();
+    void Resize() override;
     /** @brief Read the layout again after it was saved in HudEditor. False keeps the present pages. */
-    bool ReloadInterface(const char* file);
+    bool ReadInterface();
+    void ReloadInterface() override;
     void CheckWorkspace(int frame);
+    void CheckDetails(int frame);
     /** @brief Forward keys, animations and tooltips of widgets. Returns true when the HUD must be drawn again. */
-    bool TickWidgets(float seconds);
+    bool TickWidgets(float seconds) override;
     /** @brief Copy the state of the editor to every visible page. */
-    void Refresh();
-    bool dirty = true;
+    void Refresh() override;
+    bool TestFrame(int number) override;
 
     // ---- Used by the widget classes ----------------------------------------
-    BppEngine& engine;
-    BPP::SceneEditor::Scene& scene;
     /** Edit Mode of the active object. */
     BPP::SceneEditor::MeshEditor edit;
+    bool GameHasKeys() const override;
     BPP::Slate::FUICommandList commands;
     FEditorSettings settings;
     std::string status = "Press F1 for all shortcuts";
-    uint32_t fps = 0;
-    bool showFps = true, showHints = true, drawer = true, dockLeft = false;
+    bool showFps = true, showHints = true;
     float tileSize = 92;
+    /** @brief Windows of the editor, see Areas.hpp. */
+    AreaManager& Areas() const { return *areas; }
 
     /** @brief Page with this class while it is visible, or null. */
     BPP::UserWidget* FindPage(const std::string& className) const;
@@ -331,29 +389,61 @@ public:
     void Notify(const std::string& text, BPP::Slate::ENotification kind = BPP::Slate::ENotification::Info);
     std::string ChordOf(const std::string& command);
     void SettingsChanged() { settingsDirty = dirty = true; }
-    FRect DrawerRect() const;
     /** @brief Return to whole objects. Changes stay. */
     void LeaveEditMode();
     /** @brief Give the shapes of Edit Mode to the renderer. Call before every frame. */
-    void UpdateOverlay();
+    void UpdateOverlay() override;
     /** @brief Selection rectangle in window pixels. False while there is none. */
     bool BoxRect(FRect& rect) const;
+    /** @brief True while the scene is visible at a window position. Shortcuts and clicks for objects work only there. */
+    bool InViewport(glm::vec2 p) const;
+    /** @brief Window position relative to the upper left corner of the viewport. */
+    glm::vec2 Local(glm::vec2 p) const;
 
     struct Asset { std::filesystem::path path; bool directory = false, pair = false; };
     std::vector<Asset> assets, folders;
     std::filesystem::path assetRoot, assetPath;
     std::string selectedScript;             ///< Class name chosen with the right mouse button.
+    std::vector<std::filesystem::path> droppedFiles; ///< Dragged onto the window and not imported yet.
+    std::filesystem::path selectedAsset;    ///< File of an asset chosen with the right mouse button.
     bool showEngine = false, writableFolder = false;
     uint64_t assetRevision = 0;
     void Navigate(std::filesystem::path folder);
+    /** @brief Go to Content of the project, or to the files of the engine. */
+    void ShowProjectFiles();
     void OpenAsset(const std::filesystem::path& path);
     void ReloadAssets();
 
+    // ---- Details panel, see StudioDetails.cpp ------------------------------
+    /** Tab that new Details panels open first. It follows the last one the user chose. */
+    int detailsTab = 0;
+    /** @brief List with a search field at the mouse. The callback receives the value of the chosen row. */
+    void OpenPicker(const std::string& title, std::vector<struct FPickerItem> items, std::function<void(const std::string&)> chosen);
+    /** Running object of a script while the scene plays, or null. The Details panel reads and writes its values then. */
+    std::function<void*(int object, size_t slot)> LiveScript;
+    /** @brief Call after script classes were loaded again. Their defaults are read once more. */
+    void ScriptClassesChanged() { ++scriptRevision; dirty = true; }
+    uint64_t scriptRevision = 0;
+    /** @brief Whether a class can be added to an object as a script. */
+    /** @brief Open the source of a script class in the program for .cpp files. */
+    void OpenScriptSource(const std::string& className);
+
     std::string TextureName(int object) const;
-    bool ApplyTexture(const std::filesystem::path& path);
-    /** @brief Convert an image to BC7. Returns the new file or an empty path. */
-    std::filesystem::path ImportFile(const std::filesystem::path& path);
+    /** @brief Give the active mesh a texture asset. */
+    bool ApplyTexture(const std::string& asset);
+    /** @brief What a double click does: place a model, assign a texture or material, open a scene, play a sound. */
+    void UseAsset(const std::string& asset, EAssetType type);
+    /** @brief Import a model, picture or sound into the folder that the content browser shows. Returns the name of the asset or nothing. */
+    std::string ImportFile(const std::filesystem::path& path);
+    /** @brief Folder of the content browser inside of Content, for names of new assets. */
+    std::string ContentFolder() const;
+    /** @brief Folder for new C++ classes: the shown one inside of Source, otherwise Source itself. */
+    std::filesystem::path ScriptFolder() const;
+    /** Level that is open. Saving writes it. */
+    std::string level = FProject::Get().Settings.StartLevel;
+
 private:
+    friend class AreaManager;
     static StudioUI* current;
     FInputComponent input;
     BPP::Slate::FSlateApplication slate;
@@ -361,14 +451,20 @@ private:
     BPP::Slate::FProfilerOverlay profiler;
     std::vector<std::string> consoleCommands;
     std::unique_ptr<BPP::UserWidget> main;
+    std::unique_ptr<AreaManager> areas;
     std::vector<std::unique_ptr<BPP::UserWidget>> menus, windows;
     /** A page may close itself from one of its own buttons, so it is destroyed in the next frame. */
     std::vector<std::unique_ptr<BPP::UserWidget>> closed;
-    std::unordered_map<std::string, uint32_t> textures;
+    std::future<std::string> packaging;    ///< Runs until its message was shown.
+    std::string packageFolder;
+    bool startGame = false;                ///< Waits for the scripts.
+    void TickProject();
+    void StartGame();
     bool persistent = true, settingsDirty = false, chordsDirty = false, changing = false, orbiting = false;
-    bool wrapMouse = true, notifications = true, autosave = false, loadOnStart = false;
-    int frameLimit = 0, orbitButton = 0, panelWidth = 330, drawerHeight = 232, background = 0, viewMode = 0;
-    float saveDelay = 0, autosaveMinutes = 5, autosaveTime = 0, ambient = .18f, exposure = 1, highlight = .24f;
+    bool profiling = false;
+    bool wrapMouse = true, notifications = true, autosave = false;
+    int orbitButton = 0, viewMode = 0;
+    float saveDelay = 0, autosaveMinutes = 5, autosaveTime = 0, highlight = .24f;
     glm::vec2 lastMouse{};
     // Edit Mode and rectangle selection
     enum class EBox { None, Waiting, Pressed, Dragging };
@@ -377,8 +473,6 @@ private:
     uint64_t overlayRevision = 0;
     float mergeDistance = .001f;
     int arrayCopies = 4;
-    std::chrono::steady_clock::time_point fpsStart = std::chrono::steady_clock::now(), presented = std::chrono::steady_clock::now();
-    uint32_t frameCount = 0;
 
     void MapCommands();
     void MapEditCommands();
@@ -396,6 +490,8 @@ private:
     void Begin(bool keepMenus = false);
     BPP::UserWidget* ShowPage(const std::string& className);
     bool CreatePages();
+    /** @brief Measure frames only while somebody looks at the numbers. */
+    void UpdateProfiler();
     void SaveSettings();
     void ToggleMenu(const std::string& className, bool submenu = false);
     void AddObject(BPP::SceneEditor::Primitive kind, const std::function<void(BPP::SceneEditor::Component&)>& setup = {});
@@ -405,8 +501,11 @@ private:
     void Align(int axis);
     void TurnCamera(float yaw, float pitch);
     void OpenScript(int action);
-    void WriteScene(const std::string& path);
-    void ReadScene(const std::string& path);
+    void WriteScene(const std::string& asset);
+    void ReadScene(const std::string& asset);
+    /** @brief Ask for a file name. The first extension of the filter is the usual one. Empty when it was cancelled. */
+    std::filesystem::path AskForFile(const wchar_t* title, const wchar_t* filter, const std::string& name);
+    bool LoadLevel(const std::string& name);
     /** True while no window, menu or drag uses the keyboard. */
     bool Idle() const;
     bool HandleKey(const BPP::FKeyEvent& event);
@@ -418,12 +517,9 @@ private:
     void RightClick(int32_t x, int32_t y);
     void MouseMove(int32_t x, int32_t y);
     void Wheel(int32_t delta);
-    bool InViewport(glm::vec2 p) const;
-    glm::vec2 Local(glm::vec2 p) const;
     glm::vec2 LocalMouse() const;
 public:
     /** Values for the shader, see UniformBufferObject::shading. */
-    glm::vec4 Shading() const { return {ambient, exposure, edit.Active() ? 0.f : highlight, 0}; }
-    int ViewMode() const { return viewMode; }
-    bool ShouldLoadOnStart() const { return loadOnStart; }
+    glm::vec4 Shading() const override { auto shading = FFrameHost::Shading(); shading.z = edit.Active() ? 0.f : highlight; return shading; }
+    int ViewMode() const override { return viewMode; }
 };
