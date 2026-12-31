@@ -163,7 +163,7 @@ Summary Executor::Run(std::vector<Action>& actions) {
                     if (tool::fs::path(output).has_parent_path()) tool::fs::create_directories(tool::fs::path(output).parent_path());
                 if (!action.responseFile.empty()) tool::WriteIfChanged(action.responseFile, action.responseText);
                 if (action.link) MoveLockedOutput(action.outputs[0], project.intermediate + "/replaced");
-                result = RunProcess(action.command);
+                result = RunProcess(action.command, action.folder);
                 if (!result.code && !action.stagedLibrary.empty()) {
                     std::string text;
                     if (!tool::ReadText(action.stagedLibrary, text)) throw std::runtime_error("Missing " + action.stagedLibrary);

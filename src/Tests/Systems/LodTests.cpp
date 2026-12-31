@@ -1,7 +1,7 @@
 // Settings for levels of detail: averaged vertices, numbers and distances, smooth transitions, methods of a game, caches and files.
 #include "Check.hpp"
 #include "Shapes.hpp"
-#include "App/SceneFile.hpp"
+#include "SceneEditor/SceneFile.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/TaskGraph.hpp"
 #include "Engine/Engine.hpp"

@@ -247,36 +247,80 @@ void Errors() {
         CHECK(scene.StopPlay());
     }
 }
+/** Send a key to the bindings as the window does. Flags as in event.asm: 1 pressed, 128 released, 2 Shift, 4 Ctrl, 8 Alt. */
+void Send(int flags, FKey key) { if (auto* found = EventBindings.Keyboard.FindBinding(InputEvent{InputFlags(flags), key.Value})) BroadcastFunc(found); }
 void Keys() {
-    CHECK(ParseInputChord("Ctrl+Shift+S").bCtrl && ParseInputChord("Space").Key == EKeys::SpaceBar && ParseInputChord("LeftMouse").Key == EKeys::LeftMouseButton && ParseInputChord("Shift").Key == EKeys::Shift && !ParseInputChord("Nonsense").Key.IsValid());
     CHECK(BPP::FKeyChord::Parse("Shift").ToString() == "Shift" && BPP::FKeyChord::Parse("Mouse4").ToString() == "Mouse4");
-    FProjectInput input;
-    input.SetDefaults();
-    input.Functions.push_back({"Ctrl+H", true, "TestActor", "Faster", {BppValue(2.5f)}});
-    const std::string file = "build/test-input.json";
-    CHECK(input.Save(file));
-    FProjectInput again;
-    CHECK(again.Load(file) && again.Actions.size() == input.Actions.size() && again.Axes.size() == input.Axes.size() && again.FindAxis("MoveForward")->Keys == input.FindAxis("MoveForward")->Keys);
-    CHECK(again.Functions.size() == 1 && again.Functions[0].Released && again.Functions[0].Arguments[0].AsString() == "2.5");
-    { FILE* broken = std::fopen(file.c_str(), "wb"); std::fputs("{ \"actions\": [", broken); std::fclose(broken); }
-    CHECK(!again.Load(file) && again.Actions.size() == input.Actions.size());
-    std::filesystem::remove(file);
-    CHECK(again.Load(file) && again.Functions.empty());
-    // Values without a key and switched off components.
     FInputSettings::ClearMappings();
-    FInputSettings::SetAnalogValue("Turn", 3);
-    CHECK(GetInputAxisValue("Turn") == 3);
-    float turned = 0;
-    FInputComponent component;
-    component.BindAxis("Turn", [&](float value) { turned = value; });
     Nwxinit();
-    NwxPollEvents();
-    CHECK(turned == 3);
-    component.bEnabled = false;
-    FInputSettings::SetAnalogValue("Turn", 5);
-    NwxPollEvents();
-    CHECK(turned == 3);
-    FInputSettings::ClearMappings();
+    int jumps = 0, ends = 0;
+    float turned = 0;
+    {
+        FInputComponent component;
+        component.BindAction("Jump", IE_Pressed, [&] { ++jumps; });
+        component.BindAction("Jump", IE_Released, [&] { ++ends; });
+        component.AddAction("Jump", {EKeys::SpaceBar, FInputChord(EModifierKey::Control, EKeys::J)});
+        Send(1, EKeys::SpaceBar);
+        Send(1 | 2, EKeys::SpaceBar);
+        Send(1 | 2 | 4 | 8, EKeys::SpaceBar);
+        Send(128 | 2, EKeys::SpaceBar);
+        CHECK(jumps == 3 && ends == 1);
+        Send(1, EKeys::J);
+        CHECK(jumps == 3);
+        Send(1 | 4, EKeys::J);
+        CHECK(jumps == 4);
+        // New keys replace the old ones, and one press calls the function once, also for Shift and the mouse.
+        component.AddAction("Jump", {EKeys::Shift, EKeys::LeftMouseButton});
+        Send(1, EKeys::SpaceBar);
+        CHECK(jumps == 4);
+        Send(1 | 2, EKeys::Shift);
+        CHECK(jumps == 5);
+        if (auto* button = EventBindings.Mouse.FindBinding(KeyMapfinder::MouseKey(MouseDOWN, EKeys::LeftMouseButton.GetCode()))) BroadcastMouseFunc(button, 0, 0);
+        CHECK(jumps == 6);
+        component.AddAxis("Turn", {{EKeys::MouseX, 2.f}, {EKeys::MouseY, -1.f}});
+        component.BindAxis("Turn", [&](float value) { turned = value; });
+        FInputSettings::SetKeyValue(EKeys::MouseX, 3);
+        FInputSettings::SetKeyValue(EKeys::MouseY, 1);
+        NwxPollEvents();
+        CHECK(turned == 5 && !IsInputKeyDown(EKeys::MouseX));
+        component.AddAxis("Turn", {{EKeys::MouseY, 4.f}});
+        CHECK(GetInputAxisValue("Turn") == 4);
+        // Values without a key and switched off components.
+        FInputSettings::SetAnalogValue("Turn", 3);
+        CHECK(GetInputAxisValue("Turn") == 7);
+        component.bEnabled = false;
+        NwxPollEvents();
+        CHECK(turned == 5);
+        FInputSettings::ClearMappings();
+        CHECK(GetInputAxisValue("Turn") == 0);
+    }
+    // Default keys of the world, changed by a script, also after new code was loaded.
+    Scene scene;
+    scene.Initialize(UINT32_MAX);
+    scene.EnsureIds();
+    scene.components[0].scripts.push_back({"TestKeys", true, {}});
+    scene.BeginPlay();
+    UWorld world(scene, nullptr);
+    world.BeginPlay(Global());
+    for (int i = 0; i < 2; ++i) {
+        Run(world, .1f);
+        auto* actor = world.FindActor<TestKeys>(scene.names[0]);
+        CHECK(actor);
+        if (!actor) break;
+        Send(1, EKeys::E);
+        CHECK(actor->used == 0);
+        Send(1 | 2, EKeys::Q);
+        CHECK(actor->used == 1);
+        if (auto* turn = EventBindings.Mouse.FindBinding(KeyMapfinder::MouseKey(MouseWheel))) BroadcastMouseFunc(turn, 240, 0);
+        world.Tick(1.f / 60, true, true);
+        CHECK(GetInputAxisValue("Zoom") == 2 && GetInputAxisValue("Look") == -2);
+        world.Tick(1.f / 60, true, true);
+        CHECK(GetInputAxisValue("Zoom") == 0);
+        if (!i) { world.BeginReload(); world.EndReload(Global()); }
+    }
+    world.EndPlay();
+    scene.StopPlay();
+    CHECK(!EventBindings.Keyboard.FindBinding(InputEvent{InputFlags::KEY, EKeys::Q.Value}));
 }
 void Saving() {
     TestActor actor;

@@ -17,8 +17,8 @@ namespace BPP::SceneEditor {
 class EditMesh;
 class MeshEditor;
 // New kinds are appended so saved indices stay valid.
-enum class Primitive { Cube, Sphere, Plane, Camera, Light, Cylinder, Cone, Torus, Capsule };
-inline constexpr int PrimitiveCount = int(Primitive::Capsule) + 1;
+enum class Primitive { Cube, Sphere, Plane, Camera, Light, Cylinder, Cone, Torus, Capsule, Model };
+inline constexpr int PrimitiveCount = int(Primitive::Model) + 1;
 inline constexpr size_t MaxObjects = 2048;
 inline bool IsMesh(Primitive p) { return p != Primitive::Camera && p != Primitive::Light; }
 
@@ -43,6 +43,10 @@ struct Component {
     uint32_t uid = 0;                  // set by the scene, survives removing and reordering objects
     std::vector<FScriptSlot> scripts;  // classes deriving from AActor
     std::vector<std::string> tags;     // for scripts, see AActor::ActorHasTag
+    /** Mesh asset whose triangles the object shows, see Scene::SetMeshAsset. Empty after the shape was edited. */
+    std::string asset;
+    /** Objects with the same number belong together, for example the parts of a model. 0 is no group. */
+    uint32_t group = 0;
     // Set by Scene::SetMesh after the shape was edited. Copies of the object share it.
     std::shared_ptr<const EditMesh> mesh;
     glm::vec3 center{0};               // middle of the collision shape in local units
@@ -54,7 +58,7 @@ struct Component {
     std::shared_ptr<const FModifiedShape> modified; // set by the scene while there are modifiers
     std::shared_ptr<const FBaseShape> base;         // own shape of a primitive that was never edited, while it is modified
     /** @brief Middle and half size of the shape that is visible, before the scale. */
-    glm::vec3 ShapeCenter() const { return modified ? modified->center : mesh ? center : glm::vec3(0); }
+    glm::vec3 ShapeCenter() const { return modified ? modified->center : mesh || kind == Primitive::Model ? center : glm::vec3(0); }
     glm::vec3 ShapeHalf() const { return modified ? modified->half : kind == Primitive::Capsule && !mesh ? half + glm::vec3(0, half.x, 0) : half; }
 };
 /** @brief Sun, sky and fog of a scene. */
@@ -149,8 +153,28 @@ public:
     int axis = -1;
     TypedNumber typed;                       // replaces the mouse while something is moved
 
+    // ---- Making objects. The editor and scripts use the same functions. -----
     void Initialize(uint32_t texture);
+    /** @brief New object where the camera looks. It is not selected. Returns its index, or -1 when the scene is full. */
+    int Create(Primitive primitive, const std::string& name = {}, uint32_t texture = UINT32_MAX);
+    /** @brief Create an object and select it. */
     bool Add(Primitive primitive, uint32_t texture = UINT32_MAX);
+    /** @brief Copy an object with everything that belongs to it. It is not selected. Returns its index or -1. */
+    int Copy(int index);
+    /** @brief Place all parts of a model or mesh asset. They form a group. Empty when it does not exist or does not fit. */
+    std::vector<int> AddModel(const std::string& asset, glm::vec3 position, glm::vec3 rotation = {}, glm::vec3 scale = glm::vec3(1));
+    /** @brief Show the triangles of a mesh asset. Modifiers, material and physics stay. */
+    bool SetMeshAsset(int index, const std::string& asset);
+    /** @brief Use a texture asset. An empty name removes the texture. */
+    bool SetTexture(int index, const std::string& asset);
+    bool SetMaterial(int index, const ObjectMaterial& material);
+    /** @brief Take color, shine and texture from a material asset. */
+    bool ApplyMaterial(int index, const std::string& asset);
+    /** @brief Call it after an object was moved or changed directly. Resting bodies start to move again. */
+    void Wake(int index);
+    /** @brief Write the scene as an asset, or read one. Old .scene files can be read as well. */
+    bool Save(const std::string& asset) const;
+    bool Load(const std::string& asset);
     bool Remove(int index);
     int DeleteSelected();
     int DuplicateSelected();
@@ -162,6 +186,12 @@ public:
     std::string Unique(const std::string& name) const;
     size_t Triangles() const;
     void Select(int index, bool extend);
+    /** @brief The same for all objects of its group. */
+    void SelectGroup(int index, bool extend);
+    /** @brief Give the selected objects a number of their own, or none. Returns how many there are. */
+    int GroupSelected(bool group);
+    /** @brief Line from the camera through a pixel of the view. */
+    void Ray(float x, float y, float width, float height, glm::vec3& origin, glm::vec3& direction) const;
     int Pick(float x,float y,float width,float height) const;
     void Focus();
     void FrameAll();
@@ -278,6 +308,7 @@ private:
     std::vector<float> arraySteps;     // distances of each object in the array, 0 stays
     glm::vec2 start{};
     glm::vec3 pivot{};
+    uint32_t NewGroup() const;
     Physics::Collider Collider(unsigned index) const;
     /** Middle of each collision shape. Bodies with an edited mesh move around it instead of around their origin. */
     mutable std::vector<glm::vec3> centers;

@@ -8,11 +8,13 @@
  *           BPP::UserWidget (interface page made in HudEditor)
  * World:    GetWorld()->SpawnActor<T>(), FindActor(), LineTraceSingle(), SetViewTarget(), OpenLevel()
  * Speed:    UOptimization, GetWorld()->AcquireActor<T>(), GetActorsInRadius<T>(), ParallelFor(), TSoaArray
- * Helpers:  FVector, FRotator, FMath, Print(), UGameplayStatics, FProjectInput
+ * Helpers:  FVector, FRotator, FMath, Print(), UGameplayStatics, FInputComponent
  * All functions are described in docs/PROGRAMOWANIE.md.
  */
+#include "Core/Project.hpp"
+#include "AssetTools/AssetTools.hpp"
+#include "Engine/Assets/Assets.hpp"
 #include "Gameplay/Character.hpp"
-#include "Gameplay/Input.hpp"
 #include "Gameplay/Particles.hpp"
 #include "Gameplay/Optimization.hpp"
 #include "Core/Systems/Parallel.hpp"

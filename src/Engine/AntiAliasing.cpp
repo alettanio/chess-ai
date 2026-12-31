@@ -1,5 +1,6 @@
 #include "Engine/AntiAliasing.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 
 #include <array>
 #include <string>
@@ -15,16 +16,6 @@ extern std::vector<uint32_t> Shejdercompile(const std::string& source,
 // Helpers
 // ============================================================
 
-static uint32_t findMemoryType(VkPhysicalDevice phys, uint32_t filter, VkMemoryPropertyFlags props) {
-    VkPhysicalDeviceMemoryProperties mem;
-    vkGetPhysicalDeviceMemoryProperties(phys, &mem);
-    for (uint32_t i = 0; i < mem.memoryTypeCount; i++) {
-        if ((filter & (1 << i)) && (mem.memoryTypes[i].propertyFlags & props) == props)
-            return i;
-    }
-    LOG_ERR("msaa: failed to find memory type");
-    return 0;
-}
 
 // ============================================================
 // MSAA (Multisample Anti-Aliasing)
@@ -79,26 +70,7 @@ static void msaaCreateImage(
     imgInfo.usage = usage;
     imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    if (vkCreateImage(device, &imgInfo, nullptr, &outImage) != VK_SUCCESS) {
-        LOG_ERR("msaa: failed to create multisampled image");
-        return;
-    }
-
-    VkMemoryRequirements memReq{};
-    vkGetImageMemoryRequirements(device, outImage, &memReq);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memReq.size;
-    allocInfo.memoryTypeIndex = findMemoryType(phys, memReq.memoryTypeBits,
-                                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &outMemory) != VK_SUCCESS) {
-        LOG_ERR("msaa: failed to allocate multisampled image memory");
-        return;
-    }
-
-    vkBindImageMemory(device, outImage, outMemory, 0);
+    if (!CreateImage(device, phys, imgInfo, outImage, outMemory)) { LOG_ERR("msaa: failed to create a multisampled image"); return; }
 
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;

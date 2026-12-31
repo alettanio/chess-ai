@@ -1,6 +1,6 @@
 // Edit Mode without a window: conversion, every operation, selection, tools, undo and scene files.
 #include "Systems/Check.hpp"
-#include "App/SceneFile.hpp"
+#include "SceneEditor/SceneFile.hpp"
 #include "SceneEditor/MeshEdit.hpp"
 #include "SceneEditor/MeshEditor.hpp"
 #include "SceneEditor/SceneEditor.hpp"

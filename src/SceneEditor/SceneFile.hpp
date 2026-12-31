@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <unordered_set>
 
 namespace SceneFile {
@@ -87,6 +88,8 @@ inline void SaveExtras(std::ostream& f,const Scene& scene){
             f<<"MATERIAL "<<i<<' '<<m.color.r<<' '<<m.color.g<<' '<<m.color.b<<' '<<m.color.a<<' '<<m.roughness<<' '<<m.metallic<<' '<<m.emission<<' '<<m.flags<<' '
              <<m.tiling.x<<' '<<m.tiling.y<<' '<<m.offset.x<<' '<<m.offset.y<<'\n';
         if(c.shape!=EBodyShape::Automatic||c.body.lockMove||c.body.lockTurn)f<<"BODY "<<i<<' '<<int(c.shape)<<' '<<int(c.body.lockMove)<<' '<<int(c.body.lockTurn)<<'\n';
+        if(!c.asset.empty())f<<"ASSET "<<i<<' '<<std::quoted(c.asset)<<'\n';
+        if(c.group)f<<"GROUP "<<i<<' '<<c.group<<'\n';
         if(!c.tags.empty()){
             f<<"TAGS "<<i<<' '<<c.tags.size();
             for(const auto& tag:c.tags)f<<' '<<std::quoted(tag);
@@ -140,6 +143,13 @@ inline bool LoadExtras(std::istream& f,Scene& scene){
         }else if(word=="FOG"){
             auto& e=scene.environment;
             if(!(f>>e.fog)||!readVec(f,e.fogColor)||!(f>>e.fogHeight>>e.fogFalloff>>e.fogFromSky))return false;
+        }else if(word=="ASSET"){
+            std::string name;
+            if(!object(i)||!(f>>std::quoted(name)))return false;
+            // The name stays when the file is missing, so nothing is lost when the scene is saved again.
+            if(IsMesh(scene.components[i].kind)&&!scene.SetMeshAsset(int(i),name))scene.components[i].asset=name;
+        }else if(word=="GROUP"){
+            if(!object(i)||!(f>>scene.components[i].group))return false;
         }else if(word=="TAGS"){
             if(!object(i)||!(f>>count)||count>most)return false;
             auto& tags=scene.components[i].tags;
@@ -176,10 +186,7 @@ inline bool LoadExtras(std::istream& f,Scene& scene){
     return false;
 }
 // Store filenames, never transient descriptor indices.
-template<class Lookup> bool Save(const Scene& scene,const std::filesystem::path& path,Lookup lookup){
-    auto temp=path;temp+=".tmp";
-    std::ofstream f(temp);
-    if(!f)return false;
+template<class Lookup> void Write(const Scene& scene,std::ostream& f,Lookup lookup){
     f<<std::setprecision(9)<<"BPP_SCENE_3 "<<scene.objects.size()<<' ';
     writeVec(f,scene.gravity);writeVec(f,scene.camera.target);
     f<<scene.camera.yaw<<' '<<scene.camera.pitch<<' '<<scene.camera.distance<<' '<<scene.camera.ortho<<'\n';
@@ -204,13 +211,16 @@ template<class Lookup> bool Save(const Scene& scene,const std::filesystem::path&
     }
     SaveMeshes(f,scene);
     SaveExtras(f,scene);
+}
+template<class Lookup> bool Save(const Scene& scene,const std::filesystem::path& path,Lookup lookup){
+    auto temp=path;temp+=".tmp";
+    std::ofstream f(temp);
+    if(!f)return false;
+    Write(scene,f,lookup);
     f.close();
     return f&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
 }
-template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path,Resolve resolve){
-    std::error_code ec;
-    if(std::filesystem::file_size(path,ec)>256*1024*1024||ec)return false;
-    std::ifstream f(path);
+template<class Resolve> bool Read(Scene& scene,std::istream& f,Resolve resolve){
     Scene next;
     auto& cam=next.camera;
     // Preferences belong to the user, not to the file.
@@ -227,10 +237,9 @@ template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path
     std::vector<std::string> textures;
     for(int i=0;i<count;i++){
         int kind,motion;std::string name,tex;
-        if(!(f>>kind>>std::quoted(name)>>std::quoted(tex))||kind<0||kind>int(Primitive::Capsule)||
+        if(!(f>>kind>>std::quoted(name)>>std::quoted(tex))||kind<0||kind>=PrimitiveCount||
            name.empty()||!names.insert(name).second||!next.Add(Primitive(kind)))return false;
-        if(!tex.empty()&&tex!="@default"&&(tex.find_first_of("/\\:")!=std::string::npos||
-            std::filesystem::path(tex).extension()!=".bc7"))return false;
+        if(!tex.empty()&&tex!="@default"&&(tex.find('\\')!=std::string::npos||tex.find("..")!=std::string::npos||tex[0]=='/'||(tex.size()>1&&tex[1]==':')))return false;
         textures.push_back(tex);
         next.names.back()=name;
         auto& c=next.components.back();auto& d=next.objects.back().data;auto& b=c.body;
@@ -279,5 +288,11 @@ template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path
     }
     scene=std::move(next);
     return true;
+}
+template<class Resolve> bool Load(Scene& scene,const std::filesystem::path& path,Resolve resolve){
+    std::error_code ec;
+    if(std::filesystem::file_size(path,ec)>256*1024*1024||ec)return false;
+    std::ifstream f(path);
+    return Read(scene,f,resolve);
 }
 }

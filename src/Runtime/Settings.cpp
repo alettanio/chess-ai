@@ -1,11 +1,17 @@
-#include "App/Settings.hpp"
+#include "Runtime/Settings.hpp"
+#include "Core/Text.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
+bool Write(const FJson& json, const std::string& path) {
+    std::error_code ignored;
+    std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ignored);
+    return json.Save(path);
+}
 }
 void FSetting::Apply(double value) const {
     if (!std::isfinite(value)) return;
@@ -47,7 +53,10 @@ bool FEditorSettings::Load(const std::string& path) {
 bool FEditorSettings::Save(const std::string& path) const {
     auto json = FJson::Object();
     for (const auto& item : items) if (item.Saved && !item.IsDefault()) json.Set(item.Name, item.Get());
-    std::error_code ignored;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
-    return json.Save(path);
+    return Write(json, path);
+}
+bool FEditorSettings::SaveGame(const std::string& path) const {
+    auto json = FJson::Object();
+    for (const auto& item : items) if (item.Game) json.Set(item.Name, item.Get());
+    return Write(json, path);
 }

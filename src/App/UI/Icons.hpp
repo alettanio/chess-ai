@@ -5,7 +5,7 @@ constexpr const char *Save = "save", *Open = "open", *Undo = "undo", *Redo = "re
     *Play = "play", *Pause = "pause", *Stop = "stop", *Camera = "camera", *Light = "light", *Mesh = "mesh", *Settings = "settings", *Help = "help", *Add = "add",
     *Close = "close", *Minimize = "minimize", *Maximize = "maximize", *Restore = "restore", *Search = "search", *Refresh = "refresh", *Up = "arrow_up", *Folder = "folder",
     *Code = "code", *File = "file", *Picture = "picture", *Delete = "delete", *Rename = "rename", *Hidden = "hidden", *Eye = "eye", *Keyboard = "keyboard", *Gamepad = "gamepad",
-    *Import = "import", *Monitor = "monitor", *Speed = "speed", *Physics = "physics", *Layout = "layout", *Reset = "reset", *Right = "chevron_right", *Console = "console",
+    *Import = "import", *Sound = "sound", *Monitor = "monitor", *Speed = "speed", *Physics = "physics", *Layout = "layout", *Reset = "reset", *Right = "chevron_right", *Console = "console",
     *Scene = "scene", *Exit = "exit", *Drawer = "drawer", *Details = "details", *Rope = "rope",
     // Edit mode
     *EditMode = "edit_mode", *Vertex = "vertex", *Edge = "edge", *Face = "face", *Extrude = "extrude", *Inset = "inset", *Bevel = "bevel", *LoopCut = "loop_cut",

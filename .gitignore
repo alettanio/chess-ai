@@ -24,3 +24,4 @@ Engine/Config/Layout.json.damaged
 .vscode/
 compile_commands.json
 Engine/Saved/
+Engine/Config/Projects.json

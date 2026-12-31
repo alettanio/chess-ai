@@ -6,6 +6,7 @@
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <atomic>
+#include <unordered_map>
 #include <unordered_set>
 #include <cmath>
 #include <cstring>
@@ -138,8 +139,12 @@ void Scene::Initialize(uint32_t texture) {
     geometryDirty=true;dataDirty=false;
 }
 bool Scene::Add(Primitive p,uint32_t texture) {
-    if(objects.size()>=MaxObjects) return false;
-    if(mode!=Transform::None) return false;
+    const int i=Create(p,{},texture);
+    if(i>=0)Select(i,false);
+    return i>=0;
+}
+int Scene::Create(Primitive p,const std::string& wanted,uint32_t texture) {
+    if(objects.size()>=MaxObjects||mode!=Transform::None) return -1;
     Component c;
     c.kind=p;
     Object o; std::string name;
@@ -155,9 +160,12 @@ bool Scene::Add(Primitive p,uint32_t texture) {
         plane(o);name="Plane";o.data.position=camera.target;
         c.half={.6f,.005f,.6f};
     } else if(p==Primitive::Light){
-        if(std::count_if(components.begin(),components.end(),[](auto& item){return item.kind==Primitive::Light;})>=8)return false;
+        if(std::count_if(components.begin(),components.end(),[](auto& item){return item.kind==Primitive::Light;})>=8)return -1;
         lightIcon(o); name="Light";o.data.position=camera.target+glm::vec3(0,2,0);
         o.data.scale=glm::vec3(.38f);
+    } else if(p==Primitive::Model){
+        // A cube until SetMeshAsset, also when the asset is missing.
+        o.AddCube(camera.target,.5f);name="Model";
     } else {
         name="Camera";o.AddCube(camera.Position(),.14f);
         o.data.rotation=glm::degrees(glm::vec3(-camera.pitch,camera.yaw,0));
@@ -171,8 +179,10 @@ bool Scene::Add(Primitive p,uint32_t texture) {
         o.data.radius=.4f;
     }
     components.push_back(c);
-    const std::string unique=Unique(name);
-    o.data.texturePair=texture;objects.push_back(std::move(o));names.push_back(unique);Select(int(objects.size()-1),false);geometryDirty=true;return true;
+    names.push_back(Unique(wanted.empty()?name:wanted));
+    o.data.texturePair=texture;objects.push_back(std::move(o));
+    EnsureIds();
+    geometryDirty=true;return int(objects.size())-1;
 }
 glm::mat4 Scene::View() const {
     if(preview<0)return camera.View();
@@ -195,7 +205,7 @@ bool Scene::Impulse(int index,glm::vec3 impulse){
     auto& b=components[index].body;
     if(b.motion!=Physics::Motion::Dynamic)return false;
     b.velocity+=impulse/std::max(.001f,b.mass);
-    b.grounded=false;b.sleeping=false;b.sleepTimer=0;
+    b.grounded=false;Wake(index);
     return true;
 }
 Physics::Collider Scene::Collider(unsigned i) const {
@@ -226,7 +236,7 @@ bool Scene::SetVelocity(int i,glm::vec3 velocity){
     if(i<0||i>=int(components.size()))return false;
     auto& b=components[i].body;
     if(b.motion!=Physics::Motion::Dynamic&&b.motion!=Physics::Motion::Kinematic)return false;
-    b.sleeping=false;b.sleepTimer=0;b.velocity=velocity;
+    b.velocity=velocity;Wake(i);
     return true;
 }
 void Scene::Step(float dt){
@@ -375,11 +385,16 @@ void Scene::Select(int i,bool extend) {
     if(active<0)for(int j=int(objects.size())-1;j>=0;--j)if(objects[j].data.selected){active=j;break;}
     dataDirty=true;
 }
+void Scene::Ray(float x,float y,float w,float h,glm::vec3& o,glm::vec3& d) const {
+    const auto inv=glm::inverse(Projection(std::max(1.f,w)/std::max(1.f,h))*View()); const glm::vec2 ndc=glm::vec2(x/std::max(1.f,w),y/std::max(1.f,h))*2.f-1.f;
+    const glm::vec4 f=inv*glm::vec4(ndc,1,1);
+    o=preview<0?camera.Position():objects[size_t(preview)].data.position;d=glm::normalize(glm::vec3(f)/f.w-o);
+    if(preview<0&&camera.ortho){const auto nearPoint=inv*glm::vec4(ndc,0,1);o=glm::vec3(nearPoint)/nearPoint.w;d=camera.Forward();}
+}
 int Scene::Pick(float x,float y,float w,float h) const {
     if(w<=0||h<=0||x<0||y<0||x>w||y>h)return -1;
-    auto inv=glm::inverse(Projection(w/h)*View()); glm::vec2 ndc=glm::vec2(x/w,y/h)*2.f-1.f;
-    glm::vec4 f=inv*glm::vec4(ndc,1,1);glm::vec3 o=preview<0?camera.Position():objects[preview].data.position,d=glm::normalize(glm::vec3(f)/f.w-o);
-    if(preview<0&&camera.ortho){auto nearPoint=inv*glm::vec4(ndc,0,1);o=glm::vec3(nearPoint)/nearPoint.w;d=camera.Forward();}
+    glm::vec3 o,d;
+    Ray(x,y,w,h,o,d);
     float closest=std::numeric_limits<float>::max(); int index=-1;
     std::vector<float> distances(objects.size());
     auto trace=[&](unsigned i){
@@ -582,13 +597,43 @@ int Scene::DuplicateSelected(){
     }
     if(objects.size()+ids.size()>MaxObjects||lights>8)return 0;
     Checkpoint();Select(-1,false);
+    std::unordered_map<uint32_t,uint32_t> groups;
     for(int i:ids){
-        auto name=Unique(names[i]);
-        objects.push_back(objects[i]);components.push_back(components[i]);names.push_back(name);
-        objects.back().data.selected=1;active=int(objects.size())-1;
-        components.back().body.sleeping=false;components.back().uid=0;
+        const int copy=Copy(i);
+        // The copies of a group are a group of their own.
+        if(auto& group=components[size_t(copy)].group)group=groups.try_emplace(group,NewGroup()+uint32_t(groups.size())).first->second;
+        objects[size_t(copy)].data.selected=1;active=copy;
     }
     geometryDirty=true;return int(ids.size());
+}
+int Scene::Copy(int i){
+    if(i<0||i>=int(objects.size())||objects.size()>=MaxObjects)return -1;
+    auto object=objects[size_t(i)];auto component=components[size_t(i)];
+    object.data.selected=0;object.data.radius=std::abs(object.data.radius);
+    component.hidden=false;component.uid=0;component.body.sleeping=false;component.body.sleepTimer=0;
+    objects.push_back(std::move(object));components.push_back(std::move(component));names.push_back(Unique(names[size_t(i)]));
+    EnsureIds();geometryDirty=true;
+    return int(objects.size())-1;
+}
+uint32_t Scene::NewGroup() const{uint32_t last=0;for(const auto& c:components)last=std::max(last,c.group);return last+1;}
+void Scene::SelectGroup(int i,bool extend){
+    Select(i,extend);
+    if(i<0||i>=int(components.size())||!components[size_t(i)].group)return;
+    const auto selected=objects[size_t(i)].data.selected;
+    for(size_t j=0;j<objects.size();++j)if(components[j].group==components[size_t(i)].group&&!components[j].hidden)objects[j].data.selected=selected;
+    if(selected)active=i;else if(active>=0&&!objects[size_t(active)].data.selected){active=-1;for(int j=int(objects.size())-1;j>=0&&active<0;--j)if(objects[size_t(j)].data.selected)active=j;}
+}
+int Scene::GroupSelected(bool group){
+    if(active<0||mode!=Transform::None)return 0;
+    Checkpoint();
+    const auto number=group?NewGroup():0u;
+    int n=0;
+    for(size_t i=0;i<objects.size();++i)if(objects[i].data.selected){components[i].group=number;++n;}
+    return n;
+}
+void Scene::Wake(int i){
+    if(i<0||i>=int(components.size()))return;
+    components[size_t(i)].body.sleeping=false;components[size_t(i)].body.sleepTimer=0;dataDirty=true;
 }
 bool Scene::SetHidden(int i,bool hide){
     if(i<0||i>=int(objects.size())||mode!=Transform::None)return false;

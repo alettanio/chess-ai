@@ -45,6 +45,19 @@ public:
 protected:
     void Tick(float) override { if (made < 20) { ++made; if (auto* child = GetWorld()->SpawnActor<TestChild>(GetActorLocation() + FVector(float(made), 0, 0))) child->SetLifeSpan(.05f); } }
 };
+/** Replaces a default key and adds an axis. */
+BppClass()
+class TestKeys : public AActor {
+public:
+    int used = 0;
+protected:
+    void SetupInput(FInputComponent& Input) override {
+        Input.AddAction("Use", {EKeys::Q});
+        Input.BindAction("Use", IE_Pressed, this, &TestKeys::Use);
+        Input.AddAxis("Look", {{EKeys::MouseWheelAxis, -1.f}});
+    }
+    void Use() { ++used; }
+};
 BppClass()
 class TestGame : public BppScript {
 public:

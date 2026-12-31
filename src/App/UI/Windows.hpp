@@ -58,11 +58,11 @@ public:
     void OnRefresh() override;
 };
 
-/** @brief Asks for a name before a script or a folder is created, renamed or removed. */
+/** @brief Asks for a name before a script, a folder or a level is created, renamed or removed. */
 BppClass(Category="Studio")
 class ScriptWindow : public StudioWindow {
 public:
-    enum class EAction { Create, Rename, Delete, Folder };
+    enum class EAction { Create, Rename, Delete, Folder, Level };
     BppProperty(BindWidget)
     BPP::TextBlock* Title = nullptr;
     BppProperty(BindWidget)

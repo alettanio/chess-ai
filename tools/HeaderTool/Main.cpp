@@ -28,16 +28,17 @@ int Usage() {
 }
 }
 
-int main(int argc, char** argv) try {
+int main() try {
+    const auto given = tool::Arguments();
     const auto started = std::chrono::steady_clock::now();
     std::vector<Job> jobs;
     std::string manifest;
     bool check = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string option = argv[i];
+    for (size_t i = 0; i < given.size(); ++i) {
+        const auto& option = given[i];
         auto value = [&]() -> std::string {
-            if (++i >= argc) throw std::runtime_error(option + " needs a value");
-            return argv[i];
+            if (++i >= given.size()) throw std::runtime_error(option + " needs a value");
+            return given[i];
         };
         if (option == "--help" || option == "-h") { Usage(); return 0; }
         else if (option == "--root") tool::fs::current_path(value());

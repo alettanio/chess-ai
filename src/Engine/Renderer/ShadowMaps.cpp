@@ -1,11 +1,10 @@
 #include "Engine/Renderer/ShadowMaps.hpp"
 #include "Core/Core.h"
 #include "Engine/Objects/Objects.hpp"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <cmath>
-
-extern uint32_t createBuffer(VkDeviceSize, VkBufferUsageFlags, VkMemoryPropertyFlags, VkBuffer&, VkDeviceMemory&, VkDevice, VkPhysicalDevice);
 
 namespace {
 struct FCull { glm::mat4 matrix; glm::vec4 eye; uint32_t objects, first; float size; };
@@ -197,18 +196,7 @@ void FShadowMaps::Resize(uint32_t texels, uint32_t count) {
     info.arrayLayers = cascades;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    bool good = vkCreateImage(device, &info, nullptr, &image) == VK_SUCCESS;
-    if (good) {
-        VkMemoryRequirements needed{};
-        vkGetImageMemoryRequirements(device, image, &needed);
-        VkPhysicalDeviceMemoryProperties types{};
-        vkGetPhysicalDeviceMemoryProperties(physical, &types);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = needed.size;
-        for (uint32_t i = types.memoryTypeCount; i--;)
-            if (needed.memoryTypeBits >> i & 1 && types.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) allocation.memoryTypeIndex = i;
-        good = vkAllocateMemory(device, &allocation, nullptr, &memory) == VK_SUCCESS && vkBindImageMemory(device, image, memory, 0) == VK_SUCCESS;
-    }
+    const bool good = CreateImage(device, physical, info, image, memory);
     if (!good) {
         DestroyImages();
         // The shader always needs a map, even if it is never read.

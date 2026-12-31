@@ -1,4 +1,5 @@
 #include "App/AreaTree.hpp"
+#include "Core/Text.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -6,7 +7,7 @@
 #include <functional>
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 float Right(const FRect& r) { return r.X + r.Width; }
 float Bottom(const FRect& r) { return r.Y + r.Height; }
 /** Length of the common part of two ranges. */

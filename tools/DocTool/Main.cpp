@@ -20,7 +20,8 @@ struct Header { std::string file; std::vector<Type> types; };
 struct Chapter { const char* title; std::vector<const char*> headers; };
 
 const std::vector<Chapter> Chapters = {
-    {"Gra i skrypty", {"src/Gameplay/Actor.hpp", "src/Gameplay/World.hpp", "src/Gameplay/Character.hpp", "src/Gameplay/Particles.hpp", "src/Gameplay/Optimization.hpp", "src/Gameplay/Input.hpp", "src/Gameplay/Math.hpp", "src/Gameplay/Guard.hpp", "src/Core/Script.hpp"}},
+    {"Gra i skrypty", {"src/Gameplay/Actor.hpp", "src/Gameplay/World.hpp", "src/Gameplay/Character.hpp", "src/Gameplay/Particles.hpp", "src/Gameplay/Optimization.hpp", "src/Gameplay/Math.hpp", "src/Gameplay/Guard.hpp", "src/Core/Script.hpp", "src/Core/Project.hpp"}},
+    {"Assety, import i eksport", {"src/Engine/Assets/Assets.hpp", "src/Engine/Assets/AssetData.hpp", "src/AssetTools/AssetTools.hpp", "src/AssetTools/ModelData.hpp", "src/Core/Assets/Package.hpp"}},
     {"Klawiatura i mysz", {"src/Core/Events/Events.hpp"}},
     {"Scena, siatki i modyfikatory", {"src/SceneEditor/SceneEditor.hpp", "src/SceneEditor/MeshEdit.hpp", "src/SceneEditor/MeshEditor.hpp", "src/SceneEditor/Modifiers.hpp", "src/SceneEditor/Drag.hpp"}},
     {"Fizyka", {"src/Physichs/Physichs.hpp"}},

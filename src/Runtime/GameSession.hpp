@@ -1,6 +1,6 @@
 #pragma once
 /*
- * Play in the editor. The scripts of Engine/Content are a module of their own (Binaries/Game.dll).
+ * Play in the editor. The scripts of a project are a module of their own (Binaries/Game.dll).
  *
  *   Play          builds changed scripts (about two seconds), loads the module and starts the game
  *   Saved script  is built in the background. A running game continues with the new code and keeps its properties
@@ -29,6 +29,11 @@ std::vector<FScriptError> ParseScriptErrors(const std::string& output);
 /** @brief Open a file at a line, in Visual Studio Code when it is installed. */
 bool OpenInCodeEditor(const std::filesystem::path& file, int line = 0);
 
+/** @brief Run a program without a window and collect what it writes. Returns its exit code. */
+int RunHidden(std::wstring command, std::string& output);
+/** @brief Command that builds the scripts of the open project. */
+std::wstring ScriptBuildCommand();
+
 class FGameSession {
 public:
     FGameSession(BPP::SceneEditor::Scene& scene, BppEngine& engine);
@@ -42,6 +47,8 @@ public:
     bool IsRunning() const { return world != nullptr; }
     bool IsWaiting() const { return playWhenReady; }
     bool IsBuilding() const { return building; }
+    /** @brief True when Binaries/Game.dll is as new as the scripts. Starts a build if it is needed. */
+    bool IsCurrent() { if (allowBuild && changed && !building) Build(); return !building; }
     /** @brief Build and load the scripts now, also without a change. */
     void Reload();
 
@@ -62,6 +69,10 @@ public:
     std::function<void(const std::string&, BPP::Slate::ENotification)> Notify;
     /** Load a level into the scene. Returns false when the file does not exist. */
     std::function<bool(const std::string&)> LoadLevel;
+    /** Called on another thread after the scripts were built without errors. */
+    std::function<void()> AfterBuild;
+    /** Set in the finished game: it ended by itself, or because of an error with this text. The game shows no hints of the editor then. */
+    std::function<void(const std::string& failure)> OnEnded;
     /** Classes appeared or disappeared. */
     std::function<void()> OnClassesChanged;
     const std::vector<FScriptError>& Errors() const { return errors; }

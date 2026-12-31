@@ -1,6 +1,6 @@
 // Modifiers, physics as an addition to objects, joint limits and version 3 of scene files.
 #include "Systems/Check.hpp"
-#include "App/SceneFile.hpp"
+#include "SceneEditor/SceneFile.hpp"
 #include "SceneEditor/MeshEditor.hpp"
 #include "SceneEditor/Modifiers.hpp"
 #include "SceneEditor/SceneEditor.hpp"

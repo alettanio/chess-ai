@@ -171,8 +171,6 @@ public:
     uint32_t maxTextureCount = 3000;
     BPP::FontAtlas hudFontAtlas;
     uint32_t windowIcons = UINT32_MAX;                  ///< Texture of BPP::Slate::FIconAtlas.
-    /** GPU index of every file used by Image widgets. Failed files stay as UINT32_MAX. */
-    std::unordered_map<std::string, uint32_t> hudTextures;
 
     /** Initializes Vulkan resources and uploads scene and HUD geometry. */
     uint32_t initEngine(std::vector<Object>& objects, const BPP::HudDraw& hud);
@@ -314,12 +312,8 @@ private:
     void copyBufferToImage(VkCommandBuffer commandBuffer,VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
 
     void cleanupSwapChain();
-    /** Creates a Vulkan image and allocates its backing memory. */
-    void createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
-    VkImageView createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspectFlags);
     VkFormat findSupportedFormat(const std::vector<VkFormat>& candidates, VkImageTiling tiling, VkFormatFeatureFlags features);
     QueueFamilyIndices findQueueFamilies(VkPhysicalDevice device);
     bool isDeviceSuitable(VkPhysicalDevice device);
-    uint32_t createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory);
 
 };

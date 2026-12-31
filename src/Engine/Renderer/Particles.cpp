@@ -1,11 +1,11 @@
 #include "Engine/Renderer/Particles.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
 
-extern uint32_t createBuffer(VkDeviceSize, VkBufferUsageFlags, VkMemoryPropertyFlags, VkBuffer&, VkDeviceMemory&, VkDevice, VkPhysicalDevice);
 
 bool FParticleRenderer::CreatePipeline(VkDevice device, VkPipelineCache cache, VkRenderPass pass, VkSampleCountFlagBits samples, VkPipelineLayout layout) {
     const char* paths[]{"src/shaders/particle.vert", "src/shaders/particle.frag"};

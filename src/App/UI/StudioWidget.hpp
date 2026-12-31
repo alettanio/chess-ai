@@ -43,7 +43,9 @@ public:
     BppProperty(BindWidget)
     BPP::Border* Frame = nullptr;
     BppFunction(Category="Window")
-    void Close();
+    virtual void Close();
+    /** @brief False keeps the window on the screen. Escape does nothing then. */
+    virtual bool CanClose() const { return true; }
 
     /** Escape closes the window even while one of its controls has the keyboard. */
     BPP::FReply OnKeyDown(const BPP::FKeyEvent& event) override;

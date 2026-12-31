@@ -11,11 +11,11 @@ struct FTextureLevel {
     uint64_t Bytes = 0;
 };
 /**
- * Contents of a .bc7 file.
+ * Description of a texture in a package or in an old .bc7 file.
  *
+ * Packages have version 3. Every level is a chunk of its own, and Offset is the number of the chunk.
  * Version 1 is the width, the height (two 32-bit numbers) and the blocks of level 0.
- * Version 2 starts with "BC7M" and contains all levels down to 1x1, the smallest first. A program that needs a small
- * texture therefore reads only the beginning of the file.
+ * Version 2 starts with "BC7M" and contains all levels down to 1x1, the smallest first.
  */
 struct FTextureInfo {
     uint32_t Width = 0, Height = 0;
@@ -27,7 +27,7 @@ struct FTextureInfo {
 
 /** @brief Number of levels from the given size down to 1x1. */
 BPP_TEXTURE_API uint32_t TextureLevelCount(uint32_t width, uint32_t height);
-/** @brief Read the description of a file of any version. False if it is missing, damaged or too short. */
+/** @brief Read the description of a texture: "Name.bppasset", "Name.bppasset:Part" or a .bc7 file. False if it is missing or damaged. */
 BPP_TEXTURE_API bool ReadTextureInfo(const std::string& path, FTextureInfo& info);
 /** @brief The same for a file in memory. */
 BPP_TEXTURE_API bool ParseTextureInfo(const void* data, size_t bytes, uint64_t fileBytes, FTextureInfo& info);
@@ -48,5 +48,7 @@ BPP_TEXTURE_API std::vector<uint8_t> HalveImage(const uint8_t* rgba, uint32_t wi
 BPP_TEXTURE_API std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true);
 /** @brief Create the missing levels of a version 1 file. The result has the format of BuildTextureFile. */
 BPP_TEXTURE_API std::vector<uint8_t> CompleteTextureFile(const void* data, size_t bytes, bool parallel = true);
+/** @brief Add the levels of a version 2 file, made by BuildTextureFile or CompleteTextureFile, to a package. */
+BPP_TEXTURE_API bool AddTextureFile(BPP::FPackageWriter& package, const std::string& name, const void* data, size_t bytes);
 /** @brief Unpack BC7 blocks to RGBA pixels. */
 BPP_TEXTURE_API bool UnpackTexture(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<uint8_t>& rgba);

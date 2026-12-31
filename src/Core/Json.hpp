@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -63,12 +64,12 @@ public:
         return false;
     }
     static bool Load(const std::string& path, FJson& out, std::string* error = nullptr) {
-        std::ifstream file(path, std::ios::binary);
+        std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
         if (!file) { if (error) *error = "cannot open " + path; return false; }
         return Parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()), out, error);
     }
     bool Save(const std::string& path) const {
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
         file << ToString() << '\n';
         return file.good();
     }

@@ -1,4 +1,5 @@
 #include "App/UI/ContentPanel.hpp"
+#include "Core/Text.hpp"
 #include "App/Areas.hpp"
 #include "App/UI/ContentTile.hpp"
 #include "App/UI/Icons.hpp"
@@ -7,7 +8,7 @@
 using namespace BPP;
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 bool Contains(const std::string& text, const std::string& search) { return search.empty() || Lower(text).find(Lower(search)) != std::string::npos; }
 }
 ContentPanel::~ContentPanel() { RemoveFromParent(); if (Tiles) Tiles->ClearChildren(); }

@@ -3,6 +3,7 @@
  * Each page below is one tab of HudEditor and one class derived from UserWidget (src/App/UI).
  * Pages that the user added stay in the file. The replaced file is copied to build/Backup.
  */
+#include "Core/Files.hpp"
 #include "App/EditorHud.hpp"
 #include "App/LegacyHud.hpp"
 #include "App/UI/Colors.hpp"
@@ -227,7 +228,7 @@ Node Toolbar() {
             Tool("Tool_Edit_Undo", Icon::Undo, "Undo"), Tool("Tool_Edit_Redo", Icon::Redo, "Redo"), Line(true),
             Tool("Tool_Edit_Mode", Icon::EditMode, "ToggleEditMode"), Line(true),
             Tool("Tool_Transform_Move", Icon::Move, "MoveTool"), Tool("Tool_Transform_Rotate", Icon::Rotate, "RotateTool"), Tool("Tool_Transform_Scale", Icon::Scale, "ScaleTool"), Tool("Tool_Transform_Snap", Icon::Snap, "ToggleSnap"), Line(true),
-            Tool("Tool_Play_Toggle", Icon::Play, "TogglePlay", Colors::Rgb(0x7BD88F), "PlayIcon"), Tool("Tool_Play_Stop", Icon::Stop, "StopPlay", Colors::Danger), Tool("Tool_Play_Step", Icon::Step, "StepPlay"), Tool("Tool_View_Input", Icon::Gamepad, "OpenProjectInput"), Line(true),
+            Tool("Tool_Play_Toggle", Icon::Play, "TogglePlay", Colors::Rgb(0x7BD88F), "PlayIcon"), Tool("Tool_Play_Stop", Icon::Stop, "StopPlay", Colors::Danger), Tool("Tool_Play_Step", Icon::Step, "StepPlay"), Tool("Tool_Project_Play", Icon::Gamepad, "PlayGame"), Line(true),
             Tool("Tool_Camera_Preview", Icon::Camera, "TogglePreview"), Tool("Tool_View_Mode", Icon::Shading, "CycleViewMode"),
             Space(),
             Tool("Tool_View_Textures", Icon::Picture, "OpenLibrary"), Tool("Tool_View_Import", Icon::Import, "OpenImport"), Line(true),
@@ -548,9 +549,10 @@ void MainPage() {
 void Menus() {
     constexpr float top = TitleHeight + 2;
     Menu("FileMenu", "File", {116, top}, {
-        Item("OpenButton", Icon::Open, "Open scene", "LoadScene", "Shortcut_Scene_Open"), Item("SaveButton", Icon::Save, "Save scene", "SaveScene", "Shortcut_Scene_Save"), Group(),
-        Item("ImportButton", Icon::Import, "Import image", "OpenImport", "Shortcut_View_Import"), Item("TexturesButton", Icon::Picture, "Textures", "OpenLibrary", "Shortcut_View_Textures"), Group(),
-        Item("SettingsButton", Icon::Settings, "Settings", "OpenSettings", "Shortcut_View_Settings"), Item("KeysButton", Icon::Keyboard, "Key bindings", "OpenKeyBindings", "Shortcut_View_Keys"), Item("InputButton", Icon::Gamepad, "Project input", "OpenProjectInput", "Shortcut_View_Input"),
+        Item("ProjectsButton", Icon::Folder, "Projects", "OpenProjects", "Shortcut_Project_Open"), Item("GameButton", Icon::Monitor, "Game settings", "OpenGameSettings", "Shortcut_Project_Game"), Item("HudEditorButton", Icon::Edit, "HudEditor", "OpenHudEditor"), Group(),
+        Item("OpenButton", Icon::Open, "Open saved level", "LoadScene", "Shortcut_Scene_Open"), Item("SaveButton", Icon::Save, "Save level", "SaveScene", "Shortcut_Scene_Save"), Item("SaveAsButton", Icon::Copy, "Save level as", "SaveSceneAs", "Shortcut_Scene_SaveAs"), Group(),
+        Item("ImportButton", Icon::Import, "Import", "OpenImport", "Shortcut_View_Import"), Item("ExportButton", Icon::Export, "Export", "OpenExport", "Shortcut_Scene_Export"), Item("SaveAssetButton", Icon::Mesh, "Save selection as asset", "SaveSelectionAsAsset"), Item("ConvertButton", Icon::Refresh, "Convert old files", "ConvertOldFiles"), Group(), Item("TexturesButton", Icon::Picture, "Textures", "OpenLibrary", "Shortcut_View_Textures"), Group(),
+        Item("SettingsButton", Icon::Settings, "Settings", "OpenSettings", "Shortcut_View_Settings"), Item("KeysButton", Icon::Keyboard, "Key bindings", "OpenKeyBindings", "Shortcut_View_Keys"),
         Item("HelpButton", Icon::Help, "Help", "OpenHelp", "Shortcut_View_Help"), Group(), Item("ExitButton", Icon::Exit, "Exit", "Exit", "Shortcut_Window_Exit")});
     Menu("AddMenu", "Add", {168, top}, {
         Item("MeshButton", Icon::Mesh, "Mesh", "ToggleMeshMenu", "", true), Item("LightButton", Icon::Light, "Light", "ToggleLightMenu", "", true), Item("CameraButton", Icon::Camera, "Camera", "ToggleCameraMenu", "", true), Group(),
@@ -563,7 +565,7 @@ void Menus() {
     Menu("CameraMenu", "Camera", {side, top + 60}, {Item("", Icon::Camera, "Camera", "AddCamera"), Item("", Icon::CameraWide, "Wide angle", "AddWideCamera"), Item("", Icon::CameraTele, "Telephoto", "AddTeleCamera")});
     Menu("ContentMenu", "Content", {200, 400}, {
         Text("Caption", "Content", 11, Colors::Muted, true).Pad({10, 4, 10, 6}), Item("NewScriptButton", Icon::Code, "New C++ class", "NewScript"), Item("RenameButton", Icon::Rename, "Rename class", "RenameScript"),
-        Item("DeleteButton", Icon::Delete, "Move class to trash", "DeleteScript"), Group(), Item("NewFolderButton", Icon::NewFolder, "New folder", "NewFolder"), Item("ImportButton", Icon::Import, "Import image", "OpenImport"), Item("RefreshButton", Icon::Refresh, "Refresh", "Rescan")});
+        Item("DeleteButton", Icon::Delete, "Move class to trash", "DeleteScript"), Group(), Item("NewFolderButton", Icon::NewFolder, "New folder", "NewFolder"), Item("ImportButton", Icon::Import, "Import", "OpenImport"), Group(), Item("ExportButton", Icon::Export, "Export asset", "ExportAsset"), Item("TrashButton", Icon::Delete, "Move asset to trash", "TrashAsset"), Item("SaveAssetButton", Icon::Mesh, "Save selection as asset", "SaveSelectionAsAsset"), Item("SaveMaterialButton", Icon::Material, "Save material", "SaveMaterialAsAsset"), Group(), Item("RefreshButton", Icon::Refresh, "Refresh", "Rescan")});
 }
 void Windows() {
     Window("SettingsWindow", "Settings", Icon::Settings, {940, 640}, Box().Add({
@@ -574,7 +576,7 @@ void Windows() {
                 Search("SearchBox", "Search all settings", "SettingsWindow", "SearchChanged").Size(230, 30).Middle()}),
             Node("ScrollBox", "Rows").Fill(),
             Box().Size(0, 30).Pad({0, 10, 10, 0}).Add({Space(), Action("ResetButton", "", Icon::Reset, "Reset this page").On(Slot::OnClicked, "SettingsWindow", "ResetPage")})})}));
-    Window("ImportWindow", "Import image", Icon::Import, {720, 520}, Column().Pad({16, 14, 16, 14}).Add({
+    Window("ImportWindow", "Import", Icon::Import, {720, 520}, Column().Pad({16, 14, 16, 14}).Add({
         Box().Size(0, 30).Pad({0, 0, 0, 10}).Add({
             Flat("UpButton", Picture("", Icon::Up, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, "ImportWindow", "ParentFolder").Tip("Parent folder").Size(34, 0).Pad({0, 0, 8, 0}), Text("PathText", "", 13, Colors::Ink).Fill(),
             Search("SearchBox", "Search", "ImportWindow", "SearchChanged").Size(200, 30)}),
@@ -589,29 +591,51 @@ void Windows() {
     Node name("EditableTextBox", "NameBox");
     name.Data.HintText = "Name";
     name.Set("BackgroundColor", Colors::Field).Set("SelectAllOnFocus", BppValue(true)).Size(0, 32).Pad({0, 10, 0, 0});
-    Window("InputWindow", "Project input", Icon::Gamepad, {860, 640}, Column().Pad({20, 14, 10, 14}).Add({
-        Text("", "Keys of the game. They are saved in Engine/Config/Input.json and work at once, also while the game runs.", 12, Colors::Muted).Pad({0, 0, 0, 12}),
-        Node("ScrollBox", "Rows").Fill(),
-        Box().Size(0, 30).Pad({0, 10, 10, 0}).Add({Space(), Action("ResetButton", "", Icon::Reset, "Default actions and axes").On(Slot::OnClicked, "InputWindow", "ResetAll")})}));
     Node kind("SegmentedControl", "Kind");
     kind.Set("Options", BppValue("Object\nCharacter\nWhole game\nWindow")).Set("ForegroundColor", Colors::Ink).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ScriptWindow", "KindChanged").Size(0, 30).Pad({0, 12, 0, 0});
     Window("ScriptWindow", "New C++ class", Icon::Code, {520, 290}, Column().Pad({20, 18, 20, 16}).Add({
         Text("Info", "", 13, Colors::Soft), name, kind, Text("KindInfo", "", 12, Colors::Muted).Pad({0, 8, 0, 0}), Text("Notice", "", 12, Colors::Danger).Pad({0, 8, 0, 0}), Space(),
         Box().Size(0, 32).Add({Space(), Action("CancelButton", "", "", "Cancel").On(Slot::OnClicked, "ScriptWindow", "Close").Pad({0, 0, 8, 0}), Action("ApplyButton", "ApplyText", "", "Create", true).On(Slot::OnClicked, "ScriptWindow", "Apply")})}), "Title");
 }
-/** Keys of the game: a heading with a button and a row for each key. */
-void InputRows() {
-    Page("InputHeading", "Input heading", "StudioWidget", Box().Add({
-        Column().Fill().Add({Text("Title", "Actions", 13, Colors::Accent, true), Text("Info", "", 11.5f, Colors::Muted).Pad({0, 2, 0, 0})}),
-        Action("AddButton", "", Icon::Add, "Add").On(Slot::OnClicked, "InputHeading", "Add").Size(84, 28).Middle()}));
-    const auto combo = [](const char* name) { Node node("ComboBoxString", name); return node.Set("ForegroundColor", Colors::Ink).Set("FontSize", BppValue(12.5f)).On(Slot::OnSelectionChanged, "InputRow", "Changed").Middle(); };
-    const auto field = [](const char* name, const char* hint) { Node node("EditableTextBox", name); node.Data.HintText = hint; return node.Set("BackgroundColor", Colors::Field).On(Slot::OnTextCommitted, "InputRow", "Changed").Middle(); };
-    Page("InputRow", "Input row", "StudioWidget", Panel("", Colors::Raised, {10, 5, 8, 5}, 6).Add({Box().Add({
-        field("NameBox", "Name").Size(0, 28).Fill(), combo("Function").Size(0, 28).Fill(1.4f), field("Arguments", "Values, for example 5, true").Size(0, 28).Fill(.8f).Pad({8, 0, 0, 0}),
-        combo("Event").Size(96, 28).Pad({8, 0, 0, 0}), combo("Source").Size(150, 28).Pad({8, 0, 0, 0}),
-        Number("Scale", -100, 100, .1, 2, nullptr).Set("ShowFill", BppValue(false)).On(Slot::OnValueChanged, "InputRow", "Changed").Tip("Value while the key is held").Size(70, 28).Middle().Pad({8, 0, 0, 0}),
-        Node("InputKeySelector", "Key").Set("NoKeyText", BppValue("No key")).Set("GameKeys", BppValue(true)).Set("BackgroundColor", Colors::Field).Set("ForegroundColor", Colors::Ink).On(Slot::OnValueChanged, "InputRow", "Changed").Size(150, 28).Middle().Pad({8, 0, 0, 0}),
-        Flat("DeleteButton", Picture("", Icon::Delete, 16, Colors::Muted)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, "InputRow", "Remove").Tip("Remove").Size(28, 28).Middle().Pad({6, 0, 0, 0})})}));
+/** Start of the editor and the settings of the finished game. */
+void ProjectWindows() {
+    const auto label = [](const char* text) { return Text("", text, 12, Colors::Muted).Pad({0, 10, 0, 4}); };
+    const auto field = [](const char* name, const char* className) { return Node("EditableTextBox", name).Set("BackgroundColor", Colors::Field).On(Slot::OnTextChanged, className, "Changed").Size(0, 32); };
+    const auto check = [](const char* name, const char* textName, const char* text) { return Node("CheckBox", name).Add({Text(textName, text, 13, Colors::Soft)}).Size(0, 22); };
+    auto name = field("NameBox", "ProjectWindow");
+    name.Data.HintText = "MyGame";
+    Node choice("SegmentedControl", "Template");
+    choice.Set("Options", BppValue("Empty\nCharacter")).Set("ForegroundColor", Colors::Ink).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ProjectWindow", "Changed").Size(0, 30);
+    Window("ProjectWindow", "Projects", Icon::Folder, {860, 560}, Box().Add({
+        Panel("", Colors::Title, {14, 16, 14, 16}, 8).Size(372, 0).Add({Column().Add({
+            Text("", "Recent projects", 15, Colors::Ink, true).Pad({0, 0, 0, 10}),
+            List("Recent", "ProjectWindow", "ItemChosen", "OpenItem", 30).Fill(),
+            Text("RecentInfo", "", 12, Colors::Muted).Pad({0, 8, 0, 0}),
+            Text("RecentNotice", "", 12, Colors::Danger).Set("AutoWrapText", BppValue(true)).Size(0, 30).Pad({0, 4, 0, 6}),
+            Box().Size(0, 32).Add({
+                Action("OpenButton", "", "", "Open").On(Slot::OnClicked, "ProjectWindow", "OpenItem").Pad({0, 0, 8, 0}), Action("BrowseButton", "", "", "Browse").On(Slot::OnClicked, "ProjectWindow", "Browse"), Space(),
+                Action("RemoveButton", "", "", "Remove from list").On(Slot::OnClicked, "ProjectWindow", "RemoveItem").Tip("The files of the project stay")})})}),
+        Column().Fill().Pad({22, 16, 20, 16}).Add({
+            Text("", "New project", 15, Colors::Ink, true), label("Name"), name, label("Folder"),
+            Box().Size(0, 32).Add({field("FolderBox", "ProjectWindow").Fill(), Action("FolderButton", "", "", "...").Set("ContentPadding", FMargin(2)).On(Slot::OnClicked, "ProjectWindow", "ChooseFolder").Tip("Choose a folder").Size(38, 0).Pad({8, 0, 0, 0})}),
+            label("Start with"), choice, Text("TemplateInfo", "", 12, Colors::Muted).Pad({0, 6, 0, 0}),
+            check("CopyLibraries", "", "Copy the DLLs the game uses into the project").Pad({0, 14, 0, 0}), check("CopyContent", "CopyContentText", "Take scripts and assets from Engine/Content").Pad({0, 6, 0, 0}), Space(),
+            Text("", "New folder of the project", 12, Colors::Muted), Text("PathText", "", 12, Colors::Soft).Pad({0, 3, 0, 0}),
+            Text("Notice", "", 12, Colors::Danger).Set("AutoWrapText", BppValue(true)).Size(0, 30).Pad({0, 6, 0, 6}),
+            Box().Size(0, 32).Add({Space(), Action("CreateButton", "", "", "Create project", true).On(Slot::OnClicked, "ProjectWindow", "CreateProject")})})}));
+    const auto row = [](const char* text, Node control) { return Box().Size(0, 32).Pad({0, 0, 0, 10}).Add({Text("", text, 13, Colors::Soft).Size(130, 0), std::move(control.Fill())}); };
+    const auto number = [](const char* id, double low) { return Number(id, low, 16384, 10, 0, nullptr).Set("ShowFill", BppValue(false)).On(Slot::OnValueChanged, "GameWindow", "Changed").Fill(); };
+    Node level("ComboBoxString", "Level");
+    level.Set("ForegroundColor", Colors::Ink).Set("FontSize", BppValue(13.0f)).On(Slot::OnSelectionChanged, "GameWindow", "Changed");
+    Window("GameWindow", "Game", Icon::Monitor, {560, 470}, Column().Pad({20, 18, 20, 16}).Add({
+        row("Title of the window", field("TitleBox", "GameWindow")), row("First level", level),
+        row("Size of the window", Box().Add({number("Width", 320), Text("", "x", 13, Colors::Muted).Pad({10, 0, 10, 0}), number("Height", 240)})),
+        check("Fullscreen", "", "Fullscreen").On(Slot::OnCheckStateChanged, "GameWindow", "Changed").Pad({0, 4, 0, 0}),
+        check("CopyLibraries", "", "Copy the DLLs the game uses into the project").On(Slot::OnCheckStateChanged, "GameWindow", "Changed").Pad({0, 8, 0, 0}), Space(), Line().Pad({0, 0, 0, 12}),
+        Text("", "Makes a folder with the game, its assets and all DLLs. It runs on computers without the engine.", 12, Colors::Muted).Set("AutoWrapText", BppValue(true)).Size(0, 32).Pad({0, 0, 0, 12}),
+        Box().Size(0, 32).Add({
+            Action("PlayButton", "", Icon::Gamepad, "Play in own window").On(Slot::OnClicked, "GameWindow", "Play").Pad({0, 0, 8, 0}), Action("FolderButton", "", Icon::Folder, "Show folder").Click("ShowProjectFolder"), Space(),
+            Action("PackageButton", "PackageText", Icon::Export, "Package game", true).On(Slot::OnClicked, "GameWindow", "Package")})}));
 }
 void Rows() {
     const auto reset = [](const char* className) { return Flat("ResetButton", Picture("", Icon::Reset, 16, Colors::Muted)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, className, "Reset").Tip("Restore the default").Size(28, 28).Middle().Pad({8, 0, 0, 0}); };
@@ -628,7 +652,6 @@ void Rows() {
         Text("Action", "Action", 13.5f, Colors::Ink).Fill(),
         Node("InputKeySelector", "Key").Set("NoKeyText", BppValue("No key")).Set("BackgroundColor", Colors::Field).Set("ForegroundColor", Colors::Ink).On(Slot::OnValueChanged, "KeyBindingRow", "KeyChosen").Size(196, 28).Middle(),
         reset("KeyBindingRow")})}));
-    InputRows();
     Page("ContentTile", "Content tile", "StudioWidget", Node("SizeBox", "Size").Set("WidthOverride", BppValue(92.0f)).Set("HeightOverride", BppValue(116.0f)).Add({
         Flat("OpenButton", Column().Add({
             Node("Overlay").Fill().Add({Picture("Icon", Icon::File, 48, Colors::Soft), Node("Image", "Picture").Set("CornerRadius", BppValue(4.0f)).Pad({4, 2, 4, 4})}),
@@ -638,9 +661,11 @@ void Rows() {
 
 /** @brief Pages that were made with "+" in HudEditor belong to the user. */
 size_t KeepOwnPages(const FHudDocument& old) {
+    // Pages of older versions that the editor no longer has.
+    static const std::set<std::string> removed = {"InputWindow", "InputHeading", "InputRow"};
     size_t kept = 0;
     for (const auto& page : old.Classes) {
-        if (document.FindClass(page.ClassName)) continue;
+        if (document.FindClass(page.ClassName) || removed.count(page.ClassName)) continue;
         std::map<uint32_t, uint32_t> ids;
         for (auto record : old.PageRecords(page.RootId)) {
             ids[record.WidgetId] = nextId;
@@ -670,6 +695,7 @@ int main() {
         Menus();
         EditModeMenus();
         Windows();
+        ProjectWindows();
         Rows();
         DetailParts();
         const auto ownPages = nextId;
@@ -678,7 +704,7 @@ int main() {
         if (fs::exists(file)) {
             fs::create_directories("build/Backup");
             const auto backup = fs::path("build/Backup") / ("hud-" + std::to_string(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())) + ".hud");
-            fs::copy_file(file, backup, fs::copy_options::overwrite_existing);
+            BPP::CopyFileOver(file, backup);
             std::cout << "Old layout copied to " << backup.generic_string() << '\n';
             FHudDocument old;
             if (LoadHudDocument(file, old) == HResult::SUCES) { LegacyHud::Upgrade(old); LoadHudNames(file, old); kept = KeepOwnPages(old); }

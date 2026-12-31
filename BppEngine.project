@@ -14,7 +14,7 @@ Manifest = build/Reflection.json
 BinaryFolder = Binaries
 LibraryFolder = Binaries/Lib
 TestFolder = Binaries/Tests
-DefaultTargets = app, hudeditor, Game
+DefaultTargets = app, hudeditor, Game, BppGame
 
 [Configuration.Release]
 CompilerFlags = -O3

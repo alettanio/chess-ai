@@ -1,4 +1,5 @@
 #include "Gameplay/Particles.hpp"
+#include "Engine/Assets/Assets.hpp"
 #include "Engine/Engine.hpp"
 #include <algorithm>
 #include <cmath>
@@ -63,7 +64,7 @@ uint32_t UWorld::SpawnEmitterAtLocation(const FParticleSettings& settings, const
     e->handle = ++lastEmitter;
     e->location = location;
     e->rotation = rotation;
-    if (!settings.Texture.empty()) e->texture = LoadTexture(settings.Texture);
+    if (!settings.Texture.empty()) e->texture = FAssets::Get().Texture(settings.Texture);
     e->waiting = float(settings.Burst);
     emitters.push_back(std::move(e));
     return lastEmitter;

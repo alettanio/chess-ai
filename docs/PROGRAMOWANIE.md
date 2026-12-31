@@ -29,6 +29,7 @@ Ten plik opisuje samo pisanie kodu w C++. Edytor i narzędzia opisuje [README](.
 - [Szukanie błędów](#szukanie-błędów)
 - [Matematyka](#matematyka)
 - [Praca w tle](#praca-w-tle)
+- [Modele i assety](#modele-i-assety)
 - [Mniej wierzchołków z daleka](#mniej-wierzchołków-z-daleka)
 - [Optymalizacje włączane z kodu](#optymalizacje-włączane-z-kodu)
 - [Unreal Engine a BPP Engine](#unreal-engine-a-bpp-engine)
@@ -36,6 +37,8 @@ Ten plik opisuje samo pisanie kodu w C++. Edytor i narzędzia opisuje [README](.
 - [Lista funkcji](#lista-funkcji)
 
 ## Pierwszy skrypt w 2 minuty
+
+Najpierw utwórz projekt w **File → Projects**, jeśli jeszcze go nie masz. Skrypty są w jego folderze `Source`, a assety w `Content`.
 
 1. W przeglądarce plików kliknij **+ C++ class**, wpisz `Coin`, zostaw **Object** i kliknij **Create**. VS Code otworzy nowy plik.
 2. Wklej do `Coin.hpp`:
@@ -86,8 +89,9 @@ void Coin::OnBeginOverlap(AActor* Other) {
 | F6 | Jedna klatka. |
 | Shift+F1 | Oddaje mysz i klawisze edytorowi. Kliknięcie w widok oddaje je grze. |
 | Ctrl+Alt+F11 | Buduje skrypty od razu. |
+| Alt+P | Uruchamia grę w osobnym oknie, bez edytora. |
 
-- **Bez budowania silnika.** Skrypty są osobnym modułem `Binaries/Game.dll`. Pierwsze przygotowanie trwa kilkanaście sekund, później zmieniony plik jest gotowy w około 2 sekundy. Dzieje się to w tle po każdym zapisie.
+- **Bez budowania silnika.** Skrypty są osobnym modułem `Binaries/Game.dll` w folderze projektu. Pierwsze przygotowanie trwa kilkanaście sekund, później zmieniony plik jest gotowy w około 2 sekundy. Dzieje się to w tle po każdym zapisie.
 - **Zmiana w trakcie gry.** Zapisz plik, a działająca gra przejdzie na nowy kod. Pola z `BppProperty()` zachowują wartości. Zwykłe pola zaczynają od początku, a `BeginPlay` nie jest wywoływane drugi raz.
 - **Liczniki czasu** uruchamiaj w `SetupTimers()`, a klawisze w `SetupInput()`. Obie funkcje są wywoływane ponownie po zmianie kodu.
 - **Błąd kompilacji** pokazuje plik i linię, a **Open** otwiera to miejsce. Gra działa dalej na starym kodzie.
@@ -97,7 +101,7 @@ W **Settings → General → Scripts** wyłączysz budowanie po zapisie albo wyb
 
 ## VS Code i podpowiadanie
 
-`BppBuildTool vscode` tworzy ustawienia dla VS Code (robi to też `bat.bat`). Otwórz w VS Code **cały folder projektu**, a nie pojedynczy plik. Potrzebne jest rozszerzenie C/C++ od Microsoftu.
+Nowy projekt ma od razu ustawienia dla VS Code. Otwórz w nim **cały folder projektu**, a nie pojedynczy plik. Robi to też edytor, gdy otwierasz skrypt. Do pracy nad samym silnikiem służy `BppBuildTool vscode`. Potrzebne jest rozszerzenie C/C++ od Microsoftu.
 
 - **Podpowiadanie:** po `GetActor` zobaczysz wszystkie pasujące funkcje, a po `Input.` wszystkie sposoby przypisania klawisza. Nowe pliki są dodawane do podpowiadania przy każdym budowaniu.
 - **Ctrl+Shift+B** buduje skrypty i pokazuje błędy na liście.
@@ -146,7 +150,7 @@ Znacznik stoi tuż przed klasą, funkcją lub polem. Czyta go BppHeaderTool, a k
 | `BppClass()` | Klasa jest widoczna w edytorze. Bez niego skrypt nie zadziała. |
 | `BppProperty(Min=0, Max=10, Category="Ruch")` | Pole w Details, zapisywane ze sceną i zachowywane po zmianie kodu. Typy: liczby, `bool`, `std::string`, enum z `BppEnum()`. |
 | `BppProperty(BindWidget)` | Wskaźnik na widget o tej samej nazwie w oknie. |
-| `BppFunction()` | Funkcję można wybrać dla przycisku w HudEditorze, dla klawisza w Project input i wywołać po nazwie. |
+| `BppFunction()` | Funkcję można wybrać dla przycisku w HudEditorze i wywołać po nazwie. |
 | `BppEnum()` | Enum można używać w polach i argumentach. |
 
 Komentarz `/** … */` nad znacznikiem staje się podpowiedzią w edytorze. Jeden `BppProperty()` dotyczy jednego pola.
@@ -209,11 +213,9 @@ Obiekt z fizyką przesuwaj prędkością lub siłą. `SetActorLocation` przenosi
 
 ## Klawisze i funkcje do nich
 
-Klawisze gry ustawiasz w **Project input** (ikona pada na pasku lub Ctrl+Shift+K). Są w `Engine/Config/Input.json` i działają od razu, także w trakcie gry.
+Klawisze ustawiasz w kodzie, w funkcji `SetupInput(FInputComponent& Input)`. Zapisz plik podczas gry, a nowe klawisze zadziałają od razu.
 
-**Sposób 1: bez kodu.** W części **Keys that call a function** kliknij **Add**, wybierz funkcję z `BppFunction()`, na przykład `MyGame.AddScore`, wpisz wartości i naciśnij klawisz. Funkcja zadziała na każdym działającym obiekcie tej klasy.
-
-**Sposób 2: akcje i osie.** Nazwy ustawiasz w Project input, a funkcje w kodzie. Gracz może mieć inne klawisze bez zmiany kodu.
+**Sposób 1: akcje i osie.** Nadajesz klawiszom nazwę, a potem łączysz nazwę z funkcją.
 
 ```cpp
 #include "Gameplay/Game.hpp"
@@ -225,21 +227,56 @@ public:
     float Speed = 8;
 protected:
     void SetupInput(FInputComponent& Input) override {
+        Input.AddAction("Fire", {EKeys::LeftMouseButton, EKeys::F});    // klawisze akcji
         Input.BindAction("Fire", IE_Pressed, this, &Ship::Fire);        // naciśnięcie
-        Input.BindAction("Sprint", IE_Pressed, this, &Ship::Boost);
-        Input.BindAction("Sprint", IE_Released, this, &Ship::Normal);   // puszczenie
-        Input.BindAxis("MoveForward", this, &Ship::MoveForward);        // co klatkę, od -1 do 1
-        Input.BindAxis("MoveRight", this, &Ship::MoveRight);
+        Input.AddAction("Boost", {EKeys::Shift});
+        Input.BindAction("Boost", IE_Pressed, this, &Ship::Boost);
+        Input.BindAction("Boost", IE_Released, this, &Ship::Normal);    // puszczenie
+        Input.AddAxis("Drive", {{EKeys::W, 1.f}, {EKeys::S, -1.f}});    // klawisze osi i ich wartości
+        Input.BindAxis("Drive", this, &Ship::Drive);                    // co klatkę, od -1 do 1
+        Input.AddAxis("Steer", {{EKeys::MouseX, .1f}});                 // ruch myszy
+        Input.BindAxis("Steer", this, &Ship::Steer);
     }
-    void MoveForward(float Value) { AddActorLocalOffset(FVector(0, 0, -Value * Speed * GetWorld()->GetDeltaSeconds())); }
-    void MoveRight(float Value) { AddActorLocalOffset(FVector(Value * Speed * GetWorld()->GetDeltaSeconds(), 0, 0)); }
+    void Drive(float Value) { AddActorLocalOffset(FVector(0, 0, -Value * Speed * GetWorld()->GetDeltaSeconds())); }
+    void Steer(float Value) { AddActorLocalRotation(FRotator(0, -Value, 0)); }
     void Fire() { Print("Strzał"); }
     void Boost() { Speed = 16; }
     void Normal() { Speed = 8; }
 };
 ```
 
-**Sposób 3: stały klawisz w kodzie.**
+| Funkcja | Działanie |
+| --- | --- |
+| `AddAction(nazwa, {klawisze})` | Akcja ma dokładnie te klawisze. Poprzednie znikają. |
+| `AddAxis(nazwa, {{klawisz, wartość}, …})` | Oś ma dokładnie te klawisze. Wartości trzymanych klawiszy się sumują. |
+| `BindAction(nazwa, IE_Pressed lub IE_Released, this, &Klasa::Funkcja)` | Wywołuje funkcję po naciśnięciu lub puszczeniu. |
+| `BindAxis(nazwa, this, &Klasa::Funkcja)` | Wywołuje funkcję co klatkę z wartością osi. |
+| `BindKey(klawisz, IE_Pressed, this, &Klasa::Funkcja)` | Łączy klawisz z funkcją bez nazwy. |
+
+Te nazwy działają od razu, bez `AddAction` i `AddAxis`:
+
+| Nazwa | Klawisze |
+| --- | --- |
+| `Jump`, `Sprint`, `Fire`, `Use` | Spacja, Shift, lewy przycisk myszy, E |
+| `MoveForward`, `MoveRight` | W i S lub strzałki, D i A lub strzałki |
+| `Turn`, `LookUp`, `Zoom` | Ruch myszy w poziomie, w pionie i kółko |
+
+Aby je zmienić, podaj nowe klawisze. Nazwy są wspólne dla całej gry, więc zmiana działa też w innych skryptach i w `ACharacter`:
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ArrowKeys : public AActor {
+protected:
+    void SetupInput(FInputComponent& Input) override {
+        Input.AddAction("Jump", {EKeys::RightMouseButton, EKeys::NumPadZero});
+        Input.AddAxis("MoveForward", {{EKeys::Up, 1.f}, {EKeys::Down, -1.f}});
+    }
+};
+```
+
+**Sposób 2: klawisz bez nazwy.**
 
 ```cpp
 #include "Gameplay/Game.hpp"
@@ -261,20 +298,7 @@ protected:
 };
 ```
 
-Klawisze zmienisz też z kodu:
-
-```cpp
-#include "Gameplay/Game.hpp"
-
-void UseArrowsOnly() {
-    auto& Input = FProjectInput::Get();
-    if (auto* Jump = Input.FindAction("Jump")) Jump->Keys = {"Up", "RightMouse"};
-    ++Input.Revision;    // Gra zauważy zmianę w następnej klatce.
-    Input.Save();
-}
-```
-
-Nazwy klawiszy: litery i cyfry, `Space`, `Enter`, `Escape`, `Tab`, `Shift`, `Ctrl`, `Alt`, `Up`, `Down`, `Left`, `Right`, `F1`–`F24`, `Num0`–`Num9`, `LeftMouse`, `RightMouse`, `MiddleMouse`, `Mouse4`, `Mouse5`. Osie mają dodatkowo `MouseX`, `MouseY` i `MouseWheel`. Sam klawisz działa też z wciśniętym Shift, Ctrl lub Alt, więc można skakać podczas biegu. Esc zawsze kończy Play w edytorze.
+Nazwy klawiszy zobaczysz po wpisaniu `EKeys::`, na przykład `A`, `One`, `SpaceBar`, `Enter`, `Shift`, `Control`, `Alt`, `Up`, `F1`, `NumPadZero`, `LeftMouseButton`. Osie mają dodatkowo `MouseX`, `MouseY` i `MouseWheelAxis`. W `AddAction` sam klawisz działa też z wciśniętym Shift, Ctrl lub Alt, więc można skakać podczas biegu. `BindKey` wymaga dokładnie podanych klawiszy. Esc zawsze kończy Play w edytorze.
 
 ## Gotowa postać
 
@@ -506,7 +530,7 @@ protected:
         Mesh->Subdivide();
         for (auto& Vertex : Mesh->vertices) Vertex.pos *= FMath::RandRange(.95f, 1.05f);
         Scene.SetMesh(GetIndex(), Mesh);
-        SetTexture("huj.bc7");                  // Plik z Engine/assets/texture.
+        SetTexture("huj");                      // Nazwa assetu.
     }
 };
 ```
@@ -634,7 +658,7 @@ W trakcie Play okna gry wypełniają widok 3D, a nie całe okno edytora. Przycis
 
 ## Dźwięk
 
-Wrzuć plik `.wav` do `Engine/assets/sounds`.
+Zaimportuj plik `.wav` (Ctrl+I) i używaj jego nazwy.
 
 ```cpp
 #include "Gameplay/Game.hpp"
@@ -643,9 +667,9 @@ BppClass()
 class Radio : public AActor {
 protected:
     uint32_t Music = 0;
-    void BeginPlay() override { Music = UGameplayStatics::PlaySound2D("music.wav", .4f, 1, true); }    // w pętli
+    void BeginPlay() override { Music = UGameplayStatics::PlaySound2D("music", .4f, 1, true); }    // w pętli
     void OnClicked() override {
-        UGameplayStatics::PlaySoundAtLocation("click.wav", GetActorLocation());                       // cichszy z daleka
+        UGameplayStatics::PlaySoundAtLocation("click", GetActorLocation());                       // cichszy z daleka
         UGameplayStatics::StopSound(Music);
     }
 };
@@ -683,7 +707,7 @@ public:
 };
 ```
 
-Zapisy są w `Engine/Saved`. `OpenLevel("Level2")` otwiera `Engine/Content/Level2.scene`, a skrypty zaczynają od nowa. Po zatrzymaniu Play wraca scena, od której zaczynałeś.
+Zapisy są w folderze `Saved` projektu. `OpenLevel("Level2")` otwiera `Content/Level2.bppasset`, który zrobisz przez **File → Save level as**, a skrypty zaczynają od nowa. Po zatrzymaniu Play wraca scena, od której zaczynałeś.
 
 ## Szukanie błędów
 
@@ -748,6 +772,69 @@ public:
 ```
 
 Zadanie powinno skończyć się przed zmianą kodu i przed końcem gry, więc nie przechwytuj w nim `this`.
+
+## Modele i assety
+
+Asset ma jedną nazwę w całym silniku: w skryptach, scenach i edytorze. `"Auto"` to `Content/Auto.bppasset` w projekcie, a `"Auto:Kolo"` to część tej paczki. Folder możesz pominąć, jeśli nazwa się nie powtarza.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class Garage : public AActor {
+protected:
+    void BeginPlay() override {
+        // Cały model. Pozostałe części są przyczepione do pierwszej.
+        Car = GetWorld()->SpawnModel("Auto", {0, 0, -5});
+        // Pojedyncza siatka jako nowy obiekt z fizyką.
+        FActorSpawnParameters Wheel;
+        Wheel.Mesh = "Auto:Kolo";
+        if (auto* Spare = GetWorld()->SpawnActor<AActor>({2, 1, 0}, {}, Wheel)) Spare->AddBody(EBody::Dynamic);
+    }
+    void OnClicked() override {
+        SetMesh("Auto:Kolo");           // Inna siatka na tym obiekcie.
+        ApplyMaterial("Zloto");         // Kolor, połysk i tekstura z materiału.
+    }
+private:
+    AActor* Car = nullptr;
+};
+```
+
+Import i eksport z kodu to te same funkcje, których używa edytor:
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ModelTools : public BppScript {
+public:
+    BppFunction()
+    void ImportCar() {
+        std::string Message;
+        const auto Name = UAssetTools::Import("C:/Modele/Auto.fbx", "Pojazdy", Message);
+        Print(Name.empty() ? Message : "Gotowe: " + Name);
+    }
+    BppFunction()
+    void ExportScene() {
+        std::string Message;
+        if (!UAssetTools::ExportObjects(GetWorld()->GetScene(), {}, "C:/Modele/Scena.fbx", Message)) Print(Message);
+    }
+    void OnStart() override {
+        for (const auto& Item : FAssets::Get().List(EAssetType::Model)) Print(Item.Name);
+    }
+    void OnUpdate(float) override {}
+    void OnStop() override {}
+};
+```
+
+| Funkcja | Działanie |
+| --- | --- |
+| `SpawnModel(nazwa, miejsce, obrót, skala)` | Wstawia model i zwraca jego pierwszą część. |
+| `SetMesh`, `SetTexture`, `ApplyMaterial` | Siatka, tekstura i materiał obiektu. Zwracają `false`, gdy assetu nie ma. |
+| `UAssetTools::Import`, `Export` | Pliki innych programów: FBX, GLB, OBJ, STL, obrazy i dźwięki. |
+| `FAssets::Get().List(typ)` | Lista assetów projektu. |
+
+**Skrypty i edytor używają tych samych funkcji.** `SetTexture`, `AddImpulse`, `AddBody` czy `SpawnActor` tylko wywołują `Scene`, tak jak przyciski w edytorze. `GetWorld()->GetScene()` daje Ci więc wszystko, co umie edytor.
 
 ## Mniej wierzchołków z daleka
 
@@ -951,8 +1038,6 @@ W `ParallelTick` czytaj tylko dane, których nikt wtedy nie zmienia, i zapisuj t
 ## Czego jeszcze nie ma
 
 - Animacji szkieletowych, nawigacji (NavMesh), sieci i padów.
-- Importu modeli 3D. Siatki robisz w Edit Mode lub w kodzie.
-- Eksportu gotowej gry bez edytora.
 
 ## Lista funkcji
 
@@ -1044,7 +1129,9 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `AActor* GetAttachParentActor() const` |  |
 | `void SetActorHiddenInGame(bool bHidden)` |  |
 | `bool IsHidden() const` |  |
-| `bool SetTexture(const std::string& File)` | File in Engine/assets/texture, for example "grass.bc7". Empty removes the texture. |
+| `bool SetTexture(const std::string& Asset)` | Texture asset, for example "grass" or "Car:paint". Empty removes the texture. See Engine/Assets/Assets.hpp for names. |
+| `bool SetMesh(const std::string& Asset)` | Show another mesh, for example "Car:Wheel". |
+| `bool ApplyMaterial(const std::string& Asset)` | Take color, shine and texture from a material asset. |
 | `FMaterial GetMaterial() const` | Color, roughness, metal and everything else of the surface at once. |
 | `void SetMaterial(const FMaterial& Material)` |  |
 | `void SetColor(const BPP::FLinearColor& Color)` | Multiplied with the texture. A is the opacity. |
@@ -1067,6 +1154,8 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void SetLightColor(const BPP::FLinearColor& Color)` |  |
 | `void SetLightRange(float Range)` |  |
 | `void SetFieldOfView(float Degrees)` | Only for cameras, in degrees. |
+| `bool AddBody(EBody Kind)` | Give the object physics like the buttons in Details, for example EBody::Dynamic or EBody::Character. |
+| `bool RemoveBody()` |  |
 | `void SetMotion(EMotion Motion)` | Disabled: no collision. Static: does not move. Dynamic: gravity and impacts. Kinematic: moves by velocity and pushes. |
 | `EMotion GetMotion() const` |  |
 | `void SetSimulatePhysics(bool bSimulate)` |  |
@@ -1127,6 +1216,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `EPrimitive Shape = EPrimitive::Cube` |  |
 | `FVector Scale{1, 1, 1}` |  |
 | `std::string Name, Texture` |  |
+| `std::string Mesh` | Mesh asset instead of the shape, for example "Car:Wheel". |
 | `EMotion Motion = EMotion::Disabled` |  |
 | `float LifeSpan = 0` | Seconds until it is destroyed. 0 keeps it. |
 
@@ -1138,6 +1228,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `AActor* SpawnActor(const std::string& ClassName, const FVector& Location = {}, const FRotator& Rotation = {}, const FActorSpawnParameters& Parameters = {})` |  |
 | `AActor* SpawnCopy(const AActor* Original, const FVector& Location, const FRotator& Rotation = {})` | Copy of an object with its mesh, physics and scripts, like a prefab. Put a hidden original into the scene. |
 | `AActor* SpawnCopy(const std::string& Name, const FVector& Location, const FRotator& Rotation = {})` |  |
+| `AActor* SpawnModel(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1))` | Place a model asset. Returns its first part, and all others are attached to it. |
 | `bool DestroyActor(AActor* Actor)` |  |
 | `AActor* FindActor(const std::string& Name)` | Object with this name. Works for objects without scripts as well. |
 | `template<class T> T* FindActor(const std::string& Name)` |  |
@@ -1169,7 +1260,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void SetGamePaused(bool bPaused)` | Stops Tick, physics and timers. Interface pages and SetupInput bindings marked for it go on. |
 | `bool IsGamePaused() const` |  |
 | `void RestartLevel()` | Start the scene again at the end of the frame. |
-| `void OpenLevel(const std::string& Name)` | Open another scene of Engine/Content, for example "Level2". |
+| `void OpenLevel(const std::string& Name)` | Open another scene of the project, for example "Level2". |
 | `void QuitGame()` | End Play. |
 | `FTimerManager& GetTimerManager()` |  |
 | `FArena& GetFrameArena()` | Memory for this frame only: TArenaVector<int> List(GetWorld()->GetFrameArena()); It is empty again at the next Tick. |
@@ -1244,14 +1335,14 @@ Functions without an object, with the names of Unreal Engine.
 | `static void SetGlobalTimeDilation(float Scale)` |  |
 | `static void OpenLevel(const std::string& Name)` |  |
 | `static void QuitGame()` |  |
-| `static bool SaveGameToSlot(const FJson& Data, const std::string& Slot)` | Write data to Engine/Saved/<Slot>.json. |
+| `static bool SaveGameToSlot(const FJson& Data, const std::string& Slot)` | Write data to Saved/<Slot>.json in the project. |
 | `static bool LoadGameFromSlot(FJson& Data, const std::string& Slot)` |  |
 | `static bool DoesSaveGameExist(const std::string& Slot)` |  |
 | `static bool DeleteGameInSlot(const std::string& Slot)` |  |
 | `static FJson SaveProperties(const BppScript& Script)` | Every BppProperty of an object as data, and back. |
 | `static void LoadProperties(BppScript& Script, const FJson& Data)` |  |
-| `static uint32_t PlaySound2D(const std::string& File, float Volume = 1, float Pitch = 1, bool bLoop = false)` | Play a .wav file of Engine/assets/sounds. Several sounds may play at once. Returns a handle or 0. |
-| `static uint32_t PlaySoundAtLocation(const std::string& File, const FVector& Location, float Volume = 1, float Pitch = 1)` | Quieter with the distance to the camera. |
+| `static uint32_t PlaySound2D(const std::string& Asset, float Volume = 1, float Pitch = 1, bool bLoop = false)` | Play a sound asset. Several sounds may play at once. Returns a handle or 0. |
+| `static uint32_t PlaySoundAtLocation(const std::string& Asset, const FVector& Location, float Volume = 1, float Pitch = 1)` | Quieter with the distance to the camera. |
 | `static void StopSound(uint32_t Handle)` |  |
 | `static void StopAllSounds()` |  |
 | `static void SetMasterVolume(float Volume)` |  |
@@ -1278,7 +1369,7 @@ Actor that is moved by a player or by code.
 
 `class ACharacter : public APawn`
 
-Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play. Keys come from Project Input: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint.
+Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play. Keys: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint. Change them in SetupInput with Input.AddAction and Input.AddAxis.
 
 | Deklaracja | Opis |
 | --- | --- |
@@ -1333,7 +1424,7 @@ Look and movement of the particles of one effect. The functions at the end retur
 | `float Glow = 0` | 1 adds light like fire, 0 covers like smoke. |
 | `float Spin = 0` | Largest random turn in degrees per second. |
 | `float Hardness = 0` | 1 are round dots with a sharp edge. |
-| `std::string Texture` | File in Engine/assets/texture. Empty is a soft dot. |
+| `std::string Texture` | Texture asset. Empty is a soft dot. |
 | `static FParticleSettings Fire()` |  |
 | `static FParticleSettings Smoke()` |  |
 | `static FParticleSettings Sparks()` |  |
@@ -1397,56 +1488,6 @@ Effect that can be added to any object in Details, without code. Subclasses can 
 #### FScriptScope
 
 Everything below is code of the game. Settings that change meanwhile belong to it.
-
-**`Gameplay/Input.hpp`**
-
-| Deklaracja | Opis |
-| --- | --- |
-| `FInputChord ParseInputChord(const std::string& Name)` | Key for bindings from a name such as "Ctrl+Shift+S", "Space" or "LeftMouse". Invalid for unknown names. |
-
-#### FProjectInput
-
-| Deklaracja | Opis |
-| --- | --- |
-| `std::vector<FAction> Actions` |  |
-| `std::vector<FAxis> Axes` |  |
-| `std::vector<FKeyFunction> Functions` |  |
-| `uint64_t Revision = 1` | Changes with every edit, so a running game uses new keys at once. |
-| `static FProjectInput& Get()` |  |
-| `void SetDefaults()` | Keys for walking, looking, jumping and shooting. |
-| `bool Load(const std::string& Path = File)` | A missing file gives the defaults, a damaged one changes nothing. |
-| `bool Save(const std::string& Path = File) const` |  |
-| `FJson ToJson() const` |  |
-| `bool FromJson(const FJson& Data)` |  |
-| `void Apply() const` | Give all actions and axes to FInputSettings. |
-| `FAction* FindAction(const std::string& Name)` |  |
-| `FAxis* FindAxis(const std::string& Name)` |  |
-| `static const char* File = "Engine/Config/Input.json"` |  |
-
-#### FProjectInput::FAction
-
-| Deklaracja | Opis |
-| --- | --- |
-| `std::string Name` |  |
-| `std::vector<std::string> Keys` |  |
-
-#### FProjectInput::FAxis
-
-Keys are names as in "W", or "MouseX", "MouseY" and "MouseWheel".
-
-| Deklaracja | Opis |
-| --- | --- |
-| `std::string Name` |  |
-| `std::vector<std::pair<std::string, float>> Keys` |  |
-
-#### FProjectInput::FKeyFunction
-
-| Deklaracja | Opis |
-| --- | --- |
-| `std::string Key` |  |
-| `bool Released = false` |  |
-| `std::string ClassName, Function` |  |
-| `std::vector<BppValue> Arguments` |  |
 
 **`Gameplay/Math.hpp`**
 
@@ -1597,6 +1638,346 @@ Numbers, interpolation and random values.
 | `bool Down(FKey key) const` |  |
 | `bool Pressed(FKey key) const` |  |
 
+**`Core/Project.hpp`**
+
+#### FProjectSettings
+
+Written to the .bppproject file.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::string Title` | Text of the window. Empty is the name. |
+| `std::string StartLevel = "Main"` | Scene that opens first, in the editor and in the game. |
+| `int Width = 1280, Height = 720` |  |
+| `bool bFullscreen = false` |  |
+| `bool bCopyLibraries = true` | Copy the DLLs of the engine that the game uses to Binaries whenever the scripts were built. |
+| `std::string Template` | What the first start of the editor puts into the empty project: "" or "Character". |
+
+#### FNewProject
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::string Folder` | The project is a new folder with its name inside of this one. |
+| `std::string Template` |  |
+| `bool bCopyLibraries = true` |  |
+| `bool bCopyEngineContent = false` | Copy scripts and assets that older versions kept in Engine/Content. |
+
+#### FRecentProject
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, File` |  |
+| `bool bExists = false` | False after the folder was moved or deleted. |
+
+#### FProject
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static const char* Extension = ".bppproject"` |  |
+| `static FProject& Get()` |  |
+| `bool Open(const std::string& Path, std::string& Error)` | Use a project from now on. Takes the .bppproject file or its folder. Nothing changes when it fails. |
+| `void Close()` |  |
+| `bool IsOpen() const` |  |
+| `bool IsPackaged() const` | True in a finished game, where the engine is inside of the folder of the game. |
+| `bool Save() const` | Write the settings to the .bppproject file. |
+| `FProjectSettings Settings` |  |
+| `const std::string& Name() const` |  |
+| `std::string Title() const` |  |
+| `std::string File() const` | Full paths in UTF-8 with "/". Folders end with "/". A file name can be added directly. |
+| `std::string Folder() const` |  |
+| `std::string Content(const std::string& Name = {}) const` |  |
+| `std::string Source(const std::string& Name = {}) const` |  |
+| `std::string Config(const std::string& Name = {}) const` |  |
+| `std::string Saved(const std::string& Name = {}) const` |  |
+| `std::string Binaries(const std::string& Name = {}) const` |  |
+| `std::string Intermediate(const std::string& Name = {}) const` |  |
+| `std::string Trash(const std::string& Name = {}) const` | Removed files. The user can take them back from here. |
+| `std::string Cache(const std::string& Name = {}) const` | Results of slow work, such as compiled shaders. All projects share them. Deleting the folder is always safe. |
+| `static bool Create(const FNewProject& Project, std::string& File, std::string& Error)` | Make the folder with all files of an empty project. File is the new .bppproject. Existing files are never replaced. |
+| `static std::string CheckName(const std::string& Name)` | Empty when Name can be used. Otherwise the reason. Names consist of letters, digits and "_". |
+| `static std::string DefaultFolder()` | Suggested place of new projects: "BPP Projects" in the documents of the user. |
+| `static std::vector<FRecentProject> Recent()` | Projects that were opened on this computer, the last one first. |
+| `static void Remember(const std::string& File)` | Put a project to the front of the list. |
+| `static void Forget(const std::string& File)` | Remove a project from the list. Its files stay. |
+| `static size_t EngineFiles()` | Number of scripts and assets in Engine/Content that can be taken into a new project. |
+
+### Assety, import i eksport
+
+**`Engine/Assets/Assets.hpp`**
+
+#### FAssetItem
+
+One asset of the project, as listed without loading it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` | For every function that takes a name. |
+| `std::string File` | Path of the file. |
+| `EAssetType Type = EAssetType::None` |  |
+| `bool bMain = true` | False for the parts of a package. |
+
+#### FAssets
+
+Use it on the main thread.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FAssets& Get()` |  |
+| `std::string Find(const std::string& name, EAssetType type = EAssetType::None)` | Path of the file and the asset in it, for example "C:/MyGame/Content/Car.bppasset:Wheel". Empty if there is none. |
+| `static std::string NameOf(const std::string& path)` | The shortest name for a path. The opposite of Find. |
+| `static EAssetType TypeOf(const std::string& file)` | Type of the main asset of a file, also for old formats. |
+| `std::vector<FAssetItem> List(EAssetType type = EAssetType::None, bool parts = false)` | All assets of one type, or all of them, sorted by name. |
+| `uint32_t Texture(const std::string& name)` | Index of a texture on the graphics card, or UINT32_MAX. It is loaded once and then stays. An empty name is no texture. |
+| `std::string TextureName(uint32_t texture) const` | Name of a texture that was loaded with Texture. Empty for UINT32_MAX and unknown ones. |
+| `std::shared_ptr<const FMeshAsset> Mesh(const std::string& name)` |  |
+| `bool Material(const std::string& name, FMaterialAsset& material)` |  |
+| `bool Model(const std::string& name, FModelAsset& model)` | The parts have complete names afterwards. A single mesh is a model with one part. |
+| `bool Scene(const std::string& name, std::string& text)` |  |
+| `std::shared_ptr<const FSoundAsset> Sound(const std::string& name)` |  |
+| `std::string Free(const std::string& name)` | The name, or the name with a number when an asset has it already. |
+| `bool Save(const std::string& file, const BPP::FPackageWriter& package)` | Write a package and forget what was loaded from the old file. |
+| `void Refresh()` | Files were added, removed or changed by somebody else. |
+| `void SetTextureLoader(std::function<uint32_t(const std::string& path)> load)` | How textures reach the graphics card. BppEngine sets it. Without it Texture returns UINT32_MAX. |
+| `void SetTexture(const std::string& name, uint32_t texture)` | Give a texture that already exists a name, such as "@default". |
+
+**`Engine/Assets/AssetData.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool AddMesh(FPackageWriter& package, const std::string& name, const FMeshAsset& mesh)` | Vertices and indices are stored as small differences, which compress far better and are exact. |
+| `bool ReadMesh(const FPackageReader& package, const FAssetRecord& record, FMeshAsset& mesh)` |  |
+| `void AddMaterial(FPackageWriter& package, const std::string& name, const FMaterialAsset& material)` |  |
+| `bool ReadMaterial(const FAssetRecord& record, FMaterialAsset& material)` |  |
+| `bool AddModel(FPackageWriter& package, const std::string& name, const FModelAsset& model)` |  |
+| `bool ReadModel(const FAssetRecord& record, FModelAsset& model)` |  |
+| `void AddScene(FPackageWriter& package, const std::string& name, const std::string& text)` |  |
+| `bool ReadScene(const FPackageReader& package, const FAssetRecord& record, std::string& text)` |  |
+| `bool AddSound(FPackageWriter& package, const std::string& name, const FSoundAsset& sound)` |  |
+| `bool ReadSound(const FPackageReader& package, const FAssetRecord& record, FSoundAsset& sound)` |  |
+| `bool ParseWave(const std::string& data, FSoundAsset& sound)` | PCM with 8 to 32 bits or floating point, mono or stereo. |
+
+#### FMeshAsset
+
+Triangles that are ready for the graphics card.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<Vertex> Vertices` |  |
+| `std::vector<uint16_t> Indices` |  |
+| `glm::vec3 Low{0}, High{0}` | Box around the vertices, set by FindBounds and by reading a file. |
+| `void FindBounds()` |  |
+| `bool IsValid() const` |  |
+
+#### FMaterialAsset
+
+Look of a surface together with its texture.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ObjectMaterial Values` |  |
+| `std::string Texture` | Name of a texture asset, or empty. |
+
+#### FModelAsset
+
+Several meshes at their places, for example a car with its wheels.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FPart> Parts` |  |
+
+#### FModelAsset::FPart
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Mesh, Material` | Names of assets. ":Name" is one of the same package. |
+| `glm::vec3 Position{0}, Rotation{0}, Scale{1}` |  |
+
+#### FSoundAsset
+
+Sound with 16 bits per sample.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Channels = 1, Rate = 44100` |  |
+| `std::vector<int16_t> Samples` |  |
+| `size_t Length() const` |  |
+
+**`AssetTools/AssetTools.hpp`**
+
+#### UAssetTools
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static bool CanImport(const std::string& file)` | True for models, pictures and sounds that Import can read. |
+| `static std::string Import(const std::string& file, const std::string& folder, std::string& message)` | Read a file of another program and write one package with everything in it. *folder*: Folder inside of Content. Empty is Content itself. *message*: What went wrong, or what could not be taken over although the import worked. Returns: Name of the new asset, or empty. An asset with this name is replaced, so a changed model can be imported again. |
+| `static bool Export(const std::string& name, const std::string& file, std::string& message)` | Write an asset for another program. Models and meshes: .fbx .glb .obj .stl, textures: .png, sounds: .wav. |
+| `static bool ExportObjects(const BPP::SceneEditor::Scene& scene, std::vector<int> objects, const std::string& file, std::string& message)` | The same for objects of a scene with their modifiers. An empty list means all meshes. |
+| `static std::string SaveObjects(const BPP::SceneEditor::Scene& scene, std::vector<int> objects, const std::string& name, std::string& message)` | Save objects of a scene as one model. Their middle on the ground becomes the origin. Returns the name of the asset. |
+| `static std::string SaveMaterial(const BPP::SceneEditor::Scene& scene, int object, const std::string& name, std::string& message)` | Save the color, shine and texture of an object as a material. |
+| `static int ConvertOldFiles(std::string& message)` | Write .bc7, .wav and .scene files of older versions as packages. The old files move to the trash of the project. Returns their number. |
+| `static bool Pack(const FModelData& model, BPP::FPackageWriter& package, const std::string& name, std::string& message)` |  |
+| `static bool Unpack(const std::string& name, FModelData& model, std::string& message)` |  |
+| `static FModelData FromScene(const BPP::SceneEditor::Scene& scene, const std::vector<int>& objects)` |  |
+
+**`AssetTools/ModelData.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool ReadModelFile(const std::string& path, FModelData& model, std::string& error)` | Read .fbx, .obj, .gltf, .glb or .stl. Paths are UTF-8. The result is in meters with Y upwards. |
+| `bool WriteModelFile(const std::string& path, const FModelData& model, std::string& error)` | Write .fbx, .obj, .glb or .stl. Pictures are inside of .fbx and .glb, and beside an .obj. |
+| `bool ReadUfbx(const std::string& path, FModelData& model, std::string& error)` |  |
+| `bool ReadGltf(const std::string& path, FModelData& model, std::string& error)` |  |
+| `bool ReadStl(const std::string& path, FModelData& model, std::string& error)` |  |
+| `bool WriteFbx(const std::string& path, const FModelData& model)` |  |
+| `bool WriteGlb(const std::string& path, const FModelData& model)` |  |
+| `bool WriteObj(const std::string& path, const FModelData& model)` |  |
+| `bool WriteStl(const std::string& path, const FModelData& model)` |  |
+| `std::vector<uint8_t> FindPicture(const std::string& modelFile, const std::string& name)` | Contents of a picture that a model names, searched beside the model as well. |
+| `const char* PictureExtension(const std::vector<uint8_t>& file)` | ".jpg" or ".png", from the first bytes of a picture. |
+| `std::vector<uint8_t> ReadBytes(const std::string& path)` |  |
+| `bool WriteBytes(const std::string& path, const std::vector<uint8_t>& bytes)` |  |
+| `int AddPicture(FModelData& model, const std::string& name, std::vector<uint8_t> file)` | Number of a picture in the model. Equal ones are stored once. -1 for no data. |
+
+#### FModelData
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FMesh> Meshes` |  |
+| `std::vector<FPicture> Pictures` |  |
+| `std::vector<FMaterial> Materials` |  |
+| `std::vector<FPart> Parts` |  |
+| `std::vector<std::string> Warnings` | Things that could not be taken over, for the person who imports. |
+| `void Warn(const std::string& text)` |  |
+| `static void Finish(FMesh& mesh)` | Join equal vertices and give a mesh without normals flat ones. |
+| `static bool Place(FPart& part, const glm::mat4& matrix)` | Set place, rotation and scale of a part from a matrix. Returns: False if they cannot describe it, for example a mirrored or sheared one. The matrix then belongs into the vertices. |
+| `static void Bake(FMesh& mesh, const glm::mat4& matrix)` | Write a matrix into the vertices. Mirrored triangles are turned around. |
+
+#### FModelData::FVertex
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 Position{0}, Normal{0}` |  |
+| `glm::vec2 UV{0}` |  |
+
+#### FModelData::FMesh
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::vector<FVertex> Vertices` |  |
+| `std::vector<uint32_t> Indices` |  |
+
+#### FModelData::FPicture
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::vector<uint8_t> File` | Contents of a PNG, JPG or other image file. |
+
+#### FModelData::FMaterial
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `ObjectMaterial Values` |  |
+| `int Picture = -1` |  |
+
+#### FModelData::FPart
+
+One mesh with one material at its place.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `int Mesh = -1, Material = -1` |  |
+| `glm::vec3 Position{0}, Rotation{0}, Scale{1}` |  |
+
+**`Core/Assets/Package.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EAssetType { None, Texture, Mesh, Material, Model, Scene, Sound, Count }` | New types are appended, because files store the number. |
+| `const char* AssetTypeName(EAssetType type)` | Name of a type for people, for example "Texture". |
+| `const char* AssetExtension = ".bppasset"` |  |
+| `uint64_t HashBytes(const void* data, size_t bytes, uint64_t seed = 0xCBF29CE484222325ull)` | 64 bit checksum. Fast, but no protection against people. |
+| `enum EPackageCodec { None, Fast, Small }` |  |
+| `bool SplitAssetPath(const std::string& path, std::string& file, std::string& name)` | Split "Cars/Car.bppasset:Wheel" into the file and the name of the asset. False if the path is no package. |
+| `std::vector<uint8_t> PackBytes(const std::vector<uint8_t>& bytes, EPackageCodec codec)` | Compress a block. The result is empty when it would not become smaller. |
+| `bool UnpackBytes(const uint8_t* data, size_t stored, EPackageCodec codec, uint8_t* result, size_t bytes)` |  |
+
+#### FByteWriter
+
+Appends numbers, texts and lists to a block of bytes.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<uint8_t> Bytes` |  |
+| `void Raw(const void* data, size_t size)` |  |
+| `template<class T> void Put(const T& value)` |  |
+| `void Text(const std::string& text)` |  |
+| `template<class T> void List(const std::vector<T>& items)` |  |
+
+#### FByteReader
+
+Reads what FByteWriter wrote. After the first missing byte Ok is false and all results are empty.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool Ok = true` |  |
+| `size_t Left() const` |  |
+| `const uint8_t* Take(size_t size)` |  |
+| `template<class T> T Get()` |  |
+| `std::string Text()` |  |
+| `template<class T> std::vector<T> List()` |  |
+
+#### FAssetChunk
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint64_t Offset = 0, Stored = 0, Bytes = 0, Hash = 0` |  |
+| `EPackageCodec Codec = EPackageCodec::None` |  |
+| `uint32_t Unused = 0` |  |
+
+#### FAssetRecord
+
+One asset as described by the table of a package.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` | Unique within the package. The main asset has the name of the file. |
+| `EAssetType Type = EAssetType::None` |  |
+| `std::vector<std::string> Uses` | Other assets it needs. ":Name" is one of the same package. |
+| `std::vector<uint8_t> Meta` | Small values, readable without a chunk. |
+| `std::vector<FAssetChunk> Chunks` |  |
+| `uint64_t Stored() const` |  |
+| `uint64_t Bytes() const` |  |
+
+#### FPackageReader
+
+Reads a package. Damaged files are refused, so a result is always complete. All paths are UTF-8.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool Open(const std::string& path)` | Read the table. False if the file is missing, damaged or written by a newer program. |
+| `const std::vector<FAssetRecord>& Assets() const` |  |
+| `const FAssetRecord* Find(const std::string& name) const` | An empty name is the main asset: the first one. |
+| `bool Read(const FAssetRecord& record, uint32_t first, uint32_t count, std::vector<uint8_t>& bytes) const` | Unpack neighbouring chunks one after the other. Several threads may read at the same time. |
+| `const std::string& Path() const` |  |
+
+#### FPackageWriter
+
+Collects assets and writes them as one package.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Add(FAssetRecord record, const std::vector<std::vector<uint8_t>>& chunks, EPackageCodec codec = EPackageCodec::Fast)` | The first asset is the main one. Adding a name again replaces it. |
+| `bool Copy(const FPackageReader& from, const FAssetRecord& record)` | Take an asset from another package as it is, without unpacking it. |
+| `void Append(const FPackageWriter& other)` | Add everything that another writer has collected. |
+| `bool Save(const std::string& path) const` | Write through a temporary file, so a crash never leaves half a package. |
+| `size_t Num() const` |  |
+
 ### Klawiatura i mysz
 
 **`Core/Events/Events.hpp`**
@@ -1717,6 +2098,9 @@ Numbers, interpolation and random values.
 | `FKey Backslash{InputValue::OEM_5}` |  |
 | `FKey RightBracket{InputValue::OEM_6}` |  |
 | `FKey Apostrophe{InputValue::OEM_7}` |  |
+| `FKey MouseX{InputValue::MOUSE_X}` | Movement of the mouse, only for axes. These keys are never down. |
+| `FKey MouseY{InputValue::MOUSE_Y}` |  |
+| `FKey MouseWheelAxis{InputValue::MOUSE_WHEEL}` |  |
 | `enum EInputEvent { IE_Pressed = 0, IE_Released = 1, }` | Pressed / released, like Unreal's EInputEvent. |
 | `enum Type { None = 0, Shift = 1 << 0, Control = 1 << 1, Alt = 1 << 2, }` |  |
 | `enum EWindowEvent { Close = WindowClose, Size = WindowSize, EnterResize = WindowEnterResize, ExitResize = WindowExitResize, Resizing = WindowResize, }` | Window events that can be bound; values equal EventType. |
@@ -1874,6 +2258,8 @@ Owns a set of bindings, like Unreal's UInputComponent. All bindings are removed 
 | `FInputBindingHandle BindMouseWheel(std::function<void(int32_t)> Func)` |  |
 | `template<typename UserClass, typename MethodPtr> FInputBindingHandle BindWindowEvent(EWindowEvent Event, UserClass* Object, MethodPtr Method)` |  |
 | `FInputBindingHandle BindWindowEvent(EWindowEvent Event, std::function<void(uint64_t)> Func)` |  |
+| `void AddAction(const std::string& Name, std::initializer_list<FInputChord> Keys)` | Gives an action exactly these keys. A key without modifiers also works while Shift, Ctrl or Alt is held. |
+| `void AddAxis(const std::string& Name, std::initializer_list<std::pair<FKey, float>> Keys)` | Gives an axis exactly these keys with their values, also EKeys::MouseX, MouseY and MouseWheelAxis. |
 | `template<typename UserClass, typename MethodPtr> FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event, UserClass* Object, MethodPtr Method)` |  |
 | `template<typename FuncType> FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event, FuncType&& Func)` |  |
 | `template<typename UserClass, typename MethodPtr> FInputBindingHandle BindAxis(const std::string& AxisName, UserClass* Object, MethodPtr Method)` |  |
@@ -1892,10 +2278,13 @@ Project-wide action / axis mappings (like Unreal's UInputSettings).
 | --- | --- |
 | `static void AddActionMapping(const std::string& ActionName, const FInputChord& Chord)` | Maps a key/chord to an action; IE_Pressed and IE_Released both fire. |
 | `static void RemoveActionMapping(const std::string& ActionName, const FInputChord& Chord)` |  |
+| `static void ClearActionMapping(const std::string& ActionName)` |  |
 | `static void AddAxisMapping(const std::string& AxisName, FKey Key, float Scale = 1.0f)` | Maps a key to an axis; the axis value is the sum of Scale for held keys. |
 | `static void RemoveAxisMapping(const std::string& AxisName, FKey Key)` |  |
+| `static void ClearAxisMapping(const std::string& AxisName)` |  |
 | `static void ClearMappings()` |  |
 | `static void SetAnalogValue(const std::string& AxisName, float Value)` | Adds a value that comes from no key, such as mouse movement, to an axis. It stays until it is set again. |
+| `static void SetKeyValue(FKey Key, float Value)` | Movement of a key such as EKeys::MouseX. Every axis with this key adds it times its scale. It stays until it is set again. |
 
 #### FMousePosition
 
@@ -1955,8 +2344,8 @@ Identifies an event that can be bound to a bit in FEventFlags.
 
 | Deklaracja | Opis |
 | --- | --- |
-| `enum Primitive { Cube, Sphere, Plane, Camera, Light, Cylinder, Cone, Torus, Capsule }` |  |
-| `int PrimitiveCount = int(Primitive::Capsule) + 1` |  |
+| `enum Primitive { Cube, Sphere, Plane, Camera, Light, Cylinder, Cone, Torus, Capsule, Model }` |  |
+| `int PrimitiveCount = int(Primitive::Model) + 1` |  |
 | `size_t MaxObjects = 2048` |  |
 | `bool IsMesh(Primitive p)` |  |
 | `enum EBodyShape { Automatic, Box, Sphere, Capsule }` | Form that collides. Automatic takes a ball or a capsule for these shapes and a box for all others. |
@@ -1986,6 +2375,8 @@ C++ class that runs on an object during Play. It is chosen by name, so it surviv
 | `uint32_t uid = 0` |  |
 | `std::vector<FScriptSlot> scripts` |  |
 | `std::vector<std::string> tags` |  |
+| `std::string asset` | Mesh asset whose triangles the object shows, see Scene::SetMeshAsset. Empty after the shape was edited. |
+| `uint32_t group = 0` | Objects with the same number belong together, for example the parts of a model. 0 is no group. |
 | `std::shared_ptr<const EditMesh> mesh` |  |
 | `glm::vec3 center{0}` |  |
 | `bool round = false` |  |
@@ -2091,7 +2482,17 @@ Sun, sky and fog of a scene.
 | `int axis = -1` |  |
 | `TypedNumber typed` |  |
 | `void Initialize(uint32_t texture)` |  |
-| `bool Add(Primitive primitive, uint32_t texture = UINT32_MAX)` |  |
+| `int Create(Primitive primitive, const std::string& name = {}, uint32_t texture = UINT32_MAX)` | New object where the camera looks. It is not selected. Returns its index, or -1 when the scene is full. |
+| `bool Add(Primitive primitive, uint32_t texture = UINT32_MAX)` | Create an object and select it. |
+| `int Copy(int index)` | Copy an object with everything that belongs to it. It is not selected. Returns its index or -1. |
+| `std::vector<int> AddModel(const std::string& asset, glm::vec3 position, glm::vec3 rotation = {}, glm::vec3 scale = glm::vec3(1))` | Place all parts of a model or mesh asset. They form a group. Empty when it does not exist or does not fit. |
+| `bool SetMeshAsset(int index, const std::string& asset)` | Show the triangles of a mesh asset. Modifiers, material and physics stay. |
+| `bool SetTexture(int index, const std::string& asset)` | Use a texture asset. An empty name removes the texture. |
+| `bool SetMaterial(int index, const ObjectMaterial& material)` |  |
+| `bool ApplyMaterial(int index, const std::string& asset)` | Take color, shine and texture from a material asset. |
+| `void Wake(int index)` | Call it after an object was moved or changed directly. Resting bodies start to move again. |
+| `bool Save(const std::string& asset) const` | Write the scene as an asset, or read one. Old .scene files can be read as well. |
+| `bool Load(const std::string& asset)` |  |
 | `bool Remove(int index)` |  |
 | `int DeleteSelected()` |  |
 | `int DuplicateSelected()` |  |
@@ -2103,6 +2504,9 @@ Sun, sky and fog of a scene.
 | `std::string Unique(const std::string& name) const` |  |
 | `size_t Triangles() const` |  |
 | `void Select(int index, bool extend)` |  |
+| `void SelectGroup(int index, bool extend)` | The same for all objects of its group. |
+| `int GroupSelected(bool group)` | Give the selected objects a number of their own, or none. Returns how many there are. |
+| `void Ray(float x, float y, float width, float height, glm::vec3& origin, glm::vec3& direction) const` | Line from the camera through a pixel of the view. |
 | `int Pick(float x,float y,float width,float height) const` |  |
 | `void Focus()` |  |
 | `void FrameAll()` |  |
@@ -2618,7 +3022,8 @@ Physics that remembers data between steps. Collisions are found with a bounding 
 | `bool LoadHudNames(const std::string& filename, FHudDocument& document)` | Add the names that only HudEditor needs. False when there is no .names file. |
 | `std::string HudNamesPath(const std::string& filename)` | "Engine/assets/hud/hud.hud" becomes "Engine/assets/hud/hud.names". |
 | `std::string MakeClassName(const std::string& text)` | Turn any text into a C++ class name: "My window" becomes "MyWindow". |
-| `HResult InitHudFolder(const std::string& mainFile)` | Read a .hud file and all other .hud files in its folder into memory. Every file may contain any number of classes. When two files have the same class, the main file wins. |
+| `HResult InitHudFolder(const std::string& mainFile)` | Read a .hud file and all other .hud files in its folder into memory. Every file may contain any number of classes. When two files have the same class, the main file wins. Pages in Content of the open project follow. A finished game has no main file: an empty name reads only those. |
+| `const char* MainHudFile = "Engine/assets/hud/hud.hud"` | Pages of the editor. |
 | `std::unique_ptr<UserWidget> CreateWidget(const std::string& className)` | Create a widget by class name. The class comes from memory. |
 | `template<class T> const BppClass* StaticClass()` | Reflected class of a C++ type (Unreal T::StaticClass()). |
 | `template<class T> std::unique_ptr<T> CreateWidget(const BppClass* type = StaticClass<T>())` |  |
@@ -4209,6 +4614,7 @@ Virtualised rows shared by ListView and TreeView. Only visible rows are painted.
 | `FLinearColor IconColor{0.44f, 0.49f, 0.58f, 1.0f}` |  |
 | `FMulticastDelegate OnSelectionChanged, OnItemActivated` |  |
 | `std::set<int32_t> Selection` |  |
+| `std::set<int32_t> MutedRows` | Rows with a weaker color, for example files that are missing. |
 | `int32_t CurrentRow = -1, HoveredRow = -1, DropRow = -1` |  |
 | `int32_t RowCount() const = 0` |  |
 | `std::string RowText(int32_t row) const = 0` |  |
@@ -5581,7 +5987,6 @@ Owns the Vulkan device, swapchain, pipelines, and HUD resources.
 | `uint32_t maxTextureCount = 3000` |  |
 | `BPP::FontAtlas hudFontAtlas` |  |
 | `uint32_t windowIcons = UINT32_MAX` | Texture of BPP::Slate::FIconAtlas. |
-| `std::unordered_map<std::string, uint32_t> hudTextures` | GPU index of every file used by Image widgets. Failed files stay as UINT32_MAX. |
 | `uint32_t initEngine(std::vector<Object>& objects, const BPP::HudDraw& hud)` | Initializes Vulkan resources and uploads scene and HUD geometry. |
 | `void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t currentFrame)` | Records the scene, the pass that shows it, and the interface for one swapchain image. |
 | `void setFrameUniforms(uint32_t frame, UniformBufferObject ubo)` | Writes camera, light and sky of a frame, and decides which shadow maps are drawn. Call it before recordCommandBuffer. |
@@ -6129,19 +6534,34 @@ GPU time of the passes of a frame, measured with timestamp queries. Results arri
 
 | Deklaracja | Opis |
 | --- | --- |
-| `bool ConvertAndSaveTextureBC7(const std::string& inputPath, const std::string& outputFolder)` |  |
+| `bool DecodeImage(const void* data, size_t bytes, FImage& image, std::string* error = nullptr)` | Unpack a PNG, JPG, BMP, TGA, GIF, PSD or HDR file that is in memory. |
+| `bool LoadImageFile(const std::string& path, FImage& image, std::string* error = nullptr)` | The same for a file. The path is UTF-8. |
+| `std::vector<uint8_t> EncodePng(const FImage& image)` | Pack an image without losses. |
+| `bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FImage& image, bool parallel = true)` | Compress an image with all smaller sizes and add it to a package. Sides grow to multiples of four. |
+| `bool LoadTextureImage(const std::string& path, FImage& image)` | Unpack a texture of a package or of an old .bc7 file. |
+
+#### FImage
+
+Pixels with 8 bits for red, green, blue and opacity, from the top left.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Width = 0, Height = 0` |  |
+| `std::vector<uint8_t> Pixels` |  |
+| `bool IsValid() const` |  |
 
 **`TextureEngine/TextureChain.hpp`**
 
 | Deklaracja | Opis |
 | --- | --- |
 | `uint32_t TextureLevelCount(uint32_t width, uint32_t height)` | Number of levels from the given size down to 1x1. |
-| `bool ReadTextureInfo(const std::string& path, FTextureInfo& info)` | Read the description of a file of any version. False if it is missing, damaged or too short. |
+| `bool ReadTextureInfo(const std::string& path, FTextureInfo& info)` | Read the description of a texture: "Name.bppasset", "Name.bppasset:Part" or a .bc7 file. False if it is missing or damaged. |
 | `bool ParseTextureInfo(const void* data, size_t bytes, uint64_t fileBytes, FTextureInfo& info)` | The same for a file in memory. |
 | `bool ReadTextureLevels(const std::string& path, const FTextureInfo& info, uint32_t first, uint32_t count, std::vector<uint8_t>& blocks)` | Read the blocks of some neighbouring levels, from the largest to the smallest one. |
 | `std::vector<uint8_t> HalveImage(const uint8_t* rgba, uint32_t width, uint32_t height)` | Halve an image. Colors are averaged as light and not as sRGB numbers, weighted by their opacity, so dark or invisible pixels do not leave borders. Odd sizes are covered completely. |
 | `std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true)` | Compress an image and all smaller sizes of it. *firstLevel*: Blocks of level 0, if they exist already. They are used without a change. *parallel*: False in background tasks. Returns: Contents of a version 2 file, empty on failure. |
 | `std::vector<uint8_t> CompleteTextureFile(const void* data, size_t bytes, bool parallel = true)` | Create the missing levels of a version 1 file. The result has the format of BuildTextureFile. |
+| `bool AddTextureFile(BPP::FPackageWriter& package, const std::string& name, const void* data, size_t bytes)` | Add the levels of a version 2 file, made by BuildTextureFile or CompleteTextureFile, to a package. |
 | `bool UnpackTexture(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<uint8_t>& rgba)` | Unpack BC7 blocks to RGBA pixels. |
 
 #### FTextureLevel
@@ -6156,7 +6576,7 @@ One size of a texture. Level 0 is the full size, every other one has half the si
 
 #### FTextureInfo
 
-Contents of a .bc7 file. Version 1 is the width, the height (two 32-bit numbers) and the blocks of level 0. Version 2 starts with "BC7M" and contains all levels down to 1x1, the smallest first. A program that needs a small texture therefore reads only the beginning of the file.
+Description of a texture in a package or in an old .bc7 file. Packages have version 3. Every level is a chunk of its own, and Offset is the number of the chunk. Version 1 is the width, the height (two 32-bit numbers) and the blocks of level 0. Version 2 starts with "BC7M" and contains all levels down to 1x1, the smallest first.
 
 | Deklaracja | Opis |
 | --- | --- |

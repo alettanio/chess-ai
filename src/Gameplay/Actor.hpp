@@ -26,6 +26,7 @@ class UWorld;
 using FMaterial = ObjectMaterial;
 using EMotion = BPP::Physics::Motion;
 using EPrimitive = BPP::SceneEditor::Primitive;
+using EBody = BPP::SceneEditor::EBodyKind;
 
 /** @brief What a line or a collision touched. */
 struct FHitResult {
@@ -136,8 +137,13 @@ public:
     // ---- Look --------------------------------------------------------------
     void SetActorHiddenInGame(bool bHidden);
     bool IsHidden() const;
-    /** @brief File in Engine/assets/texture, for example "grass.bc7". Empty removes the texture. */
-    bool SetTexture(const std::string& File);
+    /** @brief Texture asset, for example "grass" or "Car:paint". Empty removes the texture. See Engine/Assets/Assets.hpp for names. */
+    bool SetTexture(const std::string& Asset);
+    /** @brief Show another mesh, for example "Car:Wheel". */
+    bool SetMesh(const std::string& Asset);
+    /** @brief Take color, shine and texture from a material asset. */
+    bool ApplyMaterial(const std::string& Asset);
+
     /** @brief Color, roughness, metal and everything else of the surface at once. */
     FMaterial GetMaterial() const;
     void SetMaterial(const FMaterial& Material);
@@ -186,6 +192,9 @@ public:
     void SetFieldOfView(float Degrees);
 
     // ---- Physics -----------------------------------------------------------
+    /** @brief Give the object physics like the buttons in Details, for example EBody::Dynamic or EBody::Character. */
+    bool AddBody(EBody Kind);
+    bool RemoveBody();
     /** @brief Disabled: no collision. Static: does not move. Dynamic: gravity and impacts. Kinematic: moves by velocity and pushes. */
     void SetMotion(EMotion Motion);
     EMotion GetMotion() const;

@@ -45,15 +45,11 @@ void StudioUI::OpenPicker(const std::string& title, std::vector<FPickerItem> ite
     menu->PlaceAt({float(x), float(y)});
     slate.SetFocus(menu->SearchBox);
 }
-bool StudioUI::IsScript(const BppClass& type) {
-    // Classes from the library of the game derive from AActor. Abstract ones cannot be created.
-    return type.Create && type.Name != "AActor" && BppClassRegistry::Get().IsChildOf(&type, "AActor");
-}
 void StudioUI::OpenScriptSource(const std::string& name) {
     // A file usually has the name of its class. Otherwise the class is searched inside of the headers.
     fs::path found, byText;
     std::error_code error;
-    for (fs::recursive_directory_iterator it("Engine/Content", error), end; !error && it != end && found.empty(); it.increment(error)) {
+    for (fs::recursive_directory_iterator it(fs::u8path(FProject::Get().Source()), error), end; !error && it != end && found.empty(); it.increment(error)) {
         const auto& path = it->path();
         const auto extension = path.extension();
         if (extension != ".cpp" && extension != ".hpp") continue;
@@ -69,7 +65,7 @@ void StudioUI::OpenScriptSource(const std::string& name) {
         }
     }
     if (found.empty()) found = byText;
-    if (found.empty()) { Notify("No source of " + name + " is in the Content folder", ENotification::Warning); return; }
+    if (found.empty()) { Notify("No source of " + name + " is in the project", ENotification::Warning); return; }
     OpenAsset(fs::absolute(found));
 }
 

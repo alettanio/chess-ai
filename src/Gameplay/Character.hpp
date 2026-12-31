@@ -24,7 +24,7 @@ private:
 
 /**
  * @brief Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play.
- * Keys come from Project Input: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint.
+ * Keys: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint. Change them in SetupInput with Input.AddAction and Input.AddAxis.
  */
 BppClass(Category="Characters")
 class BPP_GAMEPLAY ACharacter : public APawn {

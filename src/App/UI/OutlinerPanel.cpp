@@ -1,17 +1,18 @@
 #include "App/UI/OutlinerPanel.hpp"
+#include "Core/Text.hpp"
 #include "App/UI/Icons.hpp"
 #include <cctype>
 using namespace BPP;
 using namespace BPP::SceneEditor;
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 bool Contains(const std::string& text, const std::string& search) { return search.empty() || Lower(text).find(Lower(search)) != std::string::npos; }
 }
 void OutlinerPanel::OnRefresh() {
     const auto& scene = Studio().scene;
     // In the order of BPP::SceneEditor::Primitive.
-    static const char* const shapes[PrimitiveCount] = {Icon::Cube, Icon::Sphere, Icon::Plane, Icon::Camera, Icon::Light, Icon::Cylinder, Icon::Cone, Icon::Torus, Icon::Capsule};
+    static const char* const shapes[PrimitiveCount] = {Icon::Cube, Icon::Sphere, Icon::Plane, Icon::Camera, Icon::Light, Icon::Cylinder, Icon::Cone, Icon::Torus, Icon::Capsule, Icon::Mesh};
     std::vector<std::string> items, icons;
     items.reserve(scene.objects.size());
     icons.reserve(scene.objects.size());

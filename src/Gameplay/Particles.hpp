@@ -21,7 +21,7 @@ struct BPP_GAMEPLAY FParticleSettings {
     float Glow = 0;                     ///< 1 adds light like fire, 0 covers like smoke.
     float Spin = 0;                     ///< Largest random turn in degrees per second.
     float Hardness = 0;                 ///< 1 are round dots with a sharp edge.
-    std::string Texture;                ///< File in Engine/assets/texture. Empty is a soft dot.
+    std::string Texture;                ///< Texture asset. Empty is a soft dot.
     static FParticleSettings Fire();
     static FParticleSettings Smoke();
     static FParticleSettings Sparks();

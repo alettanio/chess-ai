@@ -33,10 +33,7 @@ struct FTarget {
     Component* Get() const { const int i = Index(); return i < 0 ? nullptr : &TheScene().components[size_t(i)]; }
 };
 FTarget Active() { return {TheScene().components[size_t(TheScene().active)].uid}; }
-void Wake(Component* component) {
-    if (component) { component->body.sleeping = false; component->body.sleepTimer = 0; }
-    TheScene().dataDirty = true;
-}
+void Wake(const Component* component) { auto& scene = TheScene(); if (component) scene.Wake(int(component - scene.components.data())); }
 /** Row for one member of a component. */
 template<class F> Field Value(Kind kind, const char* label, const char* tip, FTarget target, F access) {
     auto field = Field::Make(kind, label, tip);
@@ -221,7 +218,7 @@ DetailsPanel::FFields DetailsPanel::MaterialFields() {
         auto field = Field::Make(Kind::Number, label, tip);
         field.Range(low, high, step, digits);
         field.Get = [=](int) { const int i = target.Index(); return i < 0 ? BppValue() : BppValue(access(TheScene().objects[size_t(i)].material)); };
-        field.Set = [=](int, const BppValue& value) { const int i = target.Index(); if (i < 0) return; access(TheScene().objects[size_t(i)].material) = float(value.AsFloat()); Wake(target.Get()); };
+        field.Set = [=](int, const BppValue& value) { const int i = target.Index(); if (i < 0) return; auto material = TheScene().objects[size_t(i)].material; access(material) = float(value.AsFloat()); TheScene().SetMaterial(i, material); };
         field.Default(glm::vec3(initial));
         return field;
     };
@@ -232,9 +229,9 @@ DetailsPanel::FFields DetailsPanel::MaterialFields() {
         field.Set = [=](int, const BppValue& value) {
             const int i = target.Index();
             if (i < 0) return;
-            auto& flags = TheScene().objects[size_t(i)].material.flags;
-            flags = value.AsBool() ? flags & ~bit : flags | bit;
-            Wake(target.Get());
+            auto material = TheScene().objects[size_t(i)].material;
+            material.flags = value.AsBool() ? material.flags & ~bit : material.flags | bit;
+            TheScene().SetMaterial(i, material);
         };
         field.Default(glm::vec3(1));
         return field;
@@ -753,7 +750,7 @@ void DetailsPanel::OpenScriptList() {
     std::vector<FPickerItem> items;
     for (const auto& entry : BppClassRegistry::Get().GetAllClasses()) {
         const auto& type = *entry.Value;
-        if (!StudioUI::IsScript(type)) continue;
+        if (!Gameplay::IsActorClass(type)) continue;
         items.push_back({type.Name, type.Name, Icon::Code, type.Meta.Get("Category", "Scripts"), type.Meta.Get("Tooltip", "Derives from " + type.SuperName)});
     }
     std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.Category != b.Category ? a.Category < b.Category : a.Label < b.Label; });

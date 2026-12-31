@@ -2,7 +2,7 @@
 [Gameplay]
 Type = SharedLibrary
 Sources = *.cpp, !GameModule.cpp
-Depends = SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
 Defines = BPP_GAMEPLAY_EXPORTS
 Reflect = src/Gameplay
 Libraries = user32, kernel32, gdi32, winmm
@@ -11,7 +11,7 @@ Libraries = user32, kernel32, gdi32, winmm
 [Game]
 Type = SharedLibrary
 Sources = GameModule.cpp, ../../Engine/Content/**/*.cpp
-Depends = Gameplay, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
 Reflect = Engine/Content
 Scripts = true
 # Prepared once, so a changed script compiles in about a second.

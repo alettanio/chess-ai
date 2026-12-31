@@ -21,6 +21,8 @@ struct FActorSpawnParameters {
     EPrimitive Shape = EPrimitive::Cube;
     FVector Scale{1, 1, 1};
     std::string Name, Texture;
+    /** Mesh asset instead of the shape, for example "Car:Wheel". */
+    std::string Mesh;
     EMotion Motion = EMotion::Disabled;
     /** Seconds until it is destroyed. 0 keeps it. */
     float LifeSpan = 0;
@@ -39,6 +41,8 @@ public:
     /** @brief Copy of an object with its mesh, physics and scripts, like a prefab. Put a hidden original into the scene. */
     AActor* SpawnCopy(const AActor* Original, const FVector& Location, const FRotator& Rotation = {});
     AActor* SpawnCopy(const std::string& Name, const FVector& Location, const FRotator& Rotation = {}) { return SpawnCopy(FindActor(Name), Location, Rotation); }
+    /** @brief Place a model asset. Returns its first part, and all others are attached to it. */
+    AActor* SpawnModel(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1));
     bool DestroyActor(AActor* Actor) { if (!Actor) return false; Actor->Destroy(); return true; }
     /** @brief Object with this name. Works for objects without scripts as well. */
     AActor* FindActor(const std::string& Name);
@@ -112,7 +116,7 @@ public:
     bool IsGamePaused() const { return paused; }
     /** @brief Start the scene again at the end of the frame. */
     void RestartLevel() { restart = true; }
-    /** @brief Open another scene of Engine/Content, for example "Level2". */
+    /** @brief Open another scene of the project, for example "Level2". */
     void OpenLevel(const std::string& Name) { nextLevel = Name; }
     /** @brief End Play. */
     void QuitGame() { quit = true; }
@@ -226,13 +230,12 @@ private:
     std::vector<FShape> shapes;
     std::vector<std::shared_ptr<FEmitter>> emitters;
     uint32_t lastEmitter = 0;
-    std::map<std::string, uint32_t> textures;
     std::vector<std::string> bound;
     FTimerManager timers;
     FInputComponent keys;
     std::string failure, nextLevel;
     float time = 0, delta = 0, dilation = 1;
-    uint64_t shapeRevision = 1, inputRevision = 0;
+    uint64_t shapeRevision = 1;
     FVector2D mouseDelta;
     int mouseX = 0, mouseY = 0;
     float wheel = 0;
@@ -265,7 +268,6 @@ private:
     void AttachSlots(int index);
     void Start(AActor& actor);
     void SetupKeys();
-    uint32_t LoadTexture(const std::string& file);
     FEmitter* FindEmitter(uint32_t handle) const;
     void TickParticles(float seconds);
     void DrawParticles();
@@ -295,7 +297,7 @@ struct BPP_GAMEPLAY UGameplayStatics {
     static void SetGlobalTimeDilation(float Scale) { if (auto* world = GetWorld()) world->SetGlobalTimeDilation(Scale); }
     static void OpenLevel(const std::string& Name) { if (auto* world = GetWorld()) world->OpenLevel(Name); }
     static void QuitGame() { if (auto* world = GetWorld()) world->QuitGame(); }
-    /** @brief Write data to Engine/Saved/<Slot>.json. */
+    /** @brief Write data to Saved/<Slot>.json in the project. */
     static bool SaveGameToSlot(const FJson& Data, const std::string& Slot);
     static bool LoadGameFromSlot(FJson& Data, const std::string& Slot);
     static bool DoesSaveGameExist(const std::string& Slot);
@@ -303,10 +305,10 @@ struct BPP_GAMEPLAY UGameplayStatics {
     /** @brief Every BppProperty of an object as data, and back. */
     static FJson SaveProperties(const BppScript& Script);
     static void LoadProperties(BppScript& Script, const FJson& Data);
-    /** @brief Play a .wav file of Engine/assets/sounds. Several sounds may play at once. Returns a handle or 0. */
-    static uint32_t PlaySound2D(const std::string& File, float Volume = 1, float Pitch = 1, bool bLoop = false);
+    /** @brief Play a sound asset. Several sounds may play at once. Returns a handle or 0. */
+    static uint32_t PlaySound2D(const std::string& Asset, float Volume = 1, float Pitch = 1, bool bLoop = false);
     /** @brief Quieter with the distance to the camera. */
-    static uint32_t PlaySoundAtLocation(const std::string& File, const FVector& Location, float Volume = 1, float Pitch = 1);
+    static uint32_t PlaySoundAtLocation(const std::string& Asset, const FVector& Location, float Volume = 1, float Pitch = 1);
     static void StopSound(uint32_t Handle);
     static void StopAllSounds();
     static void SetMasterVolume(float Volume);

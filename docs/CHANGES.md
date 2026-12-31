@@ -113,7 +113,7 @@
 - Nowy moduł `Gameplay`: `AActor`, `APawn`, `ACharacter`, `UWorld`, `FVector`, `FMath`, dźwięk, zapis gry i poziomy.
 - Skrypty działają tylko podczas Play. Klasy z `AActor` dodaje się do obiektów w Details, Scripts.
 - Błąd w skrypcie zatrzymuje grę, a nie edytor.
-- Project input: klawisze gry dla akcji, osi i bezpośrednio dla funkcji.
+- Klawisze gry w kodzie: `AddAction`, `AddAxis` i `BindKey` w `SetupInput`.
 - Okna jak w Blenderze: podział, łączenie, zmiana rodzaju, okna nad innymi i przestrzenie robocze.
 - Details ma pionowe zakładki. Fizykę dodaje się do obiektu, a nowa płaszczyzna nie ma już kolizji.
 - 15 modyfikatorów siatek i plik sceny `BPP_SCENE_3`. Starsze sceny nadal się otwierają.
@@ -131,3 +131,23 @@
 - Strona Optimization i klasa `UOptimization`: 19 optymalizacji wyłączonych na początku.
 - `SpawnActor<AActor>()` tworzy obiekt bez własnej klasy, a `DisableInput()` nie włącza się już samo z powrotem.
 - Duże siatki przygotują się raz od nowa przy pierwszym uruchomieniu.
+
+## Modele i jeden format assetów
+
+- Import i eksport FBX, OBJ, GLB i STL oraz import glTF. FBX czyta biblioteka ufbx 0.25 (MIT). Pliki można przeciągać na okno.
+- Wszystkie assety są w plikach `.bppasset`: tekstury, siatki, materiały, modele, sceny i dźwięki. Stare formaty nadal się otwierają.
+- `FAssets` to jedno miejsce, które szuka i wczytuje assety. Zastąpiło trzy osobne w edytorze, skryptach i interfejsie.
+- Skrypty i edytor używają tych samych funkcji sceny: `Create`, `Copy`, `SetTexture`, `SetMaterial`, `SetMeshAsset`, `AddModel`, `Wake`, `Ray`.
+- Grupy obiektów (Ctrl+G) i zapisywanie zaznaczenia jako assetu.
+- Brakująca tekstura lub model nie blokuje już otwarcia sceny.
+- Pamięć karty graficznej przydziela jeden plik, `GpuMemory`, zamiast ośmiu kopii tego samego kodu.
+
+## Projekty i gra bez edytora
+
+- Każda gra jest projektem w swoim folderze: `Content`, `Source`, `Config`, `Saved` i `Binaries`. Silnik zostaje na swoim miejscu.
+- `FProject` podaje wszystkie ścieżki edytorowi, grze, skryptom i HudEditorowi. Bez projektu działają foldery silnika.
+- Alt+P uruchamia grę w osobnym oknie, a **Package game** tworzy gotową grę z assetami i wszystkimi DLL.
+- Edytor i gotowa gra mają tę samą pętlę, sesję i ustawienia (`src/Runtime`).
+- `BppBuildTool scripts --project` buduje skrypty w folderze projektu. Ścieżki mogą mieć spacje i polskie litery.
+- Poziomy mają nazwy: **Save level as** tworzy kolejny, a pierwszy wybiera się w Game settings.
+- Usunięto Project Input. Klawisze ustawia się w skrypcie, w `SetupInput`.

@@ -1,9 +1,11 @@
-#include "App/GameSession.hpp"
+#include "Runtime/GameSession.hpp"
+#include "Core/Files.hpp"
+#include "Core/Project.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Hud/WidgetLibrary.hpp"
-#include "Gameplay/Input.hpp"
+
 #include "PWidget/Widgets.hpp"
 #include <shellapi.h>
 #include <algorithm>
@@ -13,11 +15,12 @@ using namespace BPP::SceneEditor;
 using BPP::Slate::ENotification;
 
 namespace {
-constexpr const char* Module = "Binaries/Game.dll";
+/** The scripts of the project. The engine has an empty one. */
+fs::path Module() { return fs::u8path(FProject::Get().Binaries("Game.dll")); }
 constexpr const char* LiveFolder = "build/Live";
 constexpr int OverlayLayer = 5;
 
-/** @brief Run a program without a window and collect what it writes. */
+}
 int RunHidden(std::wstring command, std::string& output) {
     HANDLE read = nullptr, write = nullptr;
     SECURITY_ATTRIBUTES security{sizeof security, nullptr, TRUE};
@@ -42,6 +45,9 @@ int RunHidden(std::wstring command, std::string& output) {
     CloseHandle(process.hProcess);
     return int(code);
 }
+std::wstring ScriptBuildCommand() {
+    const auto& project = FProject::Get();
+    return L"\"" + fs::absolute("BppBuildTool.exe").wstring() + L"\" scripts" + (project.IsOpen() ? L" --project \"" + fs::u8path(project.File()).wstring() + L"\"" : L"");
 }
 
 std::vector<FScriptError> ParseScriptErrors(const std::string& output) {
@@ -62,7 +68,8 @@ std::vector<FScriptError> ParseScriptErrors(const std::string& output) {
 bool OpenInCodeEditor(const fs::path& file, int line) {
     wchar_t found[MAX_PATH]{};
     std::error_code error;
-    const auto root = fs::current_path(error);
+    const auto& project = FProject::Get();
+    const auto root = project.IsOpen() ? fs::u8path(project.Folder()).parent_path() : fs::current_path(error);
     if (SearchPathW(nullptr, L"code", L".cmd", MAX_PATH, found, nullptr)) {
         // The folder is opened as well, because completion needs the settings of the project.
         const auto arguments = L"/c \"\"" + std::wstring(found) + L"\" \"" + root.wstring() + L"\" -g \"" + fs::absolute(file, error).wstring() + (line > 0 ? L":" + std::to_wstring(line) : L"") + L"\"\"";
@@ -87,6 +94,7 @@ public:
     }
     void Show(const UWorld& world, const std::string& state) {
         title->Text = state;
+        title->VisibilityState = state.empty() ? BPP::Visibility::Collapsed : BPP::Visibility::HitTestInvisible;
         const auto& messages = world.Messages();
         for (size_t i = 0; i < lines.size(); ++i) {
             lines[i]->VisibilityState = i < messages.size() ? BPP::Visibility::HitTestInvisible : BPP::Visibility::Collapsed;
@@ -113,9 +121,12 @@ FGameSession::~FGameSession() {
 void FGameSession::Open(bool allow) {
     std::error_code error;
     allowBuild = allow && fs::exists("BppBuildTool.exe", error);
+    // DLLs of others that the game uses stand beside its own.
+    SetDllDirectoryW(fs::absolute(Module()).parent_path().c_str());
+    if (FProject::Get().IsPackaged()) { LoadModule(); return; }
     // Copies of the last session. Those of another running editor are locked and stay.
     for (fs::directory_iterator it(LiveFolder, error), end; !error && it != end;) { const auto path = it->path(); it.increment(error); std::error_code ignored; fs::remove(path, ignored); }
-    watcher = std::make_unique<FFileWatcher>("Engine/Content", [this](const std::string& path) {
+    if (allow) watcher = std::make_unique<FFileWatcher>(FProject::Get().Source(), [this](const std::string& path) {
         const auto extension = fs::path(path).extension();
         if (extension != ".cpp" && extension != ".hpp" && extension != ".h") return;
         changed = true;
@@ -132,7 +143,8 @@ void FGameSession::Build() {
     buildTime = 0;
     output.clear();
     worker = std::thread([this] {
-        exitCode = RunHidden(L"\"" + fs::absolute("BppBuildTool.exe").wstring() + L"\" scripts", output);
+        exitCode = RunHidden(ScriptBuildCommand(), output);
+        if (!exitCode && AfterBuild) AfterBuild();
         finished = true;
     });
 }
@@ -159,7 +171,7 @@ void FGameSession::FinishBuild() {
         toasts.Add(std::move(info));
         // Without a module the scene still plays, only without scripts.
         if (playWhenReady && Notify) Notify(module ? "Playing with the last working scripts" : "Playing without scripts", ENotification::Warning);
-        if (!module && fs::exists(Module)) LoadModule();
+        if (std::error_code error; !module && fs::exists(Module(), error)) LoadModule();
     } else {
         errors.clear();
         const bool fresh = !module || output.find("Link ") != std::string::npos;
@@ -186,11 +198,15 @@ std::vector<BppClass*> FGameSession::UnregisterClasses(HMODULE owner) {
 bool FGameSession::LoadModule() {
     static int number = 0;
     std::error_code error;
-    if (!fs::exists(Module, error)) return false;
-    fs::create_directories(LiveFolder, error);
-    const auto copy = fs::path(LiveFolder) / ("Game-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++number) + ".dll");
-    fs::copy_file(Module, copy, fs::copy_options::overwrite_existing, error);
-    if (error) { LOG_ERR("Cannot copy " + std::string(Module) + ": " + error.message()); return false; }
+    const auto file = Module();
+    if (!fs::exists(file, error)) return false;
+    auto copy = file;
+    // The editor loads a copy, so the compiler can replace the file at any time. A finished game does not change.
+    if (!FProject::Get().IsPackaged()) {
+        fs::create_directories(LiveFolder, error);
+        copy = fs::path(LiveFolder) / ("Game-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++number) + ".dll");
+        if (!BPP::CopyFileOver(file, copy)) { LOG_ERR("Cannot copy " + file.u8string() + " (Windows error " + std::to_string(GetLastError()) + ")"); return false; }
+    }
 
     const bool running = world != nullptr && scene.HasPlayState();
     if (running) world->BeginReload();
@@ -297,6 +313,7 @@ void FGameSession::Tick(float seconds, bool focused) {
     if (!world->Failure().empty()) {
         const auto reason = world->Failure();
         Stop();
+        if (OnEnded) { OnEnded(reason); return; }
         if (Notify) Notify("Stopped by an error in a script", ENotification::Error);
         BPP::Slate::FNotificationInfo info;
         info.Text = reason.substr(0, reason.find(": "));
@@ -306,9 +323,9 @@ void FGameSession::Tick(float seconds, bool focused) {
         BPP::Slate::FNotificationManager::Get().Add(std::move(info));
         return;
     }
-    if (world->WantsQuit()) { Stop(); if (Notify) Notify("The game ended", ENotification::Info); return; }
+    if (world->WantsQuit()) { Stop(); if (OnEnded) OnEnded({}); else if (Notify) Notify("The game ended", ENotification::Info); return; }
     if (world->WantsRestart()) { Stop(); Start(); return; }
     if (const auto level = world->TakeNextLevel(); !level.empty()) { ChangeLevel(level); return; }
-    overlay->Show(*world, !scene.playing ? "PAUSED" : !Focus ? "PLAYING    Click here to give the keys to the game" : world->IsMouseLocked() ? "PLAYING    Escape stops, Shift+F1 frees the mouse" : "PLAYING    Escape stops");
+    overlay->Show(*world, OnEnded ? "" : !scene.playing ? "PAUSED" : !Focus ? "PLAYING    Click here to give the keys to the game" : world->IsMouseLocked() ? "PLAYING    Escape stops, Shift+F1 frees the mouse" : "PLAYING    Escape stops");
     if (!world->Messages().empty()) BPP::Viewport::Get().Invalidate();
 }

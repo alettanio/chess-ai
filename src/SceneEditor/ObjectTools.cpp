@@ -46,6 +46,7 @@ bool Scene::SetMesh(int i, std::shared_ptr<const EditMesh> mesh) {
     component.half = glm::max((high - low) * .5f, glm::vec3(.005f));
     component.round = IsBall(*mesh, component.center, component.half);
     component.mesh = std::move(mesh);
+    component.asset.clear();
     component.base.reset();
     ShowShape(i, vertices, indices, old);
     return true;
@@ -185,11 +186,7 @@ bool Scene::BeginArray(int copies, glm::vec2 mouse) {
     Checkpoint();
     std::vector<float> steps(objects.size(), 0.f);
     for (int n = 1; n <= copies; ++n) for (const int i : ids) {
-        const auto name = Unique(names[size_t(i)]);
-        objects.push_back(objects[size_t(i)]);
-        components.push_back(components[size_t(i)]);
-        components.back().uid = 0;
-        names.push_back(name);
+        objects[size_t(Copy(i))].data.selected = 1;
         steps.push_back(float(n));
     }
     geometryDirty = true;

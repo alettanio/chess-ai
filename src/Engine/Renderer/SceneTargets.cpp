@@ -1,5 +1,6 @@
 #include "Engine/Renderer/SceneTargets.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <cmath>
@@ -145,16 +146,7 @@ bool FSceneTargets::CreateImage(FImage& out, VkFormat format, VkSampleCountFlagB
     info.mipLevels = info.arrayLayers = 1;
     info.samples = count;
     info.usage = usage;
-    if (vkCreateImage(device, &info, nullptr, &out.image) != VK_SUCCESS) return false;
-    VkMemoryRequirements needed{};
-    vkGetImageMemoryRequirements(device, out.image, &needed);
-    VkPhysicalDeviceMemoryProperties types{};
-    vkGetPhysicalDeviceMemoryProperties(physical, &types);
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocation.allocationSize = needed.size;
-    for (uint32_t i = types.memoryTypeCount; i--;)
-        if (needed.memoryTypeBits >> i & 1 && types.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) allocation.memoryTypeIndex = i;
-    if (vkAllocateMemory(device, &allocation, nullptr, &out.memory) != VK_SUCCESS || vkBindImageMemory(device, out.image, out.memory, 0) != VK_SUCCESS) return false;
+    if (!::CreateImage(device, physical, info, out.image, out.memory)) return false;
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = out.image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;

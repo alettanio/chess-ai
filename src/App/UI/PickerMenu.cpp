@@ -1,10 +1,11 @@
 #include "App/UI/PickerMenu.hpp"
+#include "Core/Text.hpp"
 #include <algorithm>
 #include <cctype>
 using namespace BPP;
 
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 }
 void PickerMenu::Setup(const std::string& title, std::vector<FPickerItem> list, std::function<void(const std::string&)> callback) {
     Caption->Text = title;

@@ -1,6 +1,7 @@
 // Texture files: smaller levels, their colors and opacity, both file formats and the BC7 decoder. No GPU is needed.
 #include "Check.hpp"
 #include "Core/Core.h"
+#include "Core/Assets/Package.hpp"
 #include "TextureEngine/TextureChain.hpp"
 #include <algorithm>
 #include <cstring>
@@ -163,9 +164,9 @@ void Import() {
     // The file of an imported picture contains all levels.
     if (!fs::exists("huj.png")) return;
     fs::create_directories("build/texture-test");
-    CHECK(ConvertAndSaveTextureBC7("huj.png", "build/texture-test"));
+    CHECK([&] { FImage image; BPP::FPackageWriter package; return LoadImageFile("huj.png", image) && AddTexture(package, "huj", image) && package.Save("build/texture-test/huj.bppasset"); }());
     FTextureInfo info;
-    CHECK(ReadTextureInfo("build/texture-test/huj.bc7", info) && info.Version == 2 && info.IsComplete());
+    CHECK(ReadTextureInfo("build/texture-test/huj.bppasset", info) && info.Version == 3 && info.IsComplete());
     fs::remove_all("build/texture-test");
 }
 void Speed() {

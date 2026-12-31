@@ -8,6 +8,6 @@ void CreateWidget(const std::filesystem::path& folder,const std::string& name);
 enum class EKind { Object, Character, Global, Window };
 /** @brief Create the C++ files of a new class with its most important functions. */
 void CreateClass(const std::filesystem::path& folder,const std::string& name,EKind kind);
-/** @brief Create, rename or (without a new name) remove a script class. Removed files go to build/Trash. */
+/** @brief Create, rename or (without a new name) remove a script class. Removed files go to the trash of the project. */
 void Change(const std::filesystem::path& folder,const std::string& oldName,const std::string& newName);
 }

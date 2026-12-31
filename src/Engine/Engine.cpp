@@ -8,6 +8,8 @@
 #include "Engine/Objects/Objects.hpp"
 #include "Core/Core.h"
 #include "Engine/Engine.hpp"
+#include "Engine/Assets/Assets.hpp"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/CacheFiles.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include "Engine/AntiAliasing.hpp"
@@ -252,13 +254,9 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createDescriptorSets();
     createFramebuffers();
     createSyncObjects();
-    // Image widgets name a file. It is loaded once, when the widget is painted for the first time.
-    BPP::Slate::SetTextureResolver([](const std::string& path, void* context) {
-        auto& engine = *static_cast<BppEngine*>(context);
-        const auto known = engine.hudTextures.find(path);
-        if (known != engine.hudTextures.end()) return known->second;
-        return engine.hudTextures[path] = engine.loadCachedTextureFromGPU(path);
-    }, this);
+    // Scenes, scripts and the interface get their textures from the same place, so each one is loaded once.
+    FAssets::Get().SetTextureLoader([this](const std::string& path) { return loadCachedTextureFromGPU(path); });
+    BPP::Slate::SetTextureResolver([](const std::string& name, void*) { return FAssets::Get().Texture(name); }, nullptr);
     addConsoleCommands();
 
     return ENGINE_SUCES_EXIT;
@@ -1035,78 +1033,7 @@ void BppEngine::createCommandPool() {
 
 
 
-void BppEngine::createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory) {
-    // Allocate an image with the requested GPU usage, then bind a compatible
-    // memory type selected from the physical device's memory properties.
-    VkImageCreateInfo imageInfo{};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.extent.width = width;
-    imageInfo.extent.height = height;
-    imageInfo.extent.depth = 1;
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.format = format;
-    imageInfo.tiling = tiling;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    imageInfo.usage = usage;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device, &imageInfo, nullptr, &image) != VK_SUCCESS) {
-        LOG_ERR("failed to create image!");
-    }
-
-    VkMemoryRequirements memRequirements;
-    vkGetImageMemoryRequirements(device, image, &memRequirements);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memRequirements.size;
-    allocInfo.memoryTypeIndex = UINT32_MAX; // Initialize to an invalid value
-
-    VkPhysicalDeviceMemoryProperties memProperties;
-    vkGetPhysicalDeviceMemoryProperties(phyDevice, &memProperties);
-
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            allocInfo.memoryTypeIndex = i;
-            break;
-        }
-    }
-
-    if (allocInfo.memoryTypeIndex == UINT32_MAX){
-        LOG_ERR("failed to find suitable memory type!");
-    }
-
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &imageMemory) != VK_SUCCESS) {
-        LOG_ERR("failed to allocate image memory!");
-    }
-
-    vkBindImageMemory(device, image, imageMemory, 0);
-}
-
-VkImageView BppEngine::createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspectFlags) {
-    // An image view exposes the selected image subresources to descriptors and
-    // render passes without changing the underlying image allocation.
-    VkImageViewCreateInfo viewInfo{};
-    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    viewInfo.image = image;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = format;
-    viewInfo.subresourceRange.aspectMask = aspectFlags;
-    viewInfo.subresourceRange.baseMipLevel = 0;
-    viewInfo.subresourceRange.levelCount = 1;
-    viewInfo.subresourceRange.baseArrayLayer = 0;
-    viewInfo.subresourceRange.layerCount = 1;
-
-    VkImageView imageView;
-    if (vkCreateImageView(device, &viewInfo, nullptr, &imageView) != VK_SUCCESS) {
-        LOG_ERR("failed to create image view!");
-    }
-
-    return imageView;
-}
 
 
 void BppEngine::createTransferCommandPool() {
@@ -1125,70 +1052,6 @@ void BppEngine::createTransferCommandPool() {
     }
 }
 
-uint32_t BppEngine::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& bufferMemory) {
-    if (size == 0) size = 4; // Vulkan requires a non-zero allocation size.
-    buffer = VK_NULL_HANDLE;
-    bufferMemory = VK_NULL_HANDLE;
-
-    VkBufferCreateInfo bufferInfo{};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = size;
-    bufferInfo.usage = usage;
-
-    QueueFamilyIndices indices = findQueueFamilies(phyDevice);
-    uint32_t queueFamilyIndices[2] = {0, 0};
-    if (indices.graphicsFamily.has_value() && indices.transferFamily.has_value() &&
-        indices.graphicsFamily.value() != indices.transferFamily.value()) {
-        queueFamilyIndices[0] = indices.graphicsFamily.value();
-        queueFamilyIndices[1] = indices.transferFamily.value();
-        bufferInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
-        bufferInfo.queueFamilyIndexCount = 2;
-        bufferInfo.pQueueFamilyIndices = queueFamilyIndices;
-    } else {
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    }
-
-    if (vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS) {
-        return BUFFOR_CREATE_ERROR;
-    }
-
-    VkMemoryRequirements memRequirements{};
-    vkGetBufferMemoryRequirements(device, buffer, &memRequirements);
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = memRequirements.size;
-    allocInfo.memoryTypeIndex = UINT32_MAX;
-
-    VkPhysicalDeviceMemoryProperties memProperties{};
-    vkGetPhysicalDeviceMemoryProperties(phyDevice, &memProperties);
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
-        if ((memRequirements.memoryTypeBits & (1u << i)) != 0 &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            allocInfo.memoryTypeIndex = i;
-            break;
-        }
-    }
-
-    if (allocInfo.memoryTypeIndex == UINT32_MAX) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_PROPERTIS_ERROR;
-    }
-    if (vkAllocateMemory(device, &allocInfo, nullptr, &bufferMemory) != VK_SUCCESS) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_MEMORY_ALLOCATE_ERROR;
-    }
-    if (vkBindBufferMemory(device, buffer, bufferMemory, 0) != VK_SUCCESS) {
-        vkFreeMemory(device, bufferMemory, nullptr);
-        vkDestroyBuffer(device, buffer, nullptr);
-        bufferMemory = VK_NULL_HANDLE;
-        buffer = VK_NULL_HANDLE;
-        return BUFFOR_CREATE_ERROR;
-    }
-    return BUFFOR_SUCES_PASS;
-}
 
 void BppEngine::createUniformBuffers() {
     // Keep one persistently mapped uniform buffer per frame in flight so the CPU
@@ -1203,7 +1066,7 @@ void BppEngine::createUniformBuffers() {
         const uint32_t result = createBuffer(bufferSize,
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            uniformBuffers[i], uniformBuffersMemory[i]);
+            uniformBuffers[i], uniformBuffersMemory[i], device, phyDevice);
         if (result != BUFFOR_SUCES_PASS ||
             vkMapMemory(device, uniformBuffersMemory[i], 0, bufferSize, 0,
                         &uniformBuffersMapped[i]) != VK_SUCCESS) {
@@ -1511,6 +1374,7 @@ void BppEngine::cleanup() {
     cleanupSwapChain();
     BPP::SetTextMeasure(nullptr, nullptr);
     BPP::Slate::SetTextureResolver(nullptr, nullptr);
+    FAssets::Get().SetTextureLoader({});
     BPP::DestroyFontAtlas(hudFontAtlas);
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {

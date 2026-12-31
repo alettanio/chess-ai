@@ -1,4 +1,5 @@
 #include "Slate/DevTools.hpp"
+#include "Core/Text.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "PWidget/TextEdit.hpp"
@@ -275,7 +276,7 @@ bool FConsoleView::Tick() {
     data->revision = revision;
     auto lines = FConsole::Get().Output();
     if (!data->filter.empty()) {
-        const auto lower = [](std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; };
+        const auto lower = [](const std::string& text) { return BPP::Lower(text); };
         const auto wanted = lower(data->filter);
         lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const auto& line) { return lower(line).find(wanted) == std::string::npos; }), lines.end());
     }

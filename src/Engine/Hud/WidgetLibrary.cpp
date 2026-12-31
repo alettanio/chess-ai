@@ -1,4 +1,5 @@
 #include "Engine/Hud/WidgetLibrary.hpp"
+#include "Core/Project.hpp"
 #include "Core/Core.h"
 #include <algorithm>
 #include <cctype>
@@ -158,14 +159,18 @@ std::unique_ptr<UserWidget> CreateWidget(const std::string& className) {
 HResult InitHud(const std::string& filename) { return FWidgetLibrary::Get().Load(filename); }
 HResult InitHudFolder(const std::string& mainFile) {
     auto& library = FWidgetLibrary::Get();
-    const auto result = library.Load(mainFile);
-    if (result != HResult::SUCES) return result;
+    auto result = HResult::SUCES;
+    if (mainFile.empty()) library.Load(std::vector<FHudDocument>{});
+    else if (result = library.Load(mainFile); result != HResult::SUCES) return result;
     namespace fs = std::filesystem;
     std::error_code error;
     std::vector<std::string> others;
-    for (fs::directory_iterator it(fs::path(mainFile).parent_path(), error), end; !error && it != end; it.increment(error))
+    if (!mainFile.empty()) for (fs::directory_iterator it(fs::path(mainFile).parent_path(), error), end; !error && it != end; it.increment(error))
         if (it->path().extension() == ".hud" && !fs::equivalent(it->path(), mainFile, error)) others.push_back(it->path().generic_string());
     std::sort(others.begin(), others.end());
+    // Pages of the game are kept in its project.
+    if (const auto& project = FProject::Get(); project.IsOpen())
+        for (fs::recursive_directory_iterator it(fs::u8path(project.Content()), error), end; !error && it != end; it.increment(error)) if (it->path().extension() == ".hud") others.push_back(it->path().generic_u8string());
     for (const auto& file : others) if (library.Add(file) != HResult::SUCES) LOG_ERR("HUD: cannot read " + file + ". Its classes are missing");
     return result;
 }

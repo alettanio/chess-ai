@@ -440,6 +440,8 @@ public:
     FLinearColor IconColor{0.44f, 0.49f, 0.58f, 1.0f};
     FMulticastDelegate OnSelectionChanged, OnItemActivated;
     std::set<int32_t> Selection;
+    /** Rows with a weaker color, for example files that are missing. */
+    std::set<int32_t> MutedRows;
     int32_t CurrentRow = -1, HoveredRow = -1, DropRow = -1;
 
     virtual int32_t RowCount() const = 0;

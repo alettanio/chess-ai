@@ -1,7 +1,10 @@
 // Window, pages and input of the scene editor.
 #include "App/StudioUI.hpp"
+#include "Engine/Assets/Assets.hpp"
+#include <commctrl.h>
+#include <shellapi.h>
 #include "App/Areas.hpp"
-#include "Gameplay/Input.hpp"
+#include "App/Packaging.hpp"
 #include "App/EditorHud.hpp"
 #include "App/UI/MainHud.hpp"
 #include "Core/Systems/Console.hpp"
@@ -21,16 +24,31 @@ constexpr const char* KeysFile = "Engine/Config/KeyBindings.json";
 }
 StudioUI* StudioUI::current = nullptr;
 
-StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), edit(s), game(s, e), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
+/** Files that are dragged from the desktop onto the window. They are imported in the next tick, not inside of the message. */
+static LRESULT CALLBACK DropProcedure(HWND window, UINT message, WPARAM first, LPARAM second, UINT_PTR, DWORD_PTR data) {
+    if (message != WM_DROPFILES) return DefSubclassProc(window, message, first, second);
+    const auto drop = reinterpret_cast<HDROP>(first);
+    for (UINT i = 0, count = DragQueryFileW(drop, UINT_MAX, nullptr, 0); i < count; ++i) {
+        std::wstring file(size_t(DragQueryFileW(drop, i, nullptr, 0)) + 1, L'\0');
+        file.resize(DragQueryFileW(drop, i, file.data(), UINT(file.size())));
+        reinterpret_cast<StudioUI*>(data)->droppedFiles.push_back(file);
+    }
+    DragFinish(drop);
+    return 0;
+}
+
+StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : FFrameHost(e, s), edit(s), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
     current = this;
+    DragAcceptFiles(engine.window, TRUE);
+    SetWindowSubclass(engine.window, DropProcedure, 1, reinterpret_cast<DWORD_PTR>(this));
     game.Notify = [this](const std::string& text, BPP::Slate::ENotification kind) { Notify(text, kind); };
     game.LoadLevel = [this](const std::string& name) { return LoadLevel(name); };
     game.OnClassesChanged = [this] { ScriptClassesChanged(); dirty = true; };
+    game.AfterBuild = [] {
+        if (!FProject::Get().IsOpen() || !FProject::Get().Settings.bCopyLibraries) return;
+        if (const auto problem = Packaging::CopyLibraries(); !problem.empty()) LOG_ERR("DLLs of the game: " + problem);
+    };
     LiveScript = [this](int object, size_t slot) -> void* { return game.World() ? game.World()->Running(object, slot) : nullptr; };
-    FProjectInput::Get().Load();
-    if (!scene.objects.empty()) textures["@default"] = scene.objects.front().data.texturePair;
-    assetRoot = std::filesystem::absolute("Engine/Content").lexically_normal();
-    assetPath = assetRoot;
     // From now on buttons loaded from hud.hud call the methods of this object.
     BPP::FHudReflection::BindInstance("StudioUI", this);
     areas = std::make_unique<AreaManager>(*this, persistent);
@@ -41,9 +59,11 @@ StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : engine(e), scene(s), ed
         FJson keys;
         if (FJson::Load(KeysFile, keys)) commands.LoadChords(keys);
         settings.Load(SettingsFile);
+        // The look of the game belongs to its project.
+        if (FProject::Get().IsOpen() && !settings.Load(FProject::Get().Config("Game.json"))) settings.SaveGame(FProject::Get().Config("Game.json"));
     }
     commands.OnChordsChanged = [this] { chordsDirty = dirty = true; };
-    ReloadAssets();
+    ShowProjectFiles();
     if (!CreatePages()) {
         areas.reset();
         current = nullptr;
@@ -80,7 +100,10 @@ StudioUI::~StudioUI() {
 }
 void StudioUI::SaveSettings() {
     if (areas) areas->Save();
-    if (persistent && settingsDirty) settings.Save(SettingsFile);
+    if (persistent && settingsDirty) {
+        settings.Save(SettingsFile);
+        if (FProject::Get().IsOpen()) settings.SaveGame(FProject::Get().Config("Game.json"));
+    }
     if (persistent && chordsDirty) {
         std::error_code ignored;
         std::filesystem::create_directories("Engine/Config", ignored);
@@ -106,7 +129,7 @@ bool StudioUI::CreatePages() {
     Resize();
     return true;
 }
-bool StudioUI::ReloadInterface(const char* file) {
+bool StudioUI::ReadInterface() {
     scene.Finish(true);
     edit.Cancel();
     box = EBox::None;
@@ -114,10 +137,21 @@ bool StudioUI::ReloadInterface(const char* file) {
     orbiting = false;
     auto& library = BPP::FWidgetLibrary::Get();
     auto previous = library.Documents();
-    if (BPP::InitHudFolder(file) != BPP::HResult::SUCES) return false;
+    if (BPP::InitHudFolder(BPP::MainHudFile) != BPP::HResult::SUCES) return false;
     if (CreatePages()) return true;
     // The old pages stay on the screen, so their classes have to stay in memory too.
     library.Load(std::move(previous));
+    return false;
+}
+void StudioUI::ReloadInterface() {
+    if (ReadInterface()) Notify("Interface reloaded", BPP::Slate::ENotification::Success);
+    else Notify("hud.hud is damaged or incomplete. The old interface stays", BPP::Slate::ENotification::Error);
+}
+bool StudioUI::TestFrame(int number) {
+    CheckWorkspace(number);
+    if (number == 30) scene.preview = scene.Find("Camera");
+    if (number < 110) return true;
+    LOG_OUT("Physics demo: 110 frames presented", true);
     return false;
 }
 UserWidget* StudioUI::FindPage(const std::string& className) const {
@@ -206,6 +240,8 @@ bool StudioUI::TickWidgets(float seconds) {
     LimitInput();
     slate.Tick();
     areas->Tick();
+    TickProject();
+    for (const auto& file : std::exchange(droppedFiles, {})) if (const auto asset = ImportFile(file); !asset.empty()) UseAsset(asset, FAssets::TypeOf(FAssets::Get().Find(asset)));
     UpdateProfiler();
     // One undo step lasts as long as the mouse button or the text field is in use.
     if (changing && !slate.GetCaptured() && !slate.WantsKeyboard()) changing = false;
@@ -220,20 +256,9 @@ bool StudioUI::TickWidgets(float seconds) {
     if (saveDelay > 1) { SaveSettings(); saveDelay = 0; }
     if (autosave && !scene.playing && !scene.HasPlayState() && !Moving()) {
         autosaveTime += seconds;
-        if (autosaveTime > autosaveMinutes * 60) { autosaveTime = 0; WriteScene("Engine/Content/Autosave.scene"); }
+        if (autosaveTime > autosaveMinutes * 60) { autosaveTime = 0; WriteScene("Autosave"); }
     }
     return slate.ConsumeRepaint();
-}
-void StudioUI::FramePresented() {
-    if (frameLimit > 0) std::this_thread::sleep_until(presented + std::chrono::microseconds(1000000 / frameLimit));
-    presented = std::chrono::steady_clock::now();
-    ++frameCount;
-    const float elapsed = std::chrono::duration<float>(presented - fpsStart).count();
-    if (elapsed < .5f) return;
-    fps = uint32_t(float(frameCount) / elapsed + .5f);
-    frameCount = 0;
-    fpsStart = presented;
-    dirty = true;
 }
 
 // ---- Keyboard --------------------------------------------------------------
@@ -255,7 +280,7 @@ bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
     if (event.Key == VK_ESCAPE) {
         if (scene.mode != Transform::None) scene.Finish(true);
         else if (!menus.empty()) CloseMenus();
-        else if (!windows.empty()) ClosePage(windows.back().get());
+        else if (!windows.empty()) CloseWindow();
         else return false;
         return dirty = true;
     }
@@ -323,6 +348,7 @@ void StudioUI::RightClick(int32_t x, int32_t y) {
     if (!menus.empty()) { CloseMenus(); return; }
     // A tile opens the menu for its own file. Free space below the tiles belongs to the folder.
     selectedScript.clear();
+    selectedAsset.clear();
     if (slate.OnMouseDown({float(x), float(y)}, 1)) return;
     OrbitPressed(1, x, y);
     if (orbiting || !Idle() || scene.preview >= 0 || !InViewport({x, y}) || slate.WidgetAt({float(x), float(y)})) return;
@@ -331,7 +357,7 @@ void StudioUI::RightClick(int32_t x, int32_t y) {
         const auto p = Local({x, y});
         const int object = scene.Pick(p.x, p.y, float(engine.editorViewport.extent.width), float(engine.editorViewport.extent.height));
         if (object < 0) return;
-        if (!scene.objects[size_t(object)].data.selected) scene.Select(object, false);
+        if (!scene.objects[size_t(object)].data.selected) scene.SelectGroup(object, false);
         OpenObjectMenu();
     }
 }
@@ -409,8 +435,7 @@ void StudioUI::CheckWorkspace(int frame) {
     }
     if (frame == 12) {
         require(FindPage("TextureWindow"), "Textures did not open");
-        const std::filesystem::path texture = "Engine/assets/texture/huj.bc7";
-        if (std::filesystem::exists(texture)) require(ApplyTexture(std::filesystem::absolute(texture)), "Texture assignment failed");
+        if (!FAssets::Get().Find("huj", EAssetType::Texture).empty()) require(ApplyTexture("huj"), "Texture assignment failed");
         CloseWindow();
         scene.Begin(Transform::Move, {300, 300});
         scene.Constrain(4);
@@ -517,5 +542,5 @@ void StudioUI::CheckWorkspace(int frame) {
         require(scene.CanUndo() && scene.components[size_t(scene.active)].mesh != nullptr, "The edited mesh was not kept");
     }
     if (frame == 80) Undo();
-    if (frame == 32) { while (!windows.empty()) CloseWindow(); require(BPP::FWidgetLibrary::Get().FileReads() == 1, "hud.hud was read more than once"); }
+    if (frame == 32) { while (!windows.empty()) ClosePage(windows.back().get()); require(BPP::FWidgetLibrary::Get().FileReads() == 1, "hud.hud was read more than once"); }
 }

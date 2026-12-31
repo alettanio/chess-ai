@@ -13,7 +13,7 @@ Planner::Planner(const Project& p, const Options& o) : project(p), options(o), p
 }()) {}
 
 std::string Planner::IntermediateFolder(const Target& target) const {
-    return project.intermediate + "/" + profile.name + "/" + target.name;
+    return (target.intermediateFolder.empty() ? project.intermediate : target.intermediateFolder) + "/" + profile.name + "/" + target.name;
 }
 
 std::vector<std::string> Planner::CompileFlags(const Target& target) const {
@@ -39,7 +39,9 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
     std::map<std::string, size_t> linkOf;
     for (const auto* target : targets) {
         const auto folder = IntermediateFolder(*target);
-        const auto flags = CompileFlags(*target);
+        const auto shared = CompileFlags(*target);
+        auto flags = shared;
+        for (const auto& path : target->sourceIncludes) flags.push_back("-I" + path);
         auto sources = target->sources;
         if (auto it = generated.find(target->name); it != generated.end()) sources.push_back(it->second);
         if (project.NeedsAssembly(*target)) sources.push_back(project.AssemblyResource(*target));
@@ -48,7 +50,7 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
         // GCC uses "Name.hpp.gch" instead of "Name.hpp" when both options and contents fit.
         std::string prefix;
         if (!target->precompiledHeader.empty()) {
-            prefix = folder + "/precompiled/" + target->name + ".hpp";
+            prefix = project.intermediate + "/" + profile.name + "/" + target->name + "/precompiled/" + target->name + ".hpp";
             Action action;
             action.target = target->name;
             action.label = "Prepare " + target->precompiledHeader;
@@ -58,7 +60,7 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
             action.responseFile = prefix;
             action.responseText = "#include \"" + tool::Slashes(tool::fs::absolute(target->precompiledHeader)) + "\"\n";
             action.command = {project.compiler, "-x", "c++-header"};
-            action.command.insert(action.command.end(), flags.begin(), flags.end());
+            action.command.insert(action.command.end(), shared.begin(), shared.end());
             action.command.insert(action.command.end(), {"-MMD", "-MF", action.dependencyFile, prefix, "-o", action.outputs[0]});
             actions.push_back(std::move(action));
         }
@@ -142,13 +144,24 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
         for (const auto& name : target->depends) if (auto it = linkOf.find(project.Find(name).name); it != linkOf.end()) link.after.push_back(it->second);
         for (const auto& name : target->requires_) if (auto it = linkOf.find(project.Find(name).name); it != linkOf.end()) link.after.push_back(it->second);
         link.responseFile = folder + "/link.rsp";
+        auto response = link.responseFile;
+        if (!target->intermediateFolder.empty() && !project.gameFolder.empty()) {
+            // The linker cannot open paths with letters outside of the code page, so a game is linked with short paths from its own folder.
+            link.folder = project.gameFolder;
+            const auto shorten = [&](std::string& text) { if (const auto at = text.find(project.gameFolder + "/"); at != std::string::npos) text.erase(at, project.gameFolder.size() + 1); };
+            shorten(response);
+            for (auto& argument : arguments) {
+                shorten(argument);
+                if (!argument.compare(0, 2, "-L")) argument = "-L" + tool::Slashes(tool::fs::absolute(argument.substr(2)));
+            }
+        }
         for (const auto& argument : arguments) {
             // GCC response files treat a backslash as an escape character.
             std::string escaped;
             for (char c : argument) { if (c == '\\' || c == '"') escaped += '\\'; escaped += c; }
             link.responseText += (argument.find(' ') == std::string::npos ? escaped : "\"" + escaped + "\"") + "\n";
         }
-        link.command = {project.compiler, "@" + link.responseFile};
+        link.command = {project.compiler, "@" + response};
         linkOf[target->name] = actions.size();
         actions.push_back(std::move(link));
     }

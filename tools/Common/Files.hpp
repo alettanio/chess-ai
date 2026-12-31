@@ -1,6 +1,7 @@
 #pragma once
 /* File, text and hashing helpers shared by BppHeaderTool and BppBuildTool. No engine dependencies. */
 #include <windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -13,7 +14,18 @@
 namespace tool {
 namespace fs = std::filesystem;
 
+/** Texts are UTF-8 everywhere. GCC for Windows treats paths in the same way. */
 inline std::string Slashes(const fs::path& path) { return path.generic_string(); }
+/** @brief The arguments of this program in UTF-8, without its name. The ones of main lose letters that the code page of the computer does not have. */
+inline std::vector<std::string> Arguments() {
+    std::vector<std::string> arguments;
+    int count = 0;
+    if (wchar_t** list = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        for (int i = 1; i < count; ++i) arguments.push_back(fs::path(list[i]).string());
+        LocalFree(list);
+    }
+    return arguments;
+}
 
 inline bool ReadText(const fs::path& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);

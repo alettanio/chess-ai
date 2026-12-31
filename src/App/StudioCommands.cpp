@@ -30,8 +30,12 @@ void StudioUI::MapCommands() {
     };
     const auto call = [this](void (StudioUI::*function)()) { return [this, function] { (this->*function)(); }; };
 
-    map("Scene.Save", "Scene", "Save scene", "Ctrl+S", WhenIdle, call(&StudioUI::SaveScene));
-    map("Scene.Open", "Scene", "Open saved scene", "Ctrl+O", WhenIdle, call(&StudioUI::LoadScene));
+    map("Scene.Save", "Scene", "Save level", "Ctrl+S", WhenIdle, call(&StudioUI::SaveScene));
+    map("Scene.SaveAs", "Scene", "Save level as", "Ctrl+Shift+S", WhenIdle, call(&StudioUI::SaveSceneAs));
+    map("Scene.Open", "Scene", "Open saved level", "Ctrl+O", WhenIdle, call(&StudioUI::LoadScene));
+    map("Project.Open", "Project", "Projects", "Ctrl+Shift+O", WhenIdle, call(&StudioUI::OpenProjects));
+    map("Project.Game", "Project", "Game settings", "", WhenIdle, call(&StudioUI::OpenGameSettings));
+    map("Project.Play", "Project", "Play in own window", "Alt+P", WhenIdle, call(&StudioUI::PlayGame));
     map("Edit.Undo", "Scene", "Undo", "Ctrl+Z", WhenIdle, call(&StudioUI::Undo), {}, true);
     map("Edit.Redo", "Scene", "Redo", "Ctrl+Shift+Z", WhenIdle, call(&StudioUI::Redo), {}, true);
     map("Edit.RedoSecond", "Scene", "Redo (second key)", "Ctrl+Y", WhenIdle, call(&StudioUI::Redo), {}, true);
@@ -82,9 +86,11 @@ void StudioUI::MapCommands() {
     map("View.Drawer", "Interface", "Show or hide content", "Shift+Space", WhenIdle, call(&StudioUI::ToggleDrawer), [this] { return areas->IsShown("Content"); });
     map("View.Settings", "Interface", "Settings", "Ctrl+Comma", WhenIdle, call(&StudioUI::OpenSettings));
     map("View.Keys", "Interface", "Key bindings", "Ctrl+K", WhenIdle, call(&StudioUI::OpenKeyBindings));
-    map("View.Input", "Interface", "Project input (keys of the game)", "Ctrl+Shift+K", WhenIdle, call(&StudioUI::OpenProjectInput));
     map("View.Textures", "Interface", "Textures", "Ctrl+T", WhenIdle, call(&StudioUI::OpenLibrary));
-    map("View.Import", "Interface", "Import image", "Ctrl+I", WhenIdle, call(&StudioUI::OpenImport));
+    map("View.Import", "Interface", "Import a model, picture or sound", "Ctrl+I", WhenIdle, call(&StudioUI::OpenImport));
+    map("Scene.Export", "Scene", "Export", "Ctrl+E", WhenIdle, call(&StudioUI::OpenExport));
+    map("Object.Group", "Object", "Group", "Ctrl+G", WhenIdle, call(&StudioUI::GroupSelection));
+    map("Object.Ungroup", "Object", "Dissolve the group", "Ctrl+Shift+G", WhenIdle, call(&StudioUI::UngroupSelection));
     map("View.Help", "Interface", "Help", "F1", WhenIdle, call(&StudioUI::OpenHelp));
     map("View.Profiler", "Interface", "Frame times", "F3", Always, call(&StudioUI::ToggleProfiler), [this] { return profiler.IsVisible(); });
     map("View.Console", "Interface", "Console", "", Always, call(&StudioUI::ToggleConsole), [this] { return console.IsOpen(); });
@@ -123,48 +129,19 @@ void StudioUI::MapCommands() {
 
 // ---- Options ---------------------------------------------------------------
 void StudioUI::MapSettings() {
-    std::string category, section;
-    const auto begin = [&](const char* c, const char* s) { category = c; section = s; };
-    const auto add = [&](const char* name, const char* label, const char* description, FSetting::EType type, std::function<double()> get, std::function<void(double)> set) -> FSetting {
-        FSetting setting;
-        setting.Name = name; setting.Category = category; setting.Section = section; setting.Label = label; setting.Description = description;
-        setting.Type = type; setting.Get = std::move(get); setting.Set = std::move(set);
-        return setting;
-    };
-    const auto toggle = [&](const char* name, const char* label, const char* description, bool& value, std::function<void()> after = {}) {
-        settings.Add(add(name, label, description, FSetting::EType::Toggle, [&value] { return double(value); }, [&value, after](double v) { value = v != 0; if (after) after(); }));
-    };
-    const auto numberOf = [&](const char* name, const char* label, const char* description, double low, double high, double step, int digits, std::function<double()> get, std::function<void(double)> set) {
-        auto setting = add(name, label, description, FSetting::EType::Number, std::move(get), std::move(set));
-        setting.Min = low; setting.Max = high; setting.Step = step; setting.Digits = digits;
-        settings.Add(std::move(setting));
-    };
-    const auto number = [&](const char* name, const char* label, const char* description, float& value, double low, double high, double step, int digits) {
-        numberOf(name, label, description, low, high, step, digits, [&value] { return double(value); }, [&value](double v) { value = float(v); });
-    };
-    const auto integer = [&](const char* name, const char* label, const char* description, int& value, double low, double high, double step, std::function<void()> after = {}) {
-        numberOf(name, label, description, low, high, step, 0, [&value] { return double(value); }, [&value, after](double v) { value = int(v + (v < 0 ? -.5 : .5)); if (after) after(); });
-    };
-    const auto choice = [&](const char* name, const char* label, const char* description, std::vector<std::string> options, std::function<double()> get, std::function<void(double)> set) {
-        auto setting = add(name, label, description, FSetting::EType::Choice, std::move(get), std::move(set));
-        setting.Options = std::move(options);
-        settings.Add(std::move(setting));
-    };
-    // Console variables have a file of their own.
-    const auto variable = [&](const char* name, const char* label, const char* description, FSetting::EType type, double low, double high, double step, int digits) {
-        auto* target = FConsole::Get().Find(name);
-        if (!target) return;
-        auto setting = add(name, label, description, type, [target] { return target->Value().AsFloat(); }, [target](double v) { target->Set(BppValue(v)); });
-        setting.Min = low; setting.Max = high; setting.Step = step; setting.Digits = digits;
-        setting.Saved = !(target->Flags() & ConsoleSave);
-        settings.Add(std::move(setting));
-        settings.Find(name)->Default = target->Default().AsFloat();
-    };
+    // Rows of the game itself come from Runtime/GameSettings.cpp, so the finished game knows them too.
+    FSettingBuilder rows(settings);
+    const auto begin = [&](const char* category, const char* section) { rows.Begin(category, section); };
+    const auto toggle = [&](auto&&... row) { rows.Toggle(row...); };
+    const auto numberOf = [&](auto&&... row) { rows.NumberOf(row...); };
+    const auto number = [&](auto&&... row) { rows.Number(row...); };
+    const auto integer = [&](auto&&... row) { rows.Integer(row...); };
+    const auto choice = [&](const char* name, const char* label, const char* description, std::vector<std::string> options, std::function<double()> get, std::function<void(double)> set) { rows.Choice(name, label, description, std::move(options), std::move(get), std::move(set)); };
+    const auto variable = [&](auto&&... row) { rows.Variable(row...); };
 
     begin("General", "Saving");
-    toggle("General.Autosave", "Autosave", "Writes Engine/Content/Autosave.scene while physics is stopped", autosave);
+    toggle("General.Autosave", "Autosave", "Writes the level Autosave while physics is stopped", autosave);
     number("General.AutosaveMinutes", "Autosave interval", "Minutes between two copies", autosaveMinutes, 1, 60, 1, 0);
-    toggle("General.LoadOnStart", "Open last scene on start", "Opens Studio.scene when the program starts", loadOnStart);
     numberOf("General.UndoSteps", "Undo steps", "More steps need more memory in large scenes", 1, 200, 1, 0, [this] { return double(scene.undoLimit); }, [this](double v) { scene.undoLimit = size_t(v + .5); });
     begin("General", "Scripts");
     toggle("Scripts.BuildOnSave", "Build when a script is saved", "Errors appear at once and Play starts without waiting", game.BuildOnSave);
@@ -175,8 +152,7 @@ void StudioUI::MapSettings() {
     numberOf("General.ToolTipDelay", "Tooltip delay", "Seconds before an explanation appears", 0, 3, .05, 2, [this] { return double(slate.ToolTipDelay); }, [this](double v) { slate.ToolTipDelay = float(v); });
 
     begin("Viewport", "Camera");
-    number("Camera.FieldOfView", "Field of view", "Vertical angle in degrees", scene.camera.fov, 20, 120, 1, 0);
-    number("Camera.FarPlane", "View distance", "Objects farther away are not drawn", scene.camera.farPlane, 50, 5000, 10, 0);
+    MapGameCamera(rows, scene);
     number("Camera.Sensitivity", "Mouse sensitivity", "Speed of orbit, pan and zoom", scene.camera.sensitivity, .1, 5, .05, 2);
     number("Camera.ZoomSpeed", "Zoom speed", "Additional factor for the mouse wheel", scene.camera.zoomSpeed, .1, 5, .05, 2);
     toggle("Camera.InvertX", "Invert horizontal orbit", "The view turns against the mouse", scene.camera.invertX);
@@ -196,15 +172,8 @@ void StudioUI::MapSettings() {
 
     begin("Rendering", "Image");
     choice("Rendering.ViewMode", "View mode", "What the colors of objects show", {"Lit", "Unlit", "Normals"}, [this] { return double(viewMode); }, [this](double v) { viewMode = int(v); });
-    number("Rendering.Exposure", "Exposure", "Brightness of lit surfaces", exposure, .1, 5, .05, 2);
-    number("Rendering.Ambient", "Ambient light", "Light that reaches every surface", ambient, 0, 1, .01, 2);
-    toggle("Rendering.SoftHighlights", "Soft highlights", "Bright colors become white slowly instead of being cut off", softHighlights);
+    MapGameImage(rows, engine, look);
     number("Rendering.SelectionColor", "Selection highlight", "Strength of the color on selected objects", highlight, 0, 1, .01, 2);
-    choice("Rendering.Background", "Background", "Color behind the scene", {"Night", "Graphite", "Blue", "Gray"}, [this] { return double(background); }, [this](double v) {
-        static const glm::vec3 colors[] = {{.012f, .016f, .023f}, {.027f, .027f, .03f}, {.02f, .05f, .11f}, {.19f, .2f, .21f}};
-        background = std::clamp(int(v), 0, 3);
-        engine.clearColor = colors[background];
-    });
     begin("Rendering", "Edges and resolution");
     choice("Rendering.AntiAliasing", "Smooth edges", "MSAA is the best and draws several samples per pixel. FXAA costs almost nothing and works on the finished picture", {"Off", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"},
         [] { const auto samples = FConsole::Get().Find("r.MSAA")->Value().AsInt(); return samples >= 8 ? 4. : samples >= 4 ? 3. : samples >= 2 ? 2. : FConsole::Get().Find("r.FXAA")->Value().AsInt() ? 1. : 0.; },
@@ -228,15 +197,7 @@ void StudioUI::MapSettings() {
     variable("r.TextureBias", "Texture detail", "1 halves the size of all textures, negative values make distant ones sharper", FSetting::EType::Number, -2, 6, .25, 2);
     variable("r.MaxTextureSize", "Largest texture", "Side in pixels. 0 means no limit", FSetting::EType::Number, 0, 16384, 256, 0);
 
-    begin("Physics", "World");
-    numberOf("Physics.Gravity", "Gravity", "Vertical acceleration. Earth is -9.81", -50, 50, .1, 2, [this] { return double(scene.gravity.y); }, [this](double v) { scene.gravity.y = float(v); });
-    variable("p.TimeScale", "Time scale", "Speed of physics and scripts", FSetting::EType::Number, 0, 8, .05, 2);
-    begin("Physics", "Solver");
-    integer("Physics.Iterations", "Iterations", "More make stacks and joints stiffer", scene.physics.iterations, 1, 64, 1);
-    integer("Physics.Substeps", "Largest number of substeps", "Fast objects are divided into smaller steps", scene.physics.maxSubsteps, 1, 32, 1);
-    number("Physics.BounceSpeed", "Bounce threshold", "Slower impacts do not bounce", scene.physics.restitutionThreshold, 0, 5, .05, 2);
-    number("Physics.SleepSpeed", "Sleep speed", "Slower objects fall asleep and cost nothing", scene.physics.sleepVelocity, 0, 1, .01, 2);
-    number("Physics.SleepTime", "Sleep delay", "Seconds of rest before an object sleeps", scene.physics.sleepTime, 0, 5, .05, 2);
+    MapGamePhysics(rows, scene);
 
     begin("Interface", "Details");
     choice("Interface.DetailsTab", "Details tab", "Part of the Details panel that opens first. It follows the last one you chose", {"Object", "Modifiers", "Physics", "Joints", "Material", "Mesh", "Scripts", "Light", "Camera", "Scene"}, [this] { return double(detailsTab); }, [this](double v) { detailsTab = int(v); });
@@ -248,12 +209,7 @@ void StudioUI::MapSettings() {
     toggle("Interface.Fps", "FPS counter", "Frames per second in the status bar", showFps);
 
     begin("Performance", "Frame rate");
-    choice("Performance.Sync", "Vertical sync", "Automatic avoids tearing without waiting, On uses the least energy", {"Automatic", "On", "Off"}, [this] { return double(int(engine.presentMode)); }, [this](double v) {
-        if (int(engine.presentMode) == int(v)) return;
-        engine.presentMode = EPresentMode(int(v));
-        engine.flags.Set(Event::WindowResize);
-    });
-    integer("Performance.FrameLimit", "Frame limit", "Frames per second. 0 means no limit", frameLimit, 0, 500, 5);
+    MapGameFrameRate(rows, engine, look);
     begin("Performance", "Graphics card");
     choice("r.Occlusion", "Skip hidden objects", "Objects behind others. Automatic measures whether it saves time", {"Never", "Automatic", "Always"}, [] { return FConsole::Get().Find("r.Occlusion")->Value().AsFloat(); }, [](double v) { FConsole::Get().Find("r.Occlusion")->Set(BppValue(v)); });
     // The console stores the value and knows the default.

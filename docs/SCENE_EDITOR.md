@@ -13,10 +13,10 @@
 - G preserves camera-space depth. The active object follows the cursor in screen pixels. X/Y/Z explicitly constrain motion to a world axis.
 - Add > Light offers Point Light, Warm and Cool. Add > Camera offers Standard, Wide and Telephoto. C hides light icons in camera preview.
 - Add > Mesh: Cube, UV Sphere, Plane, Cylinder, Cone, Torus, Capsule. The scene supports up to 2048 objects.
-- Content opens at Engine/Content. Engine files switches to Engine, including assets. Only Content supports file operations in the browser. Refresh reloads external changes.
+- Content shows Content and Source of the open project. Engine files switches to Engine, including assets. Only the project supports file operations in the browser. Refresh reloads external changes.
 - The folder list shows the current path and child folders. Matching .cpp and .hpp files are one C++ entry. Click to open the source in the system editor or Shift+click for the header.
 - Right-click in Content to open the menu with file actions. Use a unique C++ identifier starting with an ASCII letter. Right-click a pair to rename or remove it. Only the two files are updated. Review references in other files manually. Earlier copies go to build/Trash, which may be cleared when cleaning the build.
-- Every HUD Editor tab is a class deriving from UserWidget. "+" adds a class and saving creates its C++ files in Engine/Content/UI. Ctrl+S writes two files: hud.hud for the engine and hud.names with the names for the editor. File > Save as writes any other pair; the engine loads every .hud file in Engine/assets/hud. Ctrl+Z and Ctrl+Shift+Z undo and redo entire drags. F4 shows hidden widgets.
+- Every HUD Editor tab is a class deriving from UserWidget. "+" adds a class and saving creates its C++ files in Source/UI of the project. Ctrl+S writes two files: hud.hud for the engine and hud.names with the names for the editor. File > Save as writes any other pair; the engine loads every .hud file in Engine/assets/hud. Ctrl+Z and Ctrl+Shift+Z undo and redo entire drags. F4 shows hidden widgets.
 
 `bat.bat`: [0] build all, [12] tests, [9] SceneEditor.dll, [10] regenerate default HUD (overwrites the current hud.hud, so use only deliberately).
 
@@ -33,7 +33,7 @@ Tab edits the vertices of the active mesh and Tab returns to whole objects. The 
 
 ## C++ scripts
 
-Close the app and build target 2 in bat.bat after changing code. The build compiles all .cpp files under Engine/Content recursively. Only put trusted source there. BppHeaderTool reads annotated classes using this syntax.
+Close the app and build target 2 in bat.bat after changing code. The editor compiles all .cpp files under Source of the project recursively. Only put trusted source there. BppHeaderTool reads annotated classes using this syntax.
 
 ```cpp
 #include "Core/Script.hpp"

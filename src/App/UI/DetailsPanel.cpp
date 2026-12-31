@@ -141,7 +141,7 @@ void DetailsPanel::OnRefresh() {
     if (!component) return;
     const auto index = size_t(scene.active);
     const auto& data = scene.objects[index].data;
-    static const char* const shapes[PrimitiveCount] = {Icon::Cube, Icon::Sphere, Icon::Plane, Icon::Camera, Icon::Light, Icon::Cylinder, Icon::Cone, Icon::Torus, Icon::Capsule};
+    static const char* const shapes[PrimitiveCount] = {Icon::Cube, Icon::Sphere, Icon::Plane, Icon::Camera, Icon::Light, Icon::Cylinder, Icon::Cone, Icon::Torus, Icon::Capsule, Icon::Mesh};
     KindIcon->SetIcon(shapes[size_t(component->kind)]);
     if (!ObjectName->bHasKeyboardFocus) ObjectName->Text = scene.names[index];
     VisibleIcon->SetIcon(component->hidden ? Icon::Hidden : Icon::Eye);
@@ -184,11 +184,7 @@ Component* DetailsPanel::Selected() {
     auto& scene = Studio().scene;
     return scene.active >= 0 && size_t(scene.active) < scene.components.size() ? &scene.components[size_t(scene.active)] : nullptr;
 }
-void DetailsPanel::Changed() {
-    auto& scene = Studio().scene;
-    if (auto* component = Selected()) { component->body.sleeping = false; component->body.sleepTimer = 0; }
-    scene.dataDirty = Studio().dirty = true;
-}
+void DetailsPanel::Changed() { Studio().scene.Wake(Studio().scene.active); Studio().dirty = true; }
 std::function<bool()> DetailsPanel::IsOpen(const std::string& key) { return [this, key] { return !closed.count(key); }; }
 std::function<void(bool)> DetailsPanel::SetOpen(const std::string& key) { return [this, key](bool open) { if (open) closed.erase(key); else closed.insert(key); }; }
 void DetailsPanel::Rename(std::string name) {
@@ -214,8 +210,10 @@ void DetailsPanel::SetLightRange(float value) { if (Selected()) { Studio().Begin
 void DetailsPanel::SetMaterialColor() {
     if (!Selected()) return;
     Studio().BeginChange();
-    auto& color = Studio().scene.objects[size_t(Studio().scene.active)].material.color;
-    color = {MaterialColor->Color.R, MaterialColor->Color.G, MaterialColor->Color.B, color.a};
+    auto& scene = Studio().scene;
+    auto material = scene.objects[size_t(scene.active)].material;
+    material.color = {MaterialColor->Color.R, MaterialColor->Color.G, MaterialColor->Color.B, material.color.a};
+    scene.SetMaterial(scene.active, material);
     Changed();
 }
 void DetailsPanel::SetLightColor() {

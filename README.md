@@ -15,9 +15,11 @@ Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu dział
 ## Spis treści
 
 - [Szybki start](#szybki-start)
+- [Projekty](#projekty)
 - [Edytor sceny](#edytor-sceny)
 - [Okna i przestrzenie robocze](#okna-i-przestrzenie-robocze)
 - [Details: modyfikatory, fizyka i skrypty](#details-modyfikatory-fizyka-i-skrypty)
+- [Modele i assety](#modele-i-assety)
 - [Edit Mode](#edit-mode)
 - [Ustawienia i klawisze](#ustawienia-i-klawisze)
 - [1. Skrypty i Play](#1-skrypty-i-play)
@@ -41,12 +43,42 @@ Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu dział
 ## Szybki start
 
 1. Uruchom `bat.bat` i wybierz `0`. Zbudują się wszystkie DLL, `app.exe` i `hudeditor.exe`.
-2. Uruchom `app.exe`. Z parametrem `--demo` od razu pojawi się mała scena z fizyką.
+2. Uruchom `app.exe`, wpisz nazwę i kliknij **Create project**. Szablon **Character** ma od razu postać, która chodzi i skacze.
 3. Kliknij obiekt, naciśnij **G** i przesuń go myszą. **Tab** otwiera edycję siatki.
 4. **F5** uruchamia grę ze skryptami i fizyką, **Shift+F5** przywraca scenę sprzed uruchomienia.
 5. W przeglądarce plików wybierz **+ C++ class**, żeby dodać [pierwszy skrypt](#1-skrypty-i-play).
 
-Wymagania: Windows x64, MinGW-w64 g++ (z `windres`), NASM, Vulkan SDK, GLFW i shaderc. Ścieżki do nich są w `BppEngine.project`.
+Wymagania: Windows x64, MinGW-w64 g++ (z `windres`), NASM, Vulkan SDK, GLFW i shaderc. Ścieżki do nich są w `BppEngine.project`. `app.exe --demo` pokazuje małą scenę z fizyką bez projektu.
+
+## Projekty
+
+Każda gra jest osobnym projektem w swoim folderze. Silnik zostaje tam, gdzie jest, i służy wszystkim projektom. Bez projektu edytor nie wpuści Cię do sceny.
+
+```text
+MojaGra/
+  MojaGra.bppproject     nazwa, pierwszy poziom i okno gry
+  Content/               assety i poziomy (.bppasset), okna z HudEditora (.hud)
+  Source/                skrypty (.hpp i .cpp)
+  Config/                wygląd gry, fizyka i jakość obrazu
+  Saved/                 zapisy gry
+  Binaries/              Game.dll i DLL, których używa gra
+  Intermediate/          pliki kompilatora i kosz, można usunąć
+```
+
+- **Nowy projekt i otwieranie:** **File → Projects** (Ctrl+Shift+O). Edytor uruchamia się wtedy od nowa. Następnym razem sam otworzy ostatni projekt. Możesz też uruchomić `app.exe ścieżka\MojaGra.bppproject`.
+- **Stare pliki:** opcja **Take scripts and assets from Engine/Content** kopiuje do projektu to, co było w silniku. Oryginały zostają.
+- **Copy the DLLs:** po zbudowaniu skryptów kopiuje do `Binaries` tylko te DLL, których naprawdę używa Twoja gra. Własne biblioteki DLL też wrzuć do `Binaries`.
+- **Poziomy:** Ctrl+S zapisuje otwarty poziom, a **Save level as** (Ctrl+Shift+S) tworzy kolejny.
+
+**Granie bez edytora**
+
+| Przycisk | Co robi |
+| --- | --- |
+| ▶ (F5) | Gra w oknie edytora. |
+| Pad obok (Alt+P) | Gra w osobnym oknie, tak jak zobaczy ją gracz. Esc zamyka, F11 lub Alt+Enter włącza pełny ekran. |
+| **File → Game settings → Package game** | Gotowa gra w wybranym folderze: `MojaGra.exe`, assety i wszystkie DLL. Działa bez silnika. |
+
+W **Game settings** wybierzesz też tytuł okna, pierwszy poziom, rozmiar i pełny ekran. To samo bez okna edytora robi `app.exe MojaGra.bppproject --package folder`.
 
 ## Edytor sceny
 
@@ -66,7 +98,8 @@ Na początku po prawej jest lista obiektów (**Outliner**) i szczegóły zaznacz
 | H / Shift+H / Alt+H | Ukrywa zaznaczone, ukrywa resztę, pokazuje wszystko. |
 | Shift+A | Menu dodawania: siatki, światła, kamery, demo fizyki. |
 | Ctrl+Z / Ctrl+Shift+Z lub Ctrl+Y | Cofa / ponawia. |
-| Ctrl+S / Ctrl+O | Zapisuje / wczytuje `Engine/Content/Studio.scene`. |
+| Ctrl+S / Ctrl+O | Zapisuje / wczytuje otwarty poziom. |
+| Ctrl+Shift+S | Zapisuje poziom pod nową nazwą. |
 | Ctrl+Alt+B / H / F / R, X | Łączy obiekty: przegub, zawias, sztywno, lina. X usuwa złącza. |
 | Q lub PPM | Menu obiektu. |
 | B | Zaznaczanie prostokątem. Shift dodaje, Ctrl odejmuje. |
@@ -90,14 +123,14 @@ W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartoś
 | C lub Num 0 | Widok z kamery sceny. |
 | Alt+V | Lit, Unlit, Normals. |
 | F5 / Shift+F5 / F6 | Gra: start i pauza / stop i powrót / jedna klatka. |
-| Ctrl+Shift+K | Klawisze gry (Project input). |
+| Alt+P | Gra w osobnym oknie. |
 | Ctrl+Spacja / Shift+Spacja | Powiększa okno pod myszą / pokazuje lub chowa przeglądarkę plików. |
 | Ctrl+, / Ctrl+K / F1 | Ustawienia / klawisze / pomoc. |
 | F3 / ~ | Profiler / konsola. |
 
 - **Liczby** w panelu szczegółów wpiszesz po kliknięciu albo zmienisz, przeciągając po polu.
-- **Tekstury:** w zakładce Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import zapisuje plik `.bc7` w `Engine/assets/texture` i przypisuje go zaznaczonej siatce.
-- **Przeglądarka plików** otwiera `Engine/Content`. **Engine files** pokazuje cały folder Engine. Prawy przycisk myszy tworzy klasę lub folder, zmienia nazwę i usuwa. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Usunięte pliki trafiają do `build/Trash`.
+- **Tekstury:** w zakładce Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import tworzy plik `.bppasset` w folderze, który widać w przeglądarce.
+- **Przeglądarka plików** pokazuje `Content` i `Source` projektu. Nowe klasy zawsze trafiają do `Source`. **Engine files** pokazuje cały folder Engine. Prawy przycisk myszy tworzy klasę lub folder, zmienia nazwę i usuwa. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Usunięte pliki trafiają do `Intermediate/Trash` w projekcie.
 
 ## Okna i przestrzenie robocze
 
@@ -114,7 +147,7 @@ Każde okno można zmienić, podzielić i połączyć, tak jak w Blenderze.
 | Pozostałe | Prawy przycisk na krawędzi albo **…** w nagłówku, także oderwanie okna nad pozostałe. |
 
 - **Przestrzenie robocze** (Layout, Modeling, Scripting, Debug) są na górze. **+** dodaje nową, a prawy przycisk zmienia nazwę, powiela, usuwa i przywraca układ. Ctrl+PageUp i Ctrl+PageDown przełączają.
-- **Text Editor** otwiera i zapisuje (Ctrl+S) pliki z `Engine/Content`. Dwuklik na pliku otwiera go tam, jeśli to okno jest widoczne, a z Ctrl w VS Code.
+- **Text Editor** otwiera i zapisuje (Ctrl+S) pliki projektu. Dwuklik na pliku otwiera go tam, jeśli to okno jest widoczne, a z Ctrl w VS Code.
 - Widok 3D może być tylko jeden. Wybranie go w innym oknie zamienia oba miejscami.
 - Układ zapisuje się w `Engine/Config/Layout.json`.
 
@@ -141,6 +174,29 @@ Zakładki są po lewej stronie panelu:
 | Tworzenie | Array, Mirror, Subdivision Surface, Bevel, Solidify, Screw, Wireframe, Triangulate, Weld, Decimate |
 | Odkształcanie | Simple Deform (Twist, Bend, Taper, Stretch), Displace, Cast, Smooth |
 | Cieniowanie | Smooth by Angle |
+
+## Modele i assety
+
+**Import** (Ctrl+I, albo przeciągnij plik na okno programu) przyjmuje:
+
+| Rodzaj | Formaty |
+| --- | --- |
+| Modele | `.fbx`, `.obj`, `.gltf`, `.glb`, `.stl` |
+| Obrazy | PNG, JPG, BMP, GIF, TGA, PSD, HDR, PIC, PNM |
+| Dźwięki | `.wav` |
+
+Model od razu pojawia się w scenie. Jego części są grupą: klik zaznacza całość, Alt+klik jedną część. Ctrl+G tworzy grupę, Ctrl+Shift+G ją rozwiązuje.
+
+**Eksport** (Ctrl+E) zapisuje zaznaczone obiekty albo całą scenę jako `.fbx`, `.glb`, `.obj` lub `.stl`, razem z materiałami i teksturami. Prawy przycisk na assecie → **Export asset** zapisuje sam asset, teksturę jako `.png`, a dźwięk jako `.wav`.
+
+**Jeden format: `.bppasset`.** Wszystkie assety zapisują się tak samo: tekstury, siatki, materiały, modele, sceny i dźwięki. Plik jest paczką, więc `Auto.fbx` daje jeden `Auto.bppasset` ze wszystkim w środku. Dane są skompresowane bez strat i mają sumy kontrolne. Karta graficzna doczytuje tylko potrzebne rozmiary tekstur.
+
+- Dwuklik na assecie: model trafia do sceny, tekstura i materiał na zaznaczony obiekt, scena się otwiera, dźwięk gra.
+- **File → Save selection as asset** zapisuje zaznaczone obiekty jako model, a **Save material** wygląd obiektu.
+- Ponowny import pliku o tej samej nazwie podmienia asset.
+- Stare pliki `.bc7`, `.wav` i `.scene` nadal działają. **File → Convert old files** zamienia je na `.bppasset`, a oryginały przenosi do kosza projektu.
+
+FBX czyta biblioteka [ufbx](https://github.com/ufbx/ufbx) (licencja MIT, `third_party/ufbx`). Szkielety, animacje oraz mapy normalnych, chropowatości i metalu nie są importowane, a program mówi o tym po imporcie.
 
 ## Edit Mode
 
@@ -186,7 +242,7 @@ Ustawienia (Ctrl+,) mają wyszukiwarkę wszystkich opcji. Zmiana działa od razu
 
 | Strona | Opcje |
 | --- | --- |
-| General | Budowanie skryptów po zapisie, autozapis i jego odstęp, otwieranie ostatniej sceny, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
+| General | Budowanie skryptów po zapisie, autozapis i jego odstęp, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
 | Key Bindings | Wszystkie skróty: po lewej nazwa funkcji, po prawej klawisz. |
 | Viewport | Pole widzenia, zasięg, czułość i odwrócenie myszy, przycisk obrotu, kroki przyciągania. |
 | Rendering | Wygładzanie krawędzi, skala obrazu, cienie, tryb widoku, ekspozycja, światło otoczenia, podświetlenie zaznaczenia, tło, LOD i tekstury. |
@@ -197,7 +253,7 @@ Ustawienia (Ctrl+,) mają wyszukiwarkę wszystkich opcji. Zmiana działa od razu
 
 **Zmiana klawisza:** kliknij klawisz po prawej i naciśnij nowy. Delete usuwa przypisanie, Esc anuluje. Jeśli klawisz był zajęty, poprzednia funkcja go traci, a edytor to zgłasza.
 
-Opcje są w `Engine/Config/Studio.json`, układ okien w `Engine/Config/Layout.json`, klawisze w `Engine/Config/KeyBindings.json`, a zmienne konsoli w `Engine/Config/Engine.ini`.
+Opcje są w `Engine/Config/Studio.json`, układ okien w `Engine/Config/Layout.json`, klawisze w `Engine/Config/KeyBindings.json`, a zmienne konsoli w `Engine/Config/Engine.ini`. Wygląd gry, fizyka i limit klatek należą do projektu i są w jego `Config/Game.json` i `Config/Engine.ini`.
 
 ## 1. Skrypty i Play
 
@@ -228,15 +284,17 @@ protected:
 
 ## 2. Klawisze gry
 
-**Project input** (ikona pada lub Ctrl+Shift+K) przypisuje klawisze i mysz:
+Klawisze ustawiasz w skrypcie, w funkcji `SetupInput(FInputComponent& Input)`:
 
-| Rodzaj | Do czego |
+| Funkcja | Do czego |
 | --- | --- |
-| Actions | Nazwa z klawiszami, np. Jump. W kodzie `Input.BindAction("Jump", IE_Pressed, this, &Player::Jump)`. |
-| Axes | Wartość co klatkę, np. MoveForward z W i S lub ruch myszy. W kodzie `Input.BindAxis(…)`. |
-| Keys that call a function | Klawisz wywołuje wybraną `BppFunction()` bez kodu. |
+| `Input.AddAction("Jump", {EKeys::SpaceBar})` | Klawisze akcji. Zastępują poprzednie. |
+| `Input.BindAction("Jump", IE_Pressed, this, &Player::Jump)` | Funkcja wywoływana po naciśnięciu. |
+| `Input.AddAxis("MoveForward", {{EKeys::W, 1.f}, {EKeys::S, -1.f}})` | Klawisze osi z wartościami, także `EKeys::MouseX`, `MouseY` i `MouseWheelAxis`. |
+| `Input.BindAxis("MoveForward", this, &Player::MoveForward)` | Funkcja wywoływana co klatkę z wartością osi. |
+| `Input.BindKey(EKeys::R, IE_Pressed, this, &Player::Reload)` | Klawisz bez nazwy. |
 
-Ustawienia są w `Engine/Config/Input.json` i działają od razu, także w trakcie gry.
+Gotowe nazwy: `Jump`, `Sprint`, `Fire`, `Use`, `MoveForward`, `MoveRight`, `Turn`, `LookUp` i `Zoom`.
 
 ## 3. Scena i obiekty
 
@@ -330,6 +388,8 @@ Komponent powinien być polem klasy. Destruktor automatycznie usuwa jego powiąz
 | `BindMouseMove(...)` | void(int32_t x,int32_t y). |
 | `BindMouseWheel(...)` | void(int32_t delta), 120 jednostek to standardowy krok. |
 | `BindWindowEvent(event,...)` | void(uint64_t data). |
+| `AddAction(name,{chords})` | Bez callbacku. Akcja ma dokładnie te klawisze. |
+| `AddAxis(name,{{key,scale}})` | Bez callbacku. Oś ma dokładnie te klawisze. |
 | `BindAction(name,event,...)` | void() lub void(int32_t x,int32_t y). |
 | `BindAxis(name,...)` | void(float value), wywoływane przy obsłudze osi. |
 | `RemoveBinding(handle)` | Usuwa powiązanie, zwraca bool. |
@@ -345,8 +405,11 @@ Zamiast `this, &Player::SpawnCube` można przekazać lambdę, np. `input.BindKey
 | --- | --- |
 | `AddActionMapping(name,chord)` | Przypisuje klawisz do akcji. |
 | `RemoveActionMapping(name,chord)` | Usuwa przypisanie akcji. |
+| `ClearActionMapping(name)` | Usuwa wszystkie klawisze akcji. |
 | `AddAxisMapping(name,key,scale=1)` | Przypisuje klawisz i jego mnożnik do osi. |
 | `RemoveAxisMapping(name,key)` | Usuwa przypisanie klawisza osi. |
+| `ClearAxisMapping(name)` | Usuwa wszystkie klawisze osi. |
+| `SetKeyValue(key,value)` | Ruch klawisza takiego jak `EKeys::MouseX`, dodawany do osi. |
 | `ClearMappings()` | Czyści globalne mapowania. |
 
 ```cpp
@@ -380,13 +443,13 @@ Wejście jest współdzielone z edytorem. Unikaj kolizji z jego skrótami, np. G
 
 ## 7. HudEditor
 
-`hudeditor.exe` albo `hudeditor.exe ścieżka/do/pliku.hud`. Działa jak Widget Blueprint: **każda zakładka na górze to osobna klasa dziedzicząca po `UserWidget`**. Korzeń drzewa pokazuje ją jako `SettingsWindow : StudioWindow`.
+**File → HudEditor** albo dwuklik na pliku `.hud` w przeglądarce. Okna gry zapisują się w `Content/UI` projektu. Bez projektu `hudeditor.exe` otwiera okna samego edytora. Działa jak Widget Blueprint: **każda zakładka na górze to osobna klasa dziedzicząca po `UserWidget`**. Korzeń drzewa pokazuje ją jako `SettingsWindow : StudioWindow`.
 
 **Nowe okno**
 
 1. Kliknij **+**, wpisz nazwę i naciśnij Enter. „My inventory” utworzy klasę `MyInventory`.
 2. Prawym przyciskiem w obszarze projektu wybierz **Add** i dodaj pierwszy widget, np. CanvasPanel. Kolejne dodasz przez **+** w drzewie.
-3. Ctrl+S zapisze układ i utworzy `Engine/Content/UI/MyInventory.hpp` i `.cpp`. Okno działa też bez tego kodu.
+3. Ctrl+S zapisze układ i utworzy `Source/UI/MyInventory.hpp` i `.cpp`. Okno działa też bez tego kodu.
 4. Zaznacz przycisk, kliknij **OnClicked** i wybierz `Open window: My inventory`.
 
 Prawy przycisk na zakładce zmienia nazwę okna razem z klasą, plikami C++ i akcjami, które je otwierają. **−** usuwa zakładkę, ale zostawia pliki C++. Ctrl+Z cofa także to.
@@ -440,7 +503,7 @@ public:
 ```
 
 - Funkcja klasy zakładki działa na oknie, w którym jest przycisk.
-- `StudioUI` i skrypty z `Engine/Content` są podłączone same. Inny obiekt podłącz przez `BPP::FHudReflection::BindInstance("Nazwa", obiekt)` i odłącz przez `UnbindInstance("Nazwa")` przed zniszczeniem.
+- `StudioUI` i skrypty projektu są podłączone same. Inny obiekt podłącz przez `BPP::FHudReflection::BindInstance("Nazwa", obiekt)` i odłącz przez `UnbindInstance("Nazwa")` przed zniszczeniem.
 - Zdarzenia: OnClicked, OnPressed, OnReleased, OnHovered, OnUnhovered, OnCheckStateChanged, OnValueChanged, OnTextChanged, OnTextCommitted, OnSelectionChanged, OnOpening, OnScrolled i inne zależne od widgetu. Zdarzenie z wartością przekazuje ją jako pierwszy argument.
 
 Starsze pliki `.hud` nadal się otwierają: zakresy ID stają się klasami, a numery akcji nazwami funkcji. Ekran główny `app.exe` wymaga jednak widgetów o określonych nazwach, więc bardzo starego układu edytora nie przyjmie. Domyślny utworzysz opcją 10 w `bat.bat`.
@@ -450,7 +513,7 @@ Starsze pliki `.hud` nadal się otwierają: zakresy ID stają się klasami, a nu
 Pliki `.hud` są czytane z dysku raz, przy starcie, i zostają w pamięci. `CreateWidget` niczego nie czyta. Tworzy z pamięci obiekt dokładnie tej klasy.
 
 ```cpp
-// Engine/Content/UI/MyInventory.hpp
+// Source/UI/MyInventory.hpp
 #include "PWidget/Widgets.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
@@ -587,7 +650,7 @@ Karta graficzna sama pomija niewidoczne obiekty i wybiera poziom szczegółowoś
 
 **Siatki.** Silnik sam tworzy do 8 uproszczonych wersji każdej siatki. Upraszczanie patrzy na kształt, normalne i ułożenie tekstury i może tworzyć nowe wierzchołki w najlepszych miejscach. Szwy, ostre krawędzie i brzegi zostają. Poziom jest dobierany tak, żeby błąd na ekranie był mniejszy niż `r.LodPixels` (domyślnie 1 piksel). Duże siatki przygotowują się w tle, a wynik trafia do `build/Cache/meshes`.
 
-**Tekstury.** Import zapisuje w pliku `.bc7` wszystkie mniejsze rozmiary. W pamięci karty są tylko te, które widać: dalekie obiekty używają małych tekstur. Po przekroczeniu `r.TextureBudgetMB` wszystkie tekstury zmniejszają się razem. Dla starych plików mniejsze rozmiary powstają w tle w `build/Cache/textures`, a Twoje pliki się nie zmieniają.
+**Tekstury.** Plik zawiera wszystkie mniejsze rozmiary, każdy osobno. W pamięci karty są tylko te, które widać: dalekie obiekty używają małych tekstur. Po przekroczeniu `r.TextureBudgetMB` wszystkie tekstury zmniejszają się razem. Dla starych plików mniejsze rozmiary powstają w tle w `build/Cache/textures`, a Twoje pliki się nie zmieniają.
 
 **Gładkie krawędzie.** Domyślnie działa MSAA 8x: każdy piksel na krawędzi jest średnią z ośmiu próbek. Średni błąd koloru na krawędziach w teście (0 to obraz idealny):
 
@@ -642,10 +705,11 @@ W zamian siatki z poziomami zajmują więcej pamięci (kula testowa ok. 1,5 raza
 | `BppEngine::rebuildScene(objects, hud)` | Po zmianie siatek lub liczby obiektów. |
 | `BppEngine::updateObjects(objects)` | Po zmianie położenia, tekstury lub zaznaczenia. |
 | `BppEngine::updateMesh(i, vertices)` | Szybka zmiana wierzchołków obiektu z `editing = true`. False oznacza, że potrzebne jest `rebuildScene`. |
-| `loadCachedTextureFromGPU(plik)`, `unloadTextureFromGPU(id)` | Tekstura `.bc7`. Ten sam plik ma jedno ID i licznik użyć. |
+| `FAssets::Get()` | Jedno miejsce dla wszystkich assetów: `Texture`, `Mesh`, `Material`, `Model`, `Scene`, `Sound`, `List`. Używają go edytor, sceny, interfejs i skrypty. |
+| `UAssetTools` | `Import`, `Export`, `ExportObjects`, `SaveObjects`, `ConvertOldFiles`. |
 | `sceneStats` | Widoczne i zasłonięte obiekty, trójkąty i poziomy. |
 | `BPP::Mesh::Cook`, `SimplifySeries` | Przygotowanie i upraszczanie siatek (`Engine/Renderer/MeshOptimizer.hpp`, `MeshSimplifier.hpp`). |
-| `ConvertAndSaveTextureBC7(plik, folder)` | Import obrazu ze wszystkimi rozmiarami. |
+| `LoadImageFile`, `AddTexture`, `EncodePng` | Obrazy i tekstury (`TextureEngine/TextureLoader.hpp`). |
 | `BuildTextureFile`, `ReadTextureLevels`, `HalveImage` | Praca na poziomach tekstur (`TextureEngine/TextureChain.hpp`). |
 
 Walidacja Vulkan zapisuje błędy użycia karty graficznej w logu. Zmienna środowiskowa `BPP_VALIDATION=0` ją wyłącza, a wersja Shipping nigdy jej nie używa.
@@ -709,14 +773,14 @@ position += direction * *CVarSpeed * dt;
 `bat.bat` przy pierwszym uruchomieniu kompiluje UHT i UBT, a potem same się aktualizują. `bat.bat build app` działa bez menu.
 
 ```text
-BppBuildTool build                         app.exe, hudeditor.exe i ich moduły
+BppBuildTool build                         app.exe, hudeditor.exe, BppGame.exe i ich moduły
 BppBuildTool build app --config Debug      jeden cel (Release, Debug lub Shipping)
 BppBuildTool run app -- --demo             zbuduj i uruchom z argumentami
 BppBuildTool test                          zbuduj i uruchom wszystkie testy
 BppBuildTool test core-tests --no-gpu      wybrane testy
 BppBuildTool rebuild | clean               od nowa / usuń zbudowane pliki
-BppBuildTool scripts                       tylko skrypty z Engine/Content (Binaries/Game.dll)
-BppBuildTool vscode                        podpowiadanie, zadania i skróty kodu dla VS Code
+BppBuildTool scripts --project MojaGra     tylko skrypty projektu (folder lub plik .bppproject)
+BppBuildTool vscode [--project MojaGra]    podpowiadanie, zadania i skróty kodu dla VS Code
 BppBuildTool list | graph | commands       cele, graf modułów, compile_commands.json
 ```
 
@@ -754,6 +818,8 @@ Reflect = src/MojModul
 | slate-tests, widget-library-tests, hud-history-tests | Slate, klasy widgetów, HudEditor. |
 | slate-gpu-tests | Bufory na prawdziwej karcie graficznej. |
 | simplify-tests, texture-tests | Upraszczanie siatek i poziomy tekstur. |
+| project-tests | Tworzenie i otwieranie projektów, ścieżki i pierwszeństwo assetów projektu. |
+| asset-tests | Format `.bppasset` oraz import i eksport każdego typu modelu. Z nazwami plików jako argumentami pokazuje, co z nich odczytano. |
 | lod-tests, optimization-tests | Średnie pozycje wierzchołków i optymalizacje z kodu. `optimization-tests.exe --bench` mierzy każdą z nich. |
 | renderer-gpu-tests | Gładkość krawędzi, cienie, materiały, LOD, occlusion culling i streaming na prawdziwej karcie. `edges` lub `light` uruchamia tylko tę część. |
 | icon-tests | Wczytywanie ikon, tekstura zbiorcza, brakujące pliki. |
@@ -763,20 +829,20 @@ Reflect = src/MojModul
 
 ```text
 app.exe, hudeditor.exe   programy
+BppGame.exe              gra bez edytora, pakowanie robi z niego MojaGra.exe
 Binaries/                DLL i narzędzia, Lib/ biblioteki importowe, Tests/ testy
-Engine/Config/           ustawienia, klawisze edytora i gry, zmienne konsoli
-Engine/Content/          Twoje skrypty i sceny
-Engine/Content/UI/       klasy C++ okien utworzonych w HudEditorze
-Engine/assets/hud/       pliki .hud i .names
+Engine/Config/           ustawienia, klawisze edytora, zmienne konsoli, lista projektów
+Engine/Content/          assety silnika dostępne w każdym projekcie
+Engine/assets/hud/       okna edytora: pliki .hud i .names
 Engine/assets/icons/     ikony PNG, source/ rysunki SVG
-Engine/assets/texture/   tekstury .bc7
-Engine/assets/sounds/    dźwięki .wav
-Engine/Saved/            zapisy gier
+Engine/assets/texture/   tekstury .bc7 ze starszych wersji
+third_party/ufbx/        biblioteka do FBX (MIT)
 Engine/assets/Fonts/     fonty
 src/App/                 BPP Studio: funkcje, skróty, ustawienia, generator interfejsu
 src/App/UI/              klasy okien edytora
+src/Runtime/             pętla programu, sesja gry i ustawienia wspólne dla edytora i gotowej gry
 src/Core/                refleksja, wejście, Win32, logowanie i systemy
-src/Gameplay/            klasy dla gier: AActor, UWorld, ACharacter, FProjectInput
+src/Gameplay/            klasy dla gier: AActor, UWorld, ACharacter
 src/SceneEditor/         scena, kamera i edycja siatek
 src/Physichs/            fizyka
 src/Engine/              Vulkan, obiekty, pliki .hud, renderer, antyaliasing
@@ -794,7 +860,8 @@ Więcej o sterowaniu: [docs/SCENE_EDITOR.md](docs/SCENE_EDITOR.md). Lista zmian:
 
 ## 17. Ograniczenia
 
-- Nie ma eksportu gotowej gry bez edytora, padów, animacji szkieletowych ani importu modeli.
+- Nie ma padów ani animacji szkieletowych.
+- Gotowa gra potrzebuje karty graficznej z Vulkan i Windows x64.
 - Nieskończona pętla w skrypcie zawiesza cały program.
 - Zapis sceny nie obejmuje historii zmian.
 - Cienie rzuca tylko słońce, a przezroczyste obiekty i cząsteczki ich nie rzucają.

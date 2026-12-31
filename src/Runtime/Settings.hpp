@@ -16,6 +16,7 @@ struct FSetting {
     std::function<double()> Get;
     std::function<void(double)> Set;
     bool Saved = true;                      ///< False when something else stores the value.
+    bool Game = false;                      ///< Belongs to the game. Its project keeps the value, see Runtime/GameSettings.hpp.
     double Default = 0;                     ///< Value of the program before the settings file was read.
 
     bool IsDefault() const { const double difference = Get() - Default; return difference < 1e-4 && difference > -1e-4; }
@@ -36,6 +37,8 @@ public:
     bool Load(const std::string& path);
     /** @brief Write values that differ from their defaults. */
     bool Save(const std::string& path) const;
+    /** @brief Write all values that belong to the game. */
+    bool SaveGame(const std::string& path) const;
 private:
     std::vector<FSetting> items;
 };

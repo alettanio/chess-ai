@@ -23,11 +23,10 @@
  *           Input.BindMouseMove(this, &APlayer::Look);
  *           Input.BindWindowEvent(EWindowEvent::Close, this, &APlayer::OnClose);
  *
- *           FInputSettings::AddActionMapping("Jump", EKeys::SpaceBar);
+ *           Input.AddAction("Jump", {EKeys::SpaceBar});
  *           Input.BindAction("Jump", IE_Pressed, this, &APlayer::Jump);
  *
- *           FInputSettings::AddAxisMapping("MoveForward", EKeys::W,  1.0f);
- *           FInputSettings::AddAxisMapping("MoveForward", EKeys::S, -1.0f);
+ *           Input.AddAxis("MoveForward", {{EKeys::W, 1.f}, {EKeys::S, -1.f}});
  *           Input.BindAxis("MoveForward", this, &APlayer::MoveForward);   // every frame
  *
  *           Input.BindKey(EKeys::F1, IE_Pressed, [] { LOG_OUT("F1", false); });
@@ -37,18 +36,20 @@
  *       void OnClose(uint64_t data); void MoveForward(float value);
  *   };
  *
- * Key bindings match modifiers exactly (Ctrl+S does not fire a plain S binding).
+ * BindKey matches modifiers exactly (Ctrl+S does not fire a plain S binding), a plain key of AddAction works with all of them.
  * Caps Lock is ignored by the dispatcher.
  */
 
 #include <cstdint>
 #include <cstddef>
 #include <new>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
 #include <functional>
 #include <type_traits>
+#include <utility>
 #include "Core/Core.h"
 
 #ifndef INPUTS_API
@@ -107,6 +108,8 @@ enum class InputValue : uint8_t {
     OEM_1 = 186, OEM_PLUS = 187, OEM_COMMA = 188, OEM_MINUS = 189,
     OEM_PERIOD = 190, OEM_2 = 191, OEM_3 = 192, OEM_4 = 219,
     OEM_5 = 220, OEM_6 = 221, OEM_7 = 222,
+    // Codes without a key in Windows: movement of the mouse for axes.
+    MOUSE_X = 58, MOUSE_Y = 59, MOUSE_WHEEL = 60,
 };
 
 /** Keyboard binding key: flags (KEY/KEY_UP + modifiers) and virtual key. */
@@ -523,6 +526,11 @@ namespace EKeys {
     inline constexpr FKey Backslash{InputValue::OEM_5};
     inline constexpr FKey RightBracket{InputValue::OEM_6};
     inline constexpr FKey Apostrophe{InputValue::OEM_7};
+
+    /** Movement of the mouse, only for axes. These keys are never down. */
+    inline constexpr FKey MouseX{InputValue::MOUSE_X};
+    inline constexpr FKey MouseY{InputValue::MOUSE_Y};
+    inline constexpr FKey MouseWheelAxis{InputValue::MOUSE_WHEEL};
 }
 
 /** Pressed / released, like Unreal's EInputEvent. */
@@ -668,7 +676,13 @@ public:
         return BindWindowEventImpl(Event, nullptr, std::move(Func));
     }
 
-    // ---- named actions (see FInputSettings::AddActionMapping), void() or void(int32 x, int32 y)
+    // ---- keys of names for BindAction and BindAxis, shared by the whole game ------
+    /** Gives an action exactly these keys. A key without modifiers also works while Shift, Ctrl or Alt is held. */
+    void AddAction(const std::string& Name, std::initializer_list<FInputChord> Keys);
+    /** Gives an axis exactly these keys with their values, also EKeys::MouseX, MouseY and MouseWheelAxis. */
+    void AddAxis(const std::string& Name, std::initializer_list<std::pair<FKey, float>> Keys);
+
+    // ---- named actions (see AddAction), void() or void(int32 x, int32 y)
     template<typename UserClass, typename MethodPtr>
     FInputBindingHandle BindAction(const std::string& ActionName, EInputEvent Event,
                                    UserClass* Object, MethodPtr Method) {
@@ -691,7 +705,7 @@ public:
         }
     }
 
-    // ---- named axes (see FInputSettings::AddAxisMapping), void(float) every frame
+    // ---- named axes (see AddAxis), void(float) every frame
     template<typename UserClass, typename MethodPtr>
     FInputBindingHandle BindAxis(const std::string& AxisName, UserClass* Object, MethodPtr Method) {
         return BindAxisImpl(AxisName, Object, [Object, Method](float Value) { (Object->*Method)(Value); });
@@ -742,12 +756,16 @@ public:
     /** Maps a key/chord to an action; IE_Pressed and IE_Released both fire. */
     static void AddActionMapping(const std::string& ActionName, const FInputChord& Chord);
     static void RemoveActionMapping(const std::string& ActionName, const FInputChord& Chord);
+    static void ClearActionMapping(const std::string& ActionName);
     /** Maps a key to an axis; the axis value is the sum of Scale for held keys. */
     static void AddAxisMapping(const std::string& AxisName, FKey Key, float Scale = 1.0f);
     static void RemoveAxisMapping(const std::string& AxisName, FKey Key);
+    static void ClearAxisMapping(const std::string& AxisName);
     static void ClearMappings();
     /** Adds a value that comes from no key, such as mouse movement, to an axis. It stays until it is set again. */
     static void SetAnalogValue(const std::string& AxisName, float Value);
+    /** Movement of a key such as EKeys::MouseX. Every axis with this key adds it times its scale. It stays until it is set again. */
+    static void SetKeyValue(FKey Key, float Value);
 };
 
 // ---- input state queries (valid after NwxPollEvents) ---------------------------

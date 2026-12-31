@@ -1,5 +1,6 @@
 #include "Engine/Renderer/OcclusionCuller.hpp"
 #include "Core/Core.h"
+#include "Engine/Renderer/GpuMemory.hpp"
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <array>
@@ -107,16 +108,7 @@ void FOcclusionCuller::Resize(VkImage depthImage, VkImageView depthView, VkExten
     info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (vkCreateImage(device, &info, nullptr, &pyramid) != VK_SUCCESS) { pyramid = VK_NULL_HANDLE; return; }
-    VkMemoryRequirements needed{};
-    vkGetImageMemoryRequirements(device, pyramid, &needed);
-    VkPhysicalDeviceMemoryProperties types{};
-    vkGetPhysicalDeviceMemoryProperties(physical, &types);
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocation.allocationSize = needed.size;
-    for (uint32_t i = types.memoryTypeCount; i--;)
-        if (needed.memoryTypeBits >> i & 1 && types.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) allocation.memoryTypeIndex = i;
-    if (vkAllocateMemory(device, &allocation, nullptr, &memory) != VK_SUCCESS || vkBindImageMemory(device, pyramid, memory, 0) != VK_SUCCESS) { DestroyImages(); return; }
+    if (!CreateImage(device, physical, info, pyramid, memory)) return;
     const auto view = [&](uint32_t level, uint32_t count) {
         VkImageViewCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         create.image = pyramid;

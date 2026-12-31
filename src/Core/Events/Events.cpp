@@ -272,6 +272,7 @@ namespace {
         std::unordered_map<std::string, FAxisFUNC> Axes;
         std::vector<FActionMapping> ActionMappings;
         std::vector<FAxisMapping> AxisMappings;
+        float KeyValues[256]{};
     };
 
     FSettingsState& Settings() {
@@ -515,6 +516,24 @@ FInputBindingHandle FInputComponent::BindAxisImpl(const std::string& AxisName, c
     return Register(std::move(Binding));
 }
 
+void FInputComponent::AddAction(const std::string& Name, std::initializer_list<FInputChord> Keys) {
+    FInputSettings::ClearActionMapping(Name);
+    for (const FInputChord& Chord : Keys) {
+        if (Chord.bShift || Chord.bCtrl || Chord.bAlt || Chord.Key.IsMouseButton()) { FInputSettings::AddActionMapping(Name, Chord); continue; }
+        // Jumping has to work while the player holds Shift to run. A modifier key itself is looked up without its own flag.
+        for (int i = 0; i < 8; ++i) {
+            const FInputChord Held(Chord.Key, i & 1, i & 2, i & 4);
+            const bool bOwn = (Held.bShift && Chord.Key == EKeys::Shift) || (Held.bCtrl && Chord.Key == EKeys::Control) || (Held.bAlt && Chord.Key == EKeys::Alt);
+            if (!bOwn) FInputSettings::AddActionMapping(Name, Held);
+        }
+    }
+}
+
+void FInputComponent::AddAxis(const std::string& Name, std::initializer_list<std::pair<FKey, float>> Keys) {
+    FInputSettings::ClearAxisMapping(Name);
+    for (const auto& [Key, Scale] : Keys) FInputSettings::AddAxisMapping(Name, Key, Scale);
+}
+
 bool FInputComponent::RemoveBinding(FInputBindingHandle Handle) {
     if (!Handle.IsValid()) return false;
     for (size_t i = 0; i < Bindings.size(); ++i) {
@@ -590,6 +609,12 @@ void FInputSettings::RemoveActionMapping(const std::string& ActionName, const FI
     }
 }
 
+void FInputSettings::ClearActionMapping(const std::string& ActionName) {
+    auto& Mappings = Settings().ActionMappings;
+    for (size_t i = Mappings.size(); i-- > 0;)
+        if (Mappings[i].Name == ActionName) RemoveActionMapping(ActionName, FInputChord(Mappings[i].Chord));
+}
+
 void FInputSettings::AddAxisMapping(const std::string& AxisName, FKey Key, float Scale) {
     if (AxisName.empty() || !Key.IsValid()) return;
     for (FAxisMapping& Mapping : Settings().AxisMappings) {
@@ -611,10 +636,18 @@ void FInputSettings::RemoveAxisMapping(const std::string& AxisName, FKey Key) {
     }
 }
 
+void FInputSettings::ClearAxisMapping(const std::string& AxisName) {
+    auto& Mappings = Settings().AxisMappings;
+    for (size_t i = Mappings.size(); i-- > 0;)
+        if (Mappings[i].Name == AxisName) Mappings.erase(Mappings.begin() + static_cast<std::ptrdiff_t>(i));
+}
+
 void FInputSettings::SetAnalogValue(const std::string& AxisName, float Value) { Settings().Analog[AxisName] = Value; }
+void FInputSettings::SetKeyValue(FKey Key, float Value) { Settings().KeyValues[Key.GetCode()] = Value; }
 
 void FInputSettings::ClearMappings() {
     Settings().Analog.clear();
+    for (float& Value : Settings().KeyValues) Value = 0.0f;
     for (FActionMapping& Mapping : Settings().ActionMappings) {
         Retire(std::move(Mapping.OnPressed));
         Retire(std::move(Mapping.OnReleased));
@@ -645,7 +678,7 @@ float GetInputAxisValue(const std::string& AxisName) {
     float Value = 0.0f;
     if (const auto Found = Settings().Analog.find(AxisName); Found != Settings().Analog.end()) Value = Found->second;
     for (const FAxisMapping& Mapping : Settings().AxisMappings) {
-        if (Mapping.Name == AxisName && IsInputKeyDown(Mapping.Key)) Value += Mapping.Scale;
+        if (Mapping.Name == AxisName) Value += Mapping.Scale * (Settings().KeyValues[Mapping.Key.GetCode()] + (IsInputKeyDown(Mapping.Key) ? 1.0f : 0.0f));
     }
     return Value;
 }

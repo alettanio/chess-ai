@@ -1,11 +1,12 @@
 #include "Slate/Commands.hpp"
+#include "Core/Text.hpp"
 #include "Core/Systems/Console.hpp"
 #include <algorithm>
 #include <cctype>
 
 namespace BPP::Slate {
 namespace {
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 }
 FUICommand& FUICommandList::Map(FUICommand command) {
     command.DefaultChord = command.Chord;

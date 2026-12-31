@@ -1,7 +1,7 @@
 // Standalone regression test for SceneEditor.dll and the generated HUD data.
 #include "SceneEditor/SceneEditor.hpp"
 #include "Engine/Hud/hud.hpp"
-#include "App/SceneFile.hpp"
+#include "SceneEditor/SceneFile.hpp"
 #include <cassert>
 #include <iostream>
 #include <unordered_set>

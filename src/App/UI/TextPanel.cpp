@@ -1,4 +1,5 @@
 #include "App/UI/TextPanel.hpp"
+#include "Core/Text.hpp"
 #include "App/Areas.hpp"
 #include "App/ScriptFiles.hpp"
 #include "App/UI/Colors.hpp"
@@ -49,7 +50,7 @@ bool Read(FTextDocument& document) {
 }
 bool IsText(const fs::path& path) {
     auto extension = path.extension().string();
-    for (auto& c : extension) c = char(std::tolower(static_cast<unsigned char>(c)));
+    extension = BPP::Lower(extension);
     static const std::string known = " .cpp .hpp .h .c .inl .txt .md .json .ini .cfg .csv .xml .vert .frag .comp .glsl ";
     return !extension.empty() && known.find(" " + extension + " ") != std::string::npos;
 }
@@ -114,7 +115,7 @@ void TextPanel::ListFiles() {
     listing = true;
     files.clear();
     std::error_code error;
-    const auto root = fs::absolute("Engine/Content").lexically_normal();
+    const auto root = fs::absolute(fs::u8path(FProject::Get().Source())).lexically_normal().parent_path();
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, error), end; !error && it != end && files.size() < 500; it.increment(error)) {
         std::error_code ignored;
         if (it->is_regular_file(ignored) && IsText(it->path())) files.push_back(it->path());
@@ -172,7 +173,7 @@ void TextPanel::Edited() {
     revision = ++document->revision;
 }
 bool TextPanel::Write(FTextDocument& target) {
-    if (!ScriptFiles::Writable(target.path.parent_path())) { Studio().Notify("Only files inside Engine/Content can be saved", Slate::ENotification::Warning); return false; }
+    if (!ScriptFiles::Writable(target.path.parent_path())) { Studio().Notify("Only files of the project can be saved", Slate::ENotification::Warning); return false; }
     std::string content;
     content.reserve(target.text.size());
     bool start = true;

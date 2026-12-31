@@ -8,6 +8,7 @@
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
+#include "Core/Files.hpp"
 #include "Core/Core.h"
 #include "App/LegacyHud.hpp"
 #include "App/ScriptFiles.hpp"
@@ -753,7 +754,7 @@ struct EditorState {
         if (std::filesystem::exists(path, error)) {
             std::filesystem::create_directories("build/Backup", error);
             for (const auto& file : {path, BPP::HudNamesPath(path)})
-                std::filesystem::copy_file(file, std::filesystem::path("build/Backup") / std::filesystem::path(file).filename(), std::filesystem::copy_options::overwrite_existing, error);
+                BPP::CopyFileOver(file, std::filesystem::path("build/Backup") / std::filesystem::path(file).filename());
         }
         const bool ok = BPP::SaveHudDocument(path, document);
         statusMessage = ok ? "Saved " + std::filesystem::path(path).filename().string() + " and " + std::filesystem::path(BPP::HudNamesPath(path)).filename().string() : "Save ERR";
@@ -1334,14 +1335,24 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    // hudeditor.exe Engine/assets/hud/inventory.hud opens another file.
-    std::string startFile = kDefaultHudSavePath;
+    // hudeditor.exe [game.bppproject] [page.hud]. Pages of a game are kept in Content/UI of its project.
+    std::string startFile;
     int argumentCount = 0;
     if (auto** arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
         std::error_code ignored;
-        if (argumentCount > 1) startFile = std::filesystem::absolute(arguments[1], ignored).string();
+        for (int i = 1; i < argumentCount; ++i) {
+            const auto file = std::filesystem::absolute(arguments[i], ignored);
+            if (std::string error; file.extension() != FProject::Extension) startFile = file.u8string();
+            else if (!FProject::Get().Open(file.u8string(), error)) MessageBoxW(nullptr, std::filesystem::u8path(error).c_str(), L"BPP HUD Editor", MB_ICONWARNING);
+        }
         LocalFree(arguments);
     }
+    if (startFile.empty() && FProject::Get().IsOpen()) {
+        std::error_code error;
+        for (std::filesystem::recursive_directory_iterator it(std::filesystem::u8path(FProject::Get().Content()), error), end; !error && it != end; it.increment(error))
+            if (it->path().extension() == ".hud") { startFile = it->path().generic_u8string(); break; }
+        if (startFile.empty()) std::filesystem::create_directories(EditorState::HudFolder(), error);
+    } else if (startFile.empty()) startFile = kDefaultHudSavePath;
     wchar_t exePath[32768]{};
     if(GetModuleFileNameW(nullptr,exePath,32768)) { std::error_code ec; std::filesystem::current_path(std::filesystem::path(exePath).parent_path(),ec); }
     Nwxinit();
@@ -1379,9 +1390,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // Restore the previous layout.
     GEditor.writeCode = true;
     GEditor.LoadRecentFiles();
-    if (!GEditor.Open(EditorState::ProjectPath(startFile))) {
+    if (startFile.empty() || !GEditor.Open(EditorState::ProjectPath(startFile))) {
         GEditor.NewDocument();
-        if (!std::filesystem::exists(kDefaultHudSavePath)) GEditor.filePath = kDefaultHudSavePath;
+        if (!FProject::Get().IsOpen() && !std::filesystem::exists(kDefaultHudSavePath)) GEditor.filePath = kDefaultHudSavePath;
     }
 
     BPP::HudDraw hud = BuildEditorHud();

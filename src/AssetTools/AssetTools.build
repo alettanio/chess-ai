@@ -1,0 +1,9 @@
+# Import and export of files from other programs: FBX, OBJ, glTF, STL, images and sounds.
+[AssetTools]
+Type = SharedLibrary
+Sources = *.cpp, ../../third_party/ufbx/ufbx.c
+Includes = third_party
+Depends = SceneEditor, Physichs, Engine, TextureEngine, Core
+Defines = BPP_ASSET_TOOLS_EXPORTS
+OptimizeAlways = true
+Libraries = user32, kernel32

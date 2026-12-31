@@ -1,4 +1,5 @@
 #include "PWidget/KeyChord.hpp"
+#include "Core/Text.hpp"
 #include "PWidget/Widgets.hpp"
 #include <cctype>
 
@@ -13,7 +14,7 @@ constexpr KeyName KeyNames[]{
     {"NumDecimal", VK_DECIMAL}, {"NumAdd", VK_ADD}, {"NumSubtract", VK_SUBTRACT}, {"NumMultiply", VK_MULTIPLY}, {"NumDivide", VK_DIVIDE},
     {"Pause", VK_PAUSE}, {"ScrollLock", VK_SCROLL}, {"LeftMouse", VK_LBUTTON}, {"RightMouse", VK_RBUTTON}, {"MiddleMouse", VK_MBUTTON},
     {"Mouse4", VK_XBUTTON1}, {"Mouse5", VK_XBUTTON2}, {"CapsLock", VK_CAPITAL}, {"Shift", VK_SHIFT}, {"Ctrl", VK_CONTROL}, {"Alt", VK_MENU}};
-std::string Lower(std::string text) { for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c))); return text; }
+using BPP::Lower;
 bool IsModifier(uint32_t key) { return key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU || (key >= VK_LSHIFT && key <= VK_RMENU) || key == VK_LWIN || key == VK_RWIN; }
 }
 std::string FKeyChord::ToString() const {

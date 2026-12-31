@@ -4,7 +4,7 @@
 
 struct FTextDocument;
 
-/** @brief Edits text files of Engine/Content. Several areas may show the same file. */
+/** @brief Edits text files of the project. Several areas may show the same file. */
 BppClass(Category="Studio")
 class TextPanel : public AreaPanel {
 public:

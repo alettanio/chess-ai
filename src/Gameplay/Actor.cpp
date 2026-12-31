@@ -18,10 +18,10 @@ void AActor::Moved() const {
     // Other threads may do the same right now, so nothing shared is written.
     if (World->parallel) World->movedInParallel.store(true, std::memory_order_relaxed);
     else {
-        World->GetScene().dataDirty = true;
         if (World->index) World->IndexMoved(*this);
     }
-    if (auto* component = Component()) { component->body.sleeping = false; component->body.sleepTimer = 0; }
+    if (World->parallel) { if (auto* component = Component()) { component->body.sleeping = false; component->body.sleepTimer = 0; } }
+    else World->GetScene().Wake(GetIndex());
 }
 std::vector<AActor*> AActor::Siblings() const {
     std::vector<AActor*> found;
@@ -62,26 +62,11 @@ AActor* AActor::GetAttachParentActor() const { return Parent; }
 // ---- Look ------------------------------------------------------------------
 void AActor::SetActorHiddenInGame(bool hidden) { if (const int i = GetIndex(); i >= 0 && IsHidden() != hidden) World->GetScene().SetHidden(i, hidden); }
 bool AActor::IsHidden() const { const auto* c = Component(); return c && c->hidden; }
-bool AActor::SetTexture(const std::string& file) {
-    auto* data = Data();
-    if (!data) return false;
-    if (file.empty()) { data->texturePair = UINT32_MAX; Moved(); return true; }
-    World->OnlyMainThread("SetTexture");
-    const auto id = World->LoadTexture(file);
-    if (id == UINT32_MAX) return false;
-    data->texturePair = id;
-    Moved();
-    return true;
-}
+bool AActor::SetTexture(const std::string& asset) { if (World) World->OnlyMainThread("SetTexture"); return World && World->GetScene().SetTexture(GetIndex(), asset); }
+bool AActor::SetMesh(const std::string& asset) { if (World) World->OnlyMainThread("SetMesh"); return World && World->GetScene().SetMeshAsset(GetIndex(), asset); }
+bool AActor::ApplyMaterial(const std::string& asset) { if (World) World->OnlyMainThread("ApplyMaterial"); return World && World->GetScene().ApplyMaterial(GetIndex(), asset); }
 FMaterial AActor::GetMaterial() const { const int i = GetIndex(); return i < 0 ? FMaterial{} : World->GetScene().objects[size_t(i)].material; }
-void AActor::SetMaterial(const FMaterial& material) {
-    const int i = GetIndex();
-    if (i < 0) return;
-    auto& own = World->GetScene().objects[size_t(i)].material;
-    if (own == material) return;
-    own = material;
-    Moved();
-}
+void AActor::SetMaterial(const FMaterial& material) { if (World) World->GetScene().SetMaterial(GetIndex(), material); }
 void AActor::SetColor(const BPP::FLinearColor& color) { auto m = GetMaterial(); m.color = {color.R, color.G, color.B, color.A}; SetMaterial(m); }
 void AActor::SetOpacity(float opacity) { auto m = GetMaterial(); m.color.w = std::clamp(opacity, 0.f, 1.f); SetMaterial(m); }
 void AActor::SetRoughness(float value) { auto m = GetMaterial(); m.roughness = std::clamp(value, 0.f, 1.f); SetMaterial(m); }
@@ -127,10 +112,12 @@ void AActor::SetMotion(EMotion motion) { Change(GetBody(), [&](auto& b) { b.moti
 EMotion AActor::GetMotion() const { const auto* b = GetBody(); return b ? b->motion : EMotion::Disabled; }
 void AActor::SetTrigger(bool trigger) { Change(GetBody(), [&](auto& b) { b.trigger = trigger; }); }
 FVector AActor::GetVelocity() const { const auto* b = GetBody(); return b ? FVector(b->velocity) : FVector(); }
-void AActor::SetVelocity(const FVector& v) { Change(GetBody(), [&](auto& b) { b.velocity = v; }); }
+void AActor::SetVelocity(const FVector& v) { if (World) World->GetScene().SetVelocity(GetIndex(), v); }
 FVector AActor::GetAngularVelocity() const { const auto* b = GetBody(); return b ? FVector(b->angularVelocity) : FVector(); }
 void AActor::SetAngularVelocity(const FVector& v) { Change(GetBody(), [&](auto& b) { b.angularVelocity = v; }); }
-void AActor::AddImpulse(const FVector& v) { Change(GetBody(), [&](auto& b) { if (b.motion == EMotion::Dynamic) b.velocity += glm::vec3(v) / std::max(.001f, b.mass); }); }
+void AActor::AddImpulse(const FVector& v) { if (World) World->GetScene().Impulse(GetIndex(), v); }
+bool AActor::AddBody(EBody kind) { return World && World->GetScene().AddBody(GetIndex(), kind); }
+bool AActor::RemoveBody() { return World && World->GetScene().RemoveBody(GetIndex()); }
 void AActor::AddForce(const FVector& v) { AddImpulse(v * (1.f / (World ? World->stepRate : 120))); }
 void AActor::AddTorque(const FVector& v) {
     const auto extent = GetActorExtent();

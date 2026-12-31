@@ -125,6 +125,7 @@ std::vector<const Target*> Project::Closure(const std::vector<std::string>& name
 }
 
 namespace {
+constexpr const char* CodeFiles[] = {".cpp", ".c", ".cc", ".asm", ".rc"};
 std::vector<std::string> ResolveSources(const Section& section, const std::string& folder) {
     std::set<std::string> found;
     const int line = section.entries.at("Sources").line;
@@ -136,7 +137,7 @@ std::vector<std::string> ResolveSources(const Section& section, const std::strin
         const bool recursive = base.filename() == "**";
         std::vector<std::string> matches;
         if (mask.find_first_of("*?") == std::string::npos) matches.push_back(tool::Slashes(base / mask));
-        else for (const auto& file : tool::ListFiles(recursive ? base.parent_path() : base, {".cpp", ".c", ".cc", ".asm", ".rc"}, recursive))
+        else for (const auto& file : tool::ListFiles(recursive ? base.parent_path() : base, {std::begin(CodeFiles), std::end(CodeFiles)}, recursive))
             if (Match(mask.c_str(), file.filename().string().c_str())) matches.push_back(tool::Slashes(file));
         for (const auto& file : matches) {
             if (exclude) { found.erase(file); continue; }
@@ -239,5 +240,28 @@ Project LoadProject(const std::string& file) {
         for (const auto& other : target.requires_) if (!project.targets.count(other)) Fail(target.file, 1, name + " requires unknown target " + other);
     }
     return project;
+}
+void UseGameProject(Project& project, const std::string& given) {
+    auto path = tool::fs::absolute(given);
+    if (path.extension() == ".bppproject") path = path.parent_path();
+    const auto folder = tool::Slashes(path.lexically_normal());
+    if (!tool::fs::is_directory(folder + "/Source")) throw std::runtime_error("error: " + given + " is no game project");
+    const auto found = project.targets.find("Game");
+    if (found == project.targets.end()) throw std::runtime_error("error: The engine has no target Game");
+    auto& game = found->second;
+    // What does not come from the scripts of the engine stays, for example the start of the module.
+    std::vector<std::string> sources;
+    for (const auto& source : game.sources) {
+        const bool script = std::any_of(game.reflect.begin(), game.reflect.end(), [&](const auto& other) { return !source.compare(0, other.size() + 1, other + "/"); });
+        if (!script) sources.push_back(source);
+    }
+    for (const auto& file : tool::ListFiles(folder + "/Source", {std::begin(CodeFiles), std::end(CodeFiles)}, true)) sources.push_back(tool::Slashes(file));
+    game.sources = std::move(sources);
+    game.reflect = {folder + "/Source"};
+    game.sourceIncludes = {folder + "/Source"};
+    game.outputFolder = folder + "/Binaries";
+    game.libraryFolder = game.intermediateFolder = folder + "/Intermediate";
+    project.gameFolder = folder;
+    project.manifest = folder + "/Intermediate/Reflection.json";
 }
 }

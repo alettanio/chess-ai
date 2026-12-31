@@ -100,7 +100,7 @@ Libraries = user32, kernel32
 [gameplay-tests]
 Type = Test
 Sources = Gameplay/GameplayTests.cpp
-Depends = Gameplay, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
 Reflect = src/Tests/Gameplay
 Scripts = true
 Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
@@ -127,7 +127,20 @@ FreshDirectory = true
 [optimization-tests]
 Type = Test
 Sources = Optimization/OptimizationTests.cpp
-Depends = Gameplay, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
 Reflect = src/Tests/Optimization
 Scripts = true
 Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[asset-tests]
+Type = Test
+Sources = Systems/AssetTests.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+FreshDirectory = true
+
+[project-tests]
+Type = Test
+Sources = Systems/ProjectTests.cpp, ../App/ScriptFiles.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, PWidget, Core
+FreshDirectory = true
+Libraries = user32, kernel32

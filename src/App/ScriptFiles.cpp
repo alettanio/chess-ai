@@ -1,4 +1,5 @@
 #include "App/ScriptFiles.hpp"
+#include "Core/Project.hpp"
 #include <windows.h>
 #include <fstream>
 #include <regex>
@@ -6,12 +7,13 @@
 namespace fs=std::filesystem;
 namespace ScriptFiles {
 bool Writable(const fs::path& folder){
-    auto root=fs::absolute("Engine/Content");
+    const auto absolute=[](const std::string& path){return fs::absolute(fs::u8path(path)).lexically_normal().parent_path();};
+    const auto content=absolute(FProject::Get().Content()),source=absolute(FProject::Get().Source());
     auto dir=fs::absolute(folder).lexically_normal();
     while(!dir.empty()){
         auto attr=GetFileAttributesW(dir.c_str());
         if((attr&FILE_ATTRIBUTE_REPARSE_POINT)||!(attr&FILE_ATTRIBUTE_DIRECTORY))return false;
-        if(dir==root)return true;
+        if(dir==content||dir==source)return true;
         if(dir==dir.root_path())break;
         dir=dir.parent_path();
     }
@@ -55,7 +57,7 @@ static std::string renameClass(const std::string& code,const std::string& old,co
     return result+code.substr(pos);
 }
 void CreateWidget(const fs::path& dir,const std::string& name){
-    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    if(!Writable(dir))throw std::runtime_error("Only Content and Source of the project can be changed");
     validate(name);
     const auto h=dir/(name+".hpp"),c=dir/(name+".cpp");
     create(h,"#pragma once\n#include \"PWidget/Widgets.hpp\"\n#include \"Core/ReflectionMarkers.hpp\"\n\n"
@@ -72,7 +74,7 @@ void CreateWidget(const fs::path& dir,const std::string& name){
 }
 void CreateClass(const fs::path& dir,const std::string& name,EKind kind){
     if(kind==EKind::Window){CreateWidget(dir,name);return;}
-    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    if(!Writable(dir))throw std::runtime_error("Only Content and Source of the project can be changed");
     validate(name);
     const auto h=dir/(name+".hpp"),c=dir/(name+".cpp");
     const bool actor=kind!=EKind::Global,character=kind==EKind::Character;
@@ -81,11 +83,11 @@ void CreateClass(const fs::path& dir,const std::string& name,EKind kind){
     if(actor&&!character)header+="    /** Shown in Details, Scripts. */\n    BppProperty(Min=0, Max=50)\n    float Speed = 5;\n\n";
     if(actor){
         header+="protected:\n    /** Once when the game starts or the actor is spawned. */\n    void BeginPlay() override;\n    /** Every frame. */\n    void Tick(float DeltaTime) override;\n"
-            "    /** Connect keys from Project input to functions. */\n    void SetupInput(FInputComponent& Input) override;\n"
+            "    /** Connect keys to functions. */\n    void SetupInput(FInputComponent& Input) override;\n"
             "    void OnHit(AActor* Other, const FHitResult& Hit) override;\n";
         const std::string base=character?"ACharacter":"";
         source+="void "+name+"::BeginPlay() {\n"+(character?"    ACharacter::BeginPlay();\n":"")+"}\n\nvoid "+name+"::Tick(float DeltaTime) {\n"+(character?"    ACharacter::Tick(DeltaTime);\n":"")+"}\n\n"
-            "void "+name+"::SetupInput(FInputComponent& Input) {\n"+(character?"    ACharacter::SetupInput(Input);\n":"")+"    // Input.BindAction(\"Fire\", IE_Pressed, this, &"+name+"::Fire);\n}\n\n"
+            "void "+name+"::SetupInput(FInputComponent& Input) {\n"+(character?"    ACharacter::SetupInput(Input);\n":"")+"    // Input.AddAction(\"Fire\", {EKeys::LeftMouseButton});\n    // Input.BindAction(\"Fire\", IE_Pressed, this, &"+name+"::Fire);\n}\n\n"
             "void "+name+"::OnHit(AActor* Other, const FHitResult& Hit) {\n}\n";
     }else{
         header+="    /** Once when the game starts. */\n    void OnStart() override;\n    /** Every frame. */\n    void OnUpdate(float DeltaTime) override;\n    void OnStop() override;\n";
@@ -95,7 +97,7 @@ void CreateClass(const fs::path& dir,const std::string& name,EKind kind){
     try{create(c,source);}catch(...){DeleteFileW(h.c_str());throw;}
 }
 void Change(const fs::path& dir,const std::string& old,const std::string& name){
-    if(!Writable(dir))throw std::runtime_error("Only Content is writable");
+    if(!Writable(dir))throw std::runtime_error("Only Content and Source of the project can be changed");
     if(old==name)return;
     const auto h=dir/(old+".hpp"),c=dir/(old+".cpp");
     std::string header,source;
@@ -119,7 +121,7 @@ void Change(const fs::path& dir,const std::string& old,const std::string& name){
     if(old.empty())return;
     try{
         // Keep the previous pair outside the build inputs, including on rename.
-        auto backup=fs::path("build/Trash")/(old+"-"+std::to_string(GetTickCount64()));
+        auto backup=fs::u8path(FProject::Get().Trash(old+"-"+std::to_string(GetTickCount64())));
         if(!fs::create_directories(backup))throw std::runtime_error("Backup failed");
         fs::rename(h,backup/h.filename());
         try{fs::rename(c,backup/c.filename());}

@@ -1,14 +1,13 @@
 #include "Gameplay/World.hpp"
+#include "Core/Project.hpp"
 #include "Engine/Renderer/MeshSimplifier.hpp"
 #include "Gameplay/Guard.hpp"
-#include "Gameplay/Input.hpp"
 #include "Gameplay/WorldOptimization.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Hud/hud.hpp"
 #include "Slate/Notifications.hpp"
-#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <filesystem>
 using namespace BPP::SceneEditor;
@@ -68,21 +67,20 @@ void UWorld::Start(AActor& actor) {
     Call(actor, "SetupTimers", [&] { actor.SetupTimers(); });
     Call(actor, "BeginPlay", [&] { actor.BeginPlay(); });
 }
+/** Default keys. SetupInput of a script runs later and can replace them with AddAction and AddAxis. */
 void UWorld::SetupKeys() {
-    auto& input = FProjectInput::Get();
-    inputRevision = input.Revision;
-    input.Apply();
+    FInputSettings::ClearMappings();
     keys.ClearBindings();
+    keys.AddAction("Jump", {EKeys::SpaceBar});
+    keys.AddAction("Sprint", {EKeys::Shift});
+    keys.AddAction("Fire", {EKeys::LeftMouseButton});
+    keys.AddAction("Use", {EKeys::E});
+    keys.AddAxis("MoveForward", {{EKeys::W, 1.f}, {EKeys::S, -1.f}, {EKeys::Up, 1.f}, {EKeys::Down, -1.f}});
+    keys.AddAxis("MoveRight", {{EKeys::D, 1.f}, {EKeys::A, -1.f}, {EKeys::Right, 1.f}, {EKeys::Left, -1.f}});
+    keys.AddAxis("Turn", {{EKeys::MouseX, 1.f}});
+    keys.AddAxis("LookUp", {{EKeys::MouseY, 1.f}});
+    keys.AddAxis("Zoom", {{EKeys::MouseWheelAxis, 1.f}});
     keys.BindMouseWheel([this](int32_t movement) { wheel += float(movement) / 120; });
-    for (const auto& function : input.Functions) {
-        const auto chord = ParseInputChord(function.Key);
-        if (!chord.Key.IsValid() || function.Function.empty()) continue;
-        const bool plain = !chord.bShift && !chord.bCtrl && !chord.bAlt;
-        for (int i = 0; i < (plain ? 8 : 1); ++i)
-            keys.BindKey(plain ? FInputChord(chord.Key, i & 1, i & 2, i & 4) : chord, function.Released ? IE_Released : IE_Pressed, [this, function] {
-                if (!CallFunction(function.ClassName, function.Function, function.Arguments)) PrintString("No running " + function.ClassName + " has a function " + function.Function, 4, FColor::Orange);
-            });
-    }
 }
 void UWorld::BindInstances() {
     for (const auto& name : bound) BPP::FHudReflection::UnbindInstance(name);
@@ -138,8 +136,6 @@ void UWorld::EndPlay() {
     UGameplayStatics::StopAllSounds();
     mouseLocked = false;
     UpdateMouse();
-    if (engine) for (const auto& texture : textures) engine->unloadTextureFromGPU(texture.second);
-    textures.clear();
     if (s_World == this) s_World = nullptr;
 }
 
@@ -148,7 +144,6 @@ void UWorld::Tick(float real, bool playing, bool focused) {
     focus = focused;
     frameArena.Reset();
     if (index) index->stale = true;
-    if (inputRevision != FProjectInput::Get().Revision) SetupKeys();
     UpdateMouse();
     const bool active = playing && !paused;
     keys.bEnabled = active && focused;
@@ -213,14 +208,6 @@ void UWorld::SetFog(float density, const FLinearColor& color, float fromHeight, 
     e.fogHeight = fromHeight;
     e.fogFalloff = std::max(0.f, falloff);
     e.fogFromSky = false;
-}
-uint32_t UWorld::LoadTexture(const std::string& file) {
-    const auto found = textures.find(file);
-    if (found != textures.end()) return found->second;
-    const auto id = engine ? engine->loadCachedTextureFromGPU("Engine/assets/texture/" + file) : UINT32_MAX;
-    if (id == UINT32_MAX) LOG_ERR("Texture " + file + " was not found in Engine/assets/texture");
-    else textures.emplace(file, id);
-    return id;
 }
 void UWorld::FixedTick(float step) {
     // A rate that is almost a whole number is one, so forces are exactly as strong as before.
@@ -329,23 +316,15 @@ AActor* UWorld::SpawnActor(const std::string& name, const FVector& location, con
     OnlyMainThread("SpawnActor");
     const auto* type = BppClassRegistry::Get().FindClass(name);
     if (!plain && (!type || !BPP::Gameplay::IsActorClass(*type))) { PrintString("SpawnActor: " + name + " is not an actor class", 5, FColor::Orange); return nullptr; }
-    // Adding selects the new object and places it at the editor camera. Both are undone.
-    const int active = scene.active;
-    std::vector<uint32_t> selected;
-    for (const auto& object : scene.objects) selected.push_back(object.data.selected);
-    if (!scene.Add(parameters.Shape)) { PrintString("The scene is full", 5, FColor::Orange); return nullptr; }
-    for (size_t i = 0; i < selected.size(); ++i) scene.objects[i].data.selected = selected[i];
-    scene.active = active;
-    const auto index = scene.objects.size() - 1;
-    auto& data = scene.objects[index].data;
-    data.selected = 0;
+    const int index = scene.Create(parameters.Shape, !parameters.Name.empty() ? parameters.Name : plain ? "Actor" : name);
+    if (index < 0) { PrintString("The scene is full", 5, FColor::Orange); return nullptr; }
+    if (!parameters.Mesh.empty()) scene.SetMeshAsset(index, parameters.Mesh);
+    auto& data = scene.objects[size_t(index)].data;
     data.position = location;
     data.rotation = rotation.Euler();
     data.scale = parameters.Scale;
-    scene.components[index].body.motion = parameters.Motion;
-    scene.names[index] = scene.Unique(!parameters.Name.empty() ? parameters.Name : plain ? "Actor" : name);
-    scene.EnsureIds();
-    auto* actor = Attach(scene.components[index].uid, plain ? std::string() : name, SIZE_MAX);
+    scene.components[size_t(index)].body.motion = parameters.Motion;
+    auto* actor = Attach(scene.components[size_t(index)].uid, plain ? std::string() : name, SIZE_MAX);
     if (!actor) return nullptr;
     if (plain) actor->bBegun = true;
     if (!parameters.Texture.empty()) actor->SetTexture(parameters.Texture);
@@ -355,28 +334,26 @@ AActor* UWorld::SpawnActor(const std::string& name, const FVector& location, con
 }
 AActor* UWorld::SpawnCopy(const AActor* original, const FVector& location, const FRotator& rotation) {
     OnlyMainThread("SpawnCopy");
-    const int from = original ? original->GetIndex() : -1;
-    if (from < 0 || scene.objects.size() >= MaxObjects) return nullptr;
-    auto object = scene.objects[size_t(from)];
-    auto component = scene.components[size_t(from)];
-    object.data.position = location;
-    object.data.rotation = rotation.Euler();
-    object.data.selected = 0;
-    object.data.radius = std::abs(object.data.radius);
-    component.hidden = false;
-    component.uid = 0;
-    component.body.sleeping = false;
+    const int index = original ? scene.Copy(original->GetIndex()) : -1;
+    if (index < 0) return nullptr;
+    auto& component = scene.components[size_t(index)];
+    scene.objects[size_t(index)].data.position = location;
+    scene.objects[size_t(index)].data.rotation = rotation.Euler();
     component.body.velocity = component.body.angularVelocity = {};
-    scene.objects.push_back(std::move(object));
-    scene.components.push_back(std::move(component));
-    scene.names.push_back(scene.Unique(scene.names[size_t(from)]));
-    scene.geometryDirty = true;
-    scene.EnsureIds();
-    const int index = int(scene.objects.size()) - 1;
+    component.group = 0;
     const auto first = actors.size();
     AttachSlots(index);
     for (size_t i = first, count = actors.size(); i < count; ++i) Start(*actors[i]);
     return ActorOf(index);
+}
+AActor* UWorld::SpawnModel(const std::string& asset, const FVector& location, const FRotator& rotation, const FVector& scale) {
+    OnlyMainThread("SpawnModel");
+    const auto parts = scene.AddModel(asset, location, rotation.Euler(), scale);
+    if (parts.empty()) { PrintString("SpawnModel: there is no model " + asset + ", or the scene is full", 5, FColor::Orange); return nullptr; }
+    // The first part leads. Moving it moves the whole model.
+    auto* first = ActorOf(parts.front());
+    for (size_t i = 1; i < parts.size(); ++i) ActorOf(parts[i])->AttachToActor(first);
+    return first;
 }
 int UWorld::CallFunction(const std::string& className, const std::string& function, const std::vector<BppValue>& arguments) {
     int count = 0;
@@ -488,12 +465,10 @@ FVector2D UWorld::GetMousePositionInView() const {
 }
 void UWorld::DeprojectMousePositionToWorld(FVector& location, FVector& direction) const {
     const auto size = GetViewportSize(), mouse = mouseLocked ? FVector2D(size.X / 2, size.Y / 2) : GetMousePositionInView();
-    const auto inverse = glm::inverse(scene.Projection(std::max(1.f, size.X) / std::max(1.f, size.Y)) * scene.View());
-    const glm::vec2 point(mouse.X / std::max(1.f, size.X) * 2 - 1, mouse.Y / std::max(1.f, size.Y) * 2 - 1);
-    const auto nearest = inverse * glm::vec4(point, 0, 1), farthest = inverse * glm::vec4(point, 1, 1);
-    const glm::vec3 a = glm::vec3(nearest) / nearest.w, b = glm::vec3(farthest) / farthest.w;
+    glm::vec3 a, b;
+    scene.Ray(mouse.X, mouse.Y, size.X, size.Y, a, b);
     location = a;
-    direction = FVector(b - a).GetSafeNormal();
+    direction = b;
 }
 AActor* UWorld::GetActorUnderCursor() {
     const auto size = GetViewportSize(), mouse = mouseLocked ? FVector2D(size.X / 2, size.Y / 2) : GetMousePositionInView();
@@ -554,11 +529,9 @@ void UWorld::UpdateMouse() {
         // A free mouse moves the view only while the right button is held.
         if (!mouseLocked && !IsInputKeyDown(EKeys::RightMouseButton)) mouseDelta = {};
     }
-    for (const auto& axis : FProjectInput::Get().Axes) {
-        float value = 0;
-        for (const auto& [key, scale] : axis.Keys) value += key == "MouseX" ? mouseDelta.X * scale : key == "MouseY" ? mouseDelta.Y * scale : key == "MouseWheel" ? turned * scale : 0;
-        FInputSettings::SetAnalogValue(axis.Name, value);
-    }
+    FInputSettings::SetKeyValue(EKeys::MouseX, mouseDelta.X);
+    FInputSettings::SetKeyValue(EKeys::MouseY, mouseDelta.Y);
+    FInputSettings::SetKeyValue(EKeys::MouseWheelAxis, turned);
 }
 
 // ---- Messages and shapes ---------------------------------------------------
@@ -617,17 +590,17 @@ namespace {
 std::string SlotFile(const std::string& slot) {
     std::string name;
     for (const char c : slot) name += std::string("\\/:*?\"<>|").find(c) == std::string::npos ? c : '_';
-    return "Engine/Saved/" + (name.empty() ? std::string("Save") : name) + ".json";
+    return FProject::Get().Saved((name.empty() ? std::string("Save") : name) + ".json");
 }
 }
 bool UGameplayStatics::SaveGameToSlot(const FJson& data, const std::string& slot) {
     std::error_code error;
-    std::filesystem::create_directories("Engine/Saved", error);
+    std::filesystem::create_directories(std::filesystem::u8path(FProject::Get().Saved()), error);
     return data.Save(SlotFile(slot));
 }
 bool UGameplayStatics::LoadGameFromSlot(FJson& data, const std::string& slot) { return DoesSaveGameExist(slot) && FJson::Load(SlotFile(slot), data); }
-bool UGameplayStatics::DoesSaveGameExist(const std::string& slot) { std::error_code error; return std::filesystem::exists(SlotFile(slot), error); }
-bool UGameplayStatics::DeleteGameInSlot(const std::string& slot) { std::error_code error; return std::filesystem::remove(SlotFile(slot), error); }
+bool UGameplayStatics::DoesSaveGameExist(const std::string& slot) { std::error_code error; return std::filesystem::exists(std::filesystem::u8path(SlotFile(slot)), error); }
+bool UGameplayStatics::DeleteGameInSlot(const std::string& slot) { std::error_code error; return std::filesystem::remove(std::filesystem::u8path(SlotFile(slot)), error); }
 FJson UGameplayStatics::SaveProperties(const BppScript& script) {
     auto data = FJson::Object();
     if (script.Class) for (const auto& property : script.Class->Properties) {
