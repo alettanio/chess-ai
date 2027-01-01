@@ -15,14 +15,15 @@ void BuildLivePage(HudBuilder& b) {
         if (n.type == WidgetType::RetainerBox || n.type == WidgetType::InvalidationBox) record.TypeMarker = WidgetTypeToMarker(WidgetType::CanvasPanel);
         records.push_back(std::move(record));
     }
-    auto live = BPP::CreateWidget(records);
+    auto live = GEditor.DesignTree(records);
     auto* content = live->WidgetTree->RootWidget;
     auto screen = std::make_unique<BPP::SizeBox>();
     screen->SetOwnsChildren(false);
-    screen->WidthOverride = kDesignWidth;
-    screen->HeightOverride = kDesignHeight;
+    screen->WidthOverride = GEditor.layoutSize.X;
+    screen->HeightOverride = GEditor.layoutSize.Y;
     screen->AddChild(content);
-    const auto frame = GEditor.DesignToScreenRect({0, 0, kDesignWidth, kDesignHeight});
+    const auto frame = GEditor.DesignToScreenRect({0, 0, GEditor.layoutSize.X, GEditor.layoutSize.Y});
+    if(GEditor.OnScreen())b.RectOutline(frame,1,UiCol(53,195,182),45);
     auto* camera = b.Add<BPP::ScaleBox>(frame, 0);
     camera->SetOwnsChildren(false);
     camera->Stretch = BPP::EStretch::UserSpecified;
@@ -45,14 +46,15 @@ void BuildCanvasOverlay(HudBuilder& b) {
         if (GEditor.IsSelected(n.id)) b.RectOutline({r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2}, 2, n.locked ? UiCol(222, 146, 52) : BPP::FLinearColor{0.28f, 0.72f, 1.0f, 1.0f}, 80);
         else if (CanHaveChildren(n.type) && n.type != WidgetType::Button && n.type != WidgetType::CheckBox) b.RectOutline(r, 1, UiCol(62, 157, 157, 0.55f), 60);
     }
-    if (GEditor.gridSize > 0 && GEditor.gridSize * GEditor.camZoom >= 5) {
-        const float step = GEditor.gridSize;
-        const auto from = GEditor.ScreenToDesign(workspace.X, workspace.Y), to = GEditor.ScreenToDesign(workspace.X + workspace.Width, workspace.Y + workspace.Height);
-        const auto top = GEditor.DesignToScreen({0, 0}), end = GEditor.DesignToScreen({kDesignWidth, kDesignHeight});
-        for (float x = std::max(0.0f, std::ceil(from.X / step) * step); x <= std::min(kDesignWidth, to.X); x += step)
-            b.RectFill({GEditor.DesignToScreen({x, 0}).X, top.Y, 1, end.Y - top.Y}, UiCol(120, 140, 160, 0.10f), 50);
-        for (float y = std::max(0.0f, std::ceil(from.Y / step) * step); y <= std::min(kDesignHeight, to.Y); y += step)
-            b.RectFill({top.X, GEditor.DesignToScreen({0, y}).Y, end.X - top.X, 1}, UiCol(120, 140, 160, 0.10f), 50);
+    if (GEditor.gridSize > 0 && GEditor.camZoom>0) {
+        float step = GEditor.gridSize*GEditor.camZoom;
+        while(step<5) step*=2;
+        const auto origin=GEditor.DesignToScreen({0,0});
+        const auto first=[step](float value,float edge){return edge+std::fmod(std::fmod(value-edge,step)+step,step);};
+        for(float x=first(origin.X,workspace.X);x<workspace.X+workspace.Width;x+=step)
+            b.RectFill({x,workspace.Y,1,workspace.Height},UiCol(120,140,160,0.14f),50);
+        for(float y=first(origin.Y,workspace.Y);y<workspace.Y+workspace.Height;y+=step)
+            b.RectFill({workspace.X,y,workspace.Width,1},UiCol(120,140,160,0.14f),50);
     }
     if (const auto* n = GEditor.ResizableNode()) {
         const auto r = GEditor.DesignToScreenRect(n->designRect);
@@ -82,6 +84,55 @@ void BuildCanvasOverlay(HudBuilder& b) {
         b.RectFill(r, UiCol(72, 160, 240, 0.12f), 92);
         b.RectOutline(r, 1, UiCol(72, 160, 240), 93);
     }
+}
+
+// Preview settings change only the designer geometry, never the saved anchors.
+void BuildSizeControls(HudBuilder& b,const FRect& ws){
+    using Mode=EditorState::SizeMode;
+    static constexpr const char* labels[]={"Fill screen","Custom","Custom on screen","Desired","Desired on screen"};
+    auto& e=GEditor;
+    const auto view=std::as_const(e).View();
+    const bool custom=e.CustomMode(), screen=e.OnScreen()||view.mode==Mode::Fill;
+    const float x=ws.X+ws.Width-172,y=ws.Y+8;
+    const FRect box{x,y,164,float(30+24*(int(custom)+int(screen)))};
+    b.currentPanelIdx=b.BeginHitPanel(box,330);
+    b.RectFill(box,UiCol(24,30,40),320);
+    b.RectOutline(box,1,UiCol(62,80,94),321);
+    if(e.sizeHelp && !e.menuOpen && e.paletteDrag<0){
+        const float tx=x+164-278,ty=y+box.Height+4;
+        b.RectFill({tx,ty,278,44},UiCol(17,21,29),351);
+        b.Label({tx+8,ty+5,264,17},"Dostosowuje sposób wypełniania wybranego",11,UiCol(223,232,241),352);
+        b.Label({tx+8,ty+22,264,17},"rozmiaru ekranu zawartością widżetów.",11,UiCol(223,232,241),352);
+    }
+    b.UiButton(e.SizeButton(),std::string(labels[int(view.mode)])+"   v",UiCol(30,93,105),322,[x,y]{
+        std::vector<ContextMenuItem> items;
+        for(int i=0;i<5;++i)items.push_back(GEditor.Command(labels[i],int(std::as_const(GEditor).View().mode)==i?"On":"",[i]{GEditor.SetPreviewSize(Mode(i));}));
+        GEditor.OpenMenu(std::move(items),x-6,y+28);
+    },12,true);
+    float row=y+28;
+    auto sizeRow=[&](bool isScreen){
+        const auto size=isScreen?view.screen:view.custom;
+        b.Label({x+7,row+3,50,18},isScreen?"Screen":"Widget",11,UiCol(166,187,203),322);
+        for(int axis=0;axis<2;++axis){
+            const auto key=std::string(isScreen?"screen":"widget")+std::to_string(axis);
+            auto text=std::to_string(int(axis?size.Y:size.X));
+            const bool editing=e.activeEditKey==key;
+            b.UiButton({x+54+55*axis,row,50,20},editing?e.EditDisplay(6):text,editing?UiCol(31,82,110):UiCol(42,51,65),322,[key,text,isScreen,axis]{
+                GEditor.StartInlineEdit(key,text,true,[isScreen,axis](const std::string& input){
+                    auto& target=isScreen?GEditor.View().screen:GEditor.View().custom;
+                    char* end=nullptr;
+                    const long v=std::strtol(input.c_str(),&end,10);
+                    if(input.empty() || *end || v<1 || v>16384)return;
+                    (axis?target.Y:target.X)=float(v);
+                    GEditor.SetPreviewSize(GEditor.View().mode);
+                });
+            },11,true);
+        }
+        row+=24;
+    };
+    if(screen)sizeRow(true);
+    if(custom)sizeRow(false);
+    b.currentPanelIdx=-1;
 }
 
 void BuildContextMenu(HudBuilder& b) {
@@ -164,15 +215,17 @@ void BuildPicker(HudBuilder& b) {
     b.currentPanelIdx = -1;
 }
 
-struct ToolbarButton { const char* text; float width; std::function<void(const FRect&)> run; bool on = false; };
+struct ToolbarButton { std::string text; float width; std::function<void(const FRect&)> run; bool on = false; };
 std::vector<ToolbarButton> ToolbarButtons() {
-    auto grid = [] {
-        static constexpr float sizes[] = {0, 8, 16, 32};
-        size_t next = 0;
-        for (size_t i = 0; i < 4; ++i) if (GEditor.gridSize == sizes[i]) next = (i + 1) % 4;
-        GEditor.gridSize = sizes[next];
-        GEditor.statusMessage = sizes[next] > 0 ? "Grid " + FormatFloat(sizes[next]) : "Grid off";
-        GEditor.hudDirty = true;
+    auto grid = [](const FRect& r) {
+        std::vector<ContextMenuItem> items;
+        for(int size:{0,1,2,4,8,16,24,32,64})
+            items.push_back(GEditor.Command(size?std::to_string(size)+" px":"Off",size==GEditor.gridSize?"On":"",[size]{
+                GEditor.gridSize=float(size);
+                GEditor.hudDirty=true;
+                if(GEditor.writeCode)GEditor.RememberFile(GEditor.filePath);
+            }));
+        GEditor.OpenMenu(std::move(items),r.X,r.Y+r.Height);
     };
     return {
         {"File", 42, [](const FRect& r) { GEditor.OpenMenu(GEditor.FileMenu(), r.X, r.Y + r.Height); }},
@@ -180,7 +233,7 @@ std::vector<ToolbarButton> ToolbarButtons() {
         {"Redo", 44, [](const FRect&) { GEditor.History(true); }},
         {"Align", 44, [](const FRect& r) { GEditor.OpenMenu(GEditor.AlignmentMenu(), r.X, r.Y + r.Height); }},
         {"Snap", 42, [](const FRect&) { GEditor.snapping = !GEditor.snapping; GEditor.hudDirty = true; }, GEditor.snapping},
-        {"Grid", 40, [grid](const FRect&) { grid(); }, GEditor.gridSize > 0},
+        {"Grid "+(GEditor.gridSize>0?FormatFloat(GEditor.gridSize):std::string("off")), 62, grid, GEditor.gridSize > 0},
         {"Fit", 34, [](const FRect&) { GEditor.ZoomToFit(); }},
         {"Preview F5", 76, [](const FRect&) { GEditor.previewRequested = true; }},
     };

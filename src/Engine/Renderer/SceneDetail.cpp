@@ -1,5 +1,6 @@
 // Everything that adapts the scene to what can be seen: texture levels, occlusion and quick changes of single meshes.
 #include "Engine/Engine.hpp"
+#include "Engine/Materials/MaterialLibrary.hpp"
 #include "Core/Core.h"
 #include "Core/Systems/Console.hpp"
 #include <algorithm>
@@ -11,6 +12,7 @@
 namespace {
 TConsoleVariable<bool> CVarStreaming("r.TextureStreaming", true, "Keep only those sizes of a texture in memory that can be seen", ConsoleSave);
 TConsoleVariable<int> CVarBudget("r.TextureBudgetMB", 512, "Graphics memory for textures. All of them become smaller when it is not enough", ConsoleSave, 8, 16384);
+TConsoleVariable<bool> CVarAutoBudget("r.AutoTextureBudget", true, "Textures take less than r.TextureBudgetMB when Windows gives this program less graphics memory", ConsoleSave);
 TConsoleVariable<float> CVarBias("r.TextureBias", 0.f, "1 halves the size of all textures, negative values make distant ones sharper", ConsoleSave, -2, 6);
 TConsoleVariable<int> CVarMaxSize("r.MaxTextureSize", 0, "Largest side of a texture in pixels. 0 means no limit", ConsoleSave, 0, 16384);
 TConsoleVariable<int> CVarAnisotropy("r.Anisotropy", 16, "Sharpness of textures on surfaces seen from the side, 1 to 16", ConsoleSave, 1, 16);
@@ -41,7 +43,7 @@ void BppEngine::createTextureSampler() {
     if (vkCreateSampler(device, &samplerInfo, nullptr, &textureSampler) != VK_SUCCESS) LOG_ERR("failed to create texture sampler!");
 }
 
-uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath) { return textures.Load(filepath); }
+uint32_t BppEngine::loadCachedTextureFromGPU(const std::string& filepath, bool numbers) { return textures.Load(filepath, numbers); }
 
 void BppEngine::unloadTextureFromGPU(uint32_t textureID) {
     if (!textures.Release(textureID, frameCounter)) imageHeap.retire(textureID, frameCounter);
@@ -81,7 +83,7 @@ void BppEngine::updateTextures(VkCommandBuffer commands, uint32_t frame) {
     textures.BeginRequests();
     if (lastView.pixelsPerUnit > 0) for (size_t i = 0; i < objbuffers.objectData.size(); ++i) {
         const auto& object = objbuffers.objectData[i];
-        if (object.texturePair == UINT32_MAX || object.radius < 0) continue;
+        if (object.radius < 0) continue;
         const auto scale = glm::abs(object.scale);
         const float size = std::max({scale.x, scale.y, scale.z}), radius = object.radius * size;
         const float distance = lastView.camera.w > .5f ? std::max(glm::length(glm::vec3(lastView.camera) - object.position) - radius, .05f) : 1.f;
@@ -89,10 +91,24 @@ void BppEngine::updateTextures(VkCommandBuffer commands, uint32_t frame) {
         bool visible = true;
         for (const auto& plane : lastView.planes) visible = visible && glm::dot(glm::vec3(plane), object.position) + plane.w >= -radius;
         // Objects beside the picture may appear at any moment, so they keep a smaller version.
-        textures.Request(object.texturePair & 0xFFFF, lastView.pixelsPerUnit / distance * size / density * (visible ? 1.f : .25f));
+        const float pixels = lastView.pixelsPerUnit / distance * size / density * (visible ? 1.f : .25f);
+        if (object.texturePair != UINT32_MAX) textures.Request(object.texturePair & 0xFFFF, pixels);
+        if (i < objbuffers.materials.size()) for (size_t map = 0; map < MaterialMapCount; ++map) if (const auto id = objbuffers.materials[i].MapTexture(EMaterialMap(map)); id != UINT32_MAX) textures.Request(id, pixels);
     }
+    for (const auto& lamp : lamps) if (lamp.picture != UINT32_MAX) textures.Request(lamp.picture, 512);
+    if (skyPicture != UINT32_MAX) textures.Request(skyPicture, 2048);
+    if (objbuffers.graphs || preview.active) for (const auto id : FMaterialLibrary::Get().Textures()) textures.Request(id, 1024);
     FTextureSettings settings;
     settings.BudgetBytes = double(*CVarBudget) * 1024 * 1024;
+    if (*CVarAutoBudget && features.memoryBudget) {
+        // Asking the driver takes some time, and other programs do not change every frame.
+        if (frameCounter % 60 == 1) {
+            const auto [used, allowed] = memoryUse();
+            const double reserve = double(allowed) * .08, rest = double(allowed) - reserve - (double(used) - double(textures.Stats().ResidentBytes));
+            textureRoom = allowed ? std::max(rest, 32. * 1024 * 1024) : 0;
+        }
+        if (textureRoom > 0) settings.BudgetBytes = std::min(settings.BudgetBytes, textureRoom);
+    }
     settings.Bias = *CVarBias;
     settings.MaxSize = uint32_t(*CVarMaxSize);
     settings.bStreaming = *CVarStreaming;
@@ -125,14 +141,21 @@ void BppEngine::requestInterfaceTextures() {
 
 void BppEngine::markTranslucent(std::vector<ObjectData>& objects) {
     hasTranslucent = false;
+    objbuffers.special = objbuffers.masked = objbuffers.maps = objbuffers.graphs = false;
     for (size_t i = 0; i < objects.size(); ++i) {
         auto& object = objects[i];
-        const bool clear = i < objbuffers.materials.size() && objbuffers.materials[i].color.w < .999f;
-        if (object.texturePair == UINT32_MAX && !clear) continue;
-        object.texturePair &= 0xFFFF;
-        if (!clear && (object.texturePair == 0xFFFF || !textures.IsTranslucent(object.texturePair))) continue;
-        object.texturePair |= 0x80000000u;
-        hasTranslucent = true;
+        static const ObjectMaterial usual;
+        const auto& material = i < objbuffers.materials.size() ? objbuffers.materials[i] : usual;
+        const bool holes = material.flags & MaterialMasked, special = material.flags & (MaterialMasked | MaterialTwoSided);
+        const uint32_t texture = object.texturePair & 0xFFFF;
+        objbuffers.graphs |= material.graph != 0;
+        // The opacity of a graph is not known here, so its material says how it is drawn.
+        const bool clear = material.graph ? !holes && material.flags & MaterialTranslucent : !holes && (material.color.w < .999f || material.HasMap(EMaterialMap::Opacity) || (texture != 0xFFFF && textures.IsTranslucent(texture)));
+        object.texturePair = !clear && !special && texture == 0xFFFF ? UINT32_MAX : texture | (clear ? 0x80000000u : 0) | (special ? 0x40000000u : 0);
+        hasTranslucent |= clear;
+        objbuffers.special |= special;
+        objbuffers.masked |= holes;
+        objbuffers.maps |= material.clearCoat > 0 || std::any_of(material.maps.begin(), material.maps.end(), [](uint16_t map) { return map != NoMaterialMap; });
     }
 }
 
@@ -199,12 +222,17 @@ void BppEngine::addConsoleCommands() {
         FConsole::Get().Print(text);
         for (const auto& line : textures.Describe()) FConsole::Get().Print(line);
     });
+    FConsole::Get().Command("r.Quality", "Set all values of the picture for a slow or a fast card: 0 low, 1 medium, 2 high, 3 ultra", [](const FConsole::FArguments& arguments) {
+        if (!arguments.empty()) ApplyQuality(std::atoi(arguments[0].c_str()));
+        FConsole::Get().Print("Quality " + std::to_string(CurrentQuality()) + (CurrentQuality() < 0 ? ", own values" : ""));
+    });
     FConsole::Get().Command("r.Stats", "Objects, triangles, levels of detail and memory of the last frames", [this](const FConsole::FArguments&) {
         const auto& s = sceneStats;
         char text[240];
         std::snprintf(text, sizeof text, "%u of %u objects drawn, %u hidden by others, %llu of %llu triangles, occlusion test %s", s.visible, s.objects, s.hidden,
                       static_cast<unsigned long long>(s.triangles), static_cast<unsigned long long>(s.fullTriangles), occlusion.IsActive() ? "on" : "off");
         FConsole::Get().Print(text);
+        for (const auto& line : describeDevice()) FConsole::Get().Print(line);
         std::string levels = "Objects per level of detail:";
         for (const auto count : s.lods) levels += " " + std::to_string(count);
         FConsole::Get().Print(levels);
@@ -213,4 +241,4 @@ void BppEngine::addConsoleCommands() {
         FConsole::Get().Print(text);
     });
 }
-void BppEngine::removeConsoleCommands() { for (const char* name : {"r.Textures", "r.Stats"}) FConsole::Get().RemoveCommand(name); }
+void BppEngine::removeConsoleCommands() { for (const char* name : {"r.Textures", "r.Stats", "r.Quality"}) FConsole::Get().RemoveCommand(name); }

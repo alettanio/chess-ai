@@ -21,6 +21,8 @@ static_assert(sizeof(OverlayShape) == 48, "OverlayShape must match the attribute
 /** @brief Shapes are uploaded only when they change. Moving the camera costs one matrix. */
 class BPP_ENGINE FSceneOverlay {
 public:
+    /** Color outputs of the pass, see FSceneTargets::Attachments. */
+    uint32_t attachments = 1;
     /** Later shapes cover earlier ones. */
     std::vector<OverlayShape> shapes;
     /** Combined projection, view and model matrix. Moved a little towards the camera, so shapes win against their own surface. */

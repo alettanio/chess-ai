@@ -8,13 +8,13 @@
 #include <unordered_map>
 
 namespace BPP::SceneEditor {
-namespace {
-uint64_t Key(uint32_t a, uint32_t b) { return uint64_t(std::min(a, b)) << 32 | std::max(a, b); }
 uint32_t PackNormal(glm::vec3 n) {
     const auto pack = [](float v) { return uint32_t(std::clamp((v * .5f + .5f) * 1023.f + .5f, 0.f, 1023.f)); };
     return pack(n.x) | pack(n.y) << 10 | pack(n.z) << 20 | 3u << 30;
 }
 glm::vec3 UnpackNormal(uint32_t n) { return glm::vec3(n & 1023u, n >> 10 & 1023u, n >> 20 & 1023u) / 1023.f * 2.f - 1.f; }
+namespace {
+uint64_t Key(uint32_t a, uint32_t b) { return uint64_t(std::min(a, b)) << 32 | std::max(a, b); }
 glm::vec2 UnpackUv(hvec2 uv) { return glm::unpackHalf2x16(uint32_t(uv.x) | uint32_t(uv.y) << 16); }
 glm::vec3 Newell(const std::vector<glm::vec3>& p) {
     glm::vec3 n(0);
@@ -179,17 +179,17 @@ std::vector<uint32_t> TriangulatePolygon(const std::vector<glm::vec3>& p) {
 }
 
 // ---- Conversion ------------------------------------------------------------
-EditMesh EditMesh::FromTriangles(const std::vector<Vertex>& source, const std::vector<uint16_t>& indices) {
+EditMesh EditMesh::FromTriangles(const std::vector<Vertex>& source, const std::vector<uint32_t>& indices) {
     EditMesh mesh;
     std::vector<glm::vec3> positions(source.size());
     float extent = 0;
     for (size_t i = 0; i < source.size(); ++i) { positions[i] = source[i].pos; extent = std::max(extent, glm::length(source[i].pos)); }
     const auto weld = WeldPositions(positions, extent * 1e-5f);
     std::vector<uint32_t> id(source.size(), NoIndex);
-    std::vector<std::array<uint16_t, 3>> triangles;
+    std::vector<std::array<uint32_t, 3>> triangles;
     std::map<std::array<uint32_t, 3>, int> sides;
     for (size_t t = 0; t + 2 < indices.size(); t += 3) {
-        const std::array<uint16_t, 3> i{indices[t], indices[t + 1], indices[t + 2]};
+        const std::array<uint32_t, 3> i{indices[t], indices[t + 1], indices[t + 2]};
         if (i[0] >= source.size() || i[1] >= source.size() || i[2] >= source.size()) continue;
         std::array<uint32_t, 3> v{weld[i[0]], weld[i[1]], weld[i[2]]};
         if (v[0] == v[1] || v[1] == v[2] || v[2] == v[0]) continue;
@@ -242,7 +242,7 @@ std::vector<EditTriangle> EditMesh::Triangulate() const {
     }
     return result;
 }
-bool EditMesh::ToTriangles(std::vector<Vertex>& outVertices, std::vector<uint16_t>& outIndices) const {
+bool EditMesh::ToTriangles(std::vector<Vertex>& outVertices, std::vector<uint32_t>& outIndices) const {
     std::vector<glm::vec3> flat(faces.size()), round(vertices.size(), glm::vec3(0));
     for (uint32_t f = 0; f < faces.size(); ++f) {
         flat[f] = Unit(AreaVector(f));
@@ -272,10 +272,10 @@ bool EditMesh::ToTriangles(std::vector<Vertex>& outVertices, std::vector<uint16_
         }
         cornerVertex[c] = at;
     }
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     const bool both = twoSided && !Closed();
     for (const auto& t : Triangulate()) {
-        const uint16_t a = uint16_t(cornerVertex[t.corner[0]]), b = uint16_t(cornerVertex[t.corner[1]]), c = uint16_t(cornerVertex[t.corner[2]]);
+        const uint32_t a = uint32_t(cornerVertex[t.corner[0]]), b = uint32_t(cornerVertex[t.corner[1]]), c = uint32_t(cornerVertex[t.corner[2]]);
         indices.insert(indices.end(), {a, b, c});
         if (both) indices.insert(indices.end(), {c, b, a});
     }

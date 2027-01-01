@@ -1,4 +1,7 @@
 #include "Runtime/GameSession.hpp"
+#include "Gameplay/ModuleStamp.hpp"
+#include "SceneEditor/Bodies.hpp"
+#include "SceneEditor/Navigation.hpp"
 #include "Core/Files.hpp"
 #include "Core/Project.hpp"
 #include "Core/Systems/Console.hpp"
@@ -120,6 +123,10 @@ FGameSession::~FGameSession() {
 // ---- Module ----------------------------------------------------------------
 void FGameSession::Open(bool allow) {
     std::error_code error;
+    // Names of the layers and the profiles of the project. Without the file the usual ones stay.
+    if (const auto file = FProject::Get().Config("Physics.json"); fs::exists(fs::u8path(file), error)) FCollisionProfiles::Get().Load(file);
+    // Kinds of ground and the size of characters for navigation.
+    FNavigationConfig::Get().Load(FProject::Get().Config("Navigation.json"));
     allowBuild = allow && fs::exists("BppBuildTool.exe", error);
     // DLLs of others that the game uses stand beside its own.
     SetDllDirectoryW(fs::absolute(Module()).parent_path().c_str());
@@ -131,8 +138,22 @@ void FGameSession::Open(bool allow) {
         if (extension != ".cpp" && extension != ".hpp" && extension != ".h") return;
         changed = true;
     });
-    if (allowBuild) Build();
-    else LoadModule();
+    if (allowBuild) { Build(); return; }
+    // Scripts of an older engine would crash. The player makes them again before it starts.
+    if (const auto file = Module(); fs::exists(file, error) && !Fits(file) && fs::exists("BppBuildTool.exe", error)) {
+        LOG_OUT("The scripts are built again for this version of the engine", true);
+        if (RunHidden(ScriptBuildCommand(), output)) LOG_ERR("Scripts: " + output);
+    }
+    LoadModule();
+}
+bool FGameSession::Fits(const fs::path& file) {
+    // Only the file is mapped. None of its code runs.
+    const auto library = LoadLibraryExW(fs::absolute(file).c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    if (!library) return false;
+    const auto* stamp = reinterpret_cast<const uint64_t*>(reinterpret_cast<const void*>(GetProcAddress(library, "BppModuleStamp")));
+    const bool fits = stamp && *stamp == BppDetail::MakeModuleStamp();
+    FreeLibrary(library);
+    return fits;
 }
 void FGameSession::Build() {
     if (building) { changedSince = true; return; }
@@ -200,6 +221,13 @@ bool FGameSession::LoadModule() {
     std::error_code error;
     const auto file = Module();
     if (!fs::exists(file, error)) return false;
+    if (!Fits(file)) {
+        problem = "The scripts of this game were built for another version of the engine. Open the project in the editor to build them again";
+        LOG_ERR(problem);
+        if (Notify) Notify(problem, ENotification::Error);
+        return false;
+    }
+    problem.clear();
     auto copy = file;
     // The editor loads a copy, so the compiler can replace the file at any time. A finished game does not change.
     if (!FProject::Get().IsPackaged()) {
@@ -252,6 +280,7 @@ void FGameSession::Start() {
     camera = scene.camera;
     Focus = true;
     world = std::make_unique<UWorld>(scene, &engine);
+    if (EditorView) world->UseEditorView();
     overlay = std::make_unique<GameOverlay>();
     const auto view = engine.editorViewport;
     BPP::Viewport::Get().SetGameArea({float(view.offset.x), float(view.offset.y), float(view.extent.width), float(view.extent.height)});
@@ -272,7 +301,7 @@ void FGameSession::Stop() {
     engine.overlay.Clear();
 }
 void FGameSession::ChangeLevel(const std::string& name) {
-    world->EndPlay();
+    world->EndPlay(false);
     overlay.reset();
     world.reset();
     BPP::Viewport::Get().ClearGame();

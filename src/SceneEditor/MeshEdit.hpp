@@ -14,8 +14,13 @@
 namespace BPP::SceneEditor {
 enum class ESelect : uint8_t { Vertex, Edge, Face };
 constexpr uint32_t NoIndex = UINT32_MAX;
+/** @brief Normal as Vertex stores it. */
+BPP_SCENE_EDITOR uint32_t PackNormal(glm::vec3 normal);
+BPP_SCENE_EDITOR glm::vec3 UnpackNormal(uint32_t normal);
 /** Objects use 16 bit indices. */
-constexpr size_t MaxMeshVertices = 65535;
+constexpr size_t MaxMeshVertices = 500000;
+/** The result of modifiers is calculated again while options change, so it stays smaller. */
+constexpr size_t MaxModifiedVertices = 65535;
 
 struct EditVertex { glm::vec3 pos{0}; bool selected = false; };
 struct EditCorner { uint32_t vertex = 0; glm::vec2 uv{0}; };
@@ -48,9 +53,9 @@ public:
 
     // ---- Conversion --------------------------------------------------------
     /** @brief Weld equal positions and join coplanar triangles to quads and flat fans to polygons. */
-    static EditMesh FromTriangles(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices);
-    /** @brief Make triangles with normals. False if more than 65535 vertices would be needed; the vectors stay unchanged. */
-    bool ToTriangles(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices) const;
+    static EditMesh FromTriangles(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
+    /** @brief Make triangles with normals. False if more than MaxMeshVertices would be needed; the vectors stay unchanged. */
+    bool ToTriangles(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const;
     std::vector<EditTriangle> Triangulate() const;
     /** @brief Find edges again after faces changed. Selected edges stay selected. */
     void Connect();
@@ -108,6 +113,8 @@ public:
     void Apply(const EditMesh& base, const MeshOffset& offset, float amount);
     /** @brief Cut a strip of quads. slide -1 to 1 moves the cuts to the ends of the edge. */
     bool LoopCut(uint32_t edge, int cuts = 1, float slide = 0);
+    /** @brief Lines that LoopCut would make, as pairs of points. Empty when the edge has no quad beside it. */
+    std::vector<glm::vec3> LoopCutLines(uint32_t edge, int cuts) const;
     bool Subdivide();
     bool MergeAt(glm::vec3 position);
     /** @brief Join selected vertices that are closer than the distance. Returns the number of removed vertices. */
@@ -118,7 +125,13 @@ public:
     bool ConnectVertices();
     bool Delete(ESelect mode);
     /** @brief Remove elements and keep the surface closed. */
-    bool Dissolve(ESelect mode);
+    bool Dissolve(ESelect mode) { return Dissolve(mode, -1); }
+    /** @brief Join faces that lie in one plane, up to this angle in degrees. Without a selection the whole mesh is simplified. */
+    bool DissolveFlat(float degrees = 5);
+    /** @brief Remove only faces. Their edges stay as wires. */
+    bool DeleteOnlyFaces();
+    /** @brief Pull the ends of every group of connected selected edges together to one vertex. */
+    bool Collapse();
     bool Duplicate();
     /** @brief Move the selected faces to another mesh. */
     bool Separate(EditMesh& part);
@@ -146,6 +159,7 @@ private:
     void Weld(const std::vector<uint32_t>& target);
     bool ExtrudeRegion(bool individual, bool keepBottom, bool flatUv, std::vector<uint32_t>& sourceCorner);
     bool DissolveRegions(const std::vector<uint32_t>& region, size_t count);
+    bool Dissolve(ESelect mode, float flat);
     float Limit(const std::vector<glm::vec3>& rates, glm::vec3 scale) const;
 };
 

@@ -37,7 +37,12 @@ void StudioUI::MapEditCommands() {
 
     map("Object.Menu", "Object", "Object menu", "Q", false, &StudioUI::OpenObjectMenu);
     map("Object.Join", "Object", "Join meshes to the active one", "Ctrl+J", false, &StudioUI::JoinObjects);
-    map("Object.Apply", "Object", "Apply rotation and scale", "Ctrl+A", false, &StudioUI::ApplyTransform);
+    map("Object.ApplyMenu", "Object", "Apply menu", "Ctrl+A", false, &StudioUI::OpenApplyMenu);
+    map("Object.Apply", "Object", "Apply rotation and scale", "Ctrl+Shift+A", false, &StudioUI::ApplyTransform);
+    map("Object.ApplyLocation", "Object", "Apply location", "", false, &StudioUI::ApplyLocation);
+    map("Object.ApplyRotation", "Object", "Apply rotation", "", false, &StudioUI::ApplyRotation);
+    map("Object.ApplyScale", "Object", "Apply scale", "", false, &StudioUI::ApplyScale);
+    map("Object.ApplyAll", "Object", "Apply all transforms", "", false, &StudioUI::ApplyAllTransforms);
     map("Object.Origin", "Object", "Origin to the middle", "Ctrl+Shift+C", false, &StudioUI::OriginToGeometry);
     map("Object.Array", "Object", "Copies in a row", "Shift+R", false, &StudioUI::ArrayTool);
     map("Object.Drop", "Object", "Drop to the surface below", "End", false, &StudioUI::DropToFloor);
@@ -67,11 +72,24 @@ void StudioUI::MapEditCommands() {
     map("Mesh.Fill", group, "Fill or make a face", "F", true, &StudioUI::FillFaces);
     map("Mesh.Connect", group, "Connect vertices", "J", true, &StudioUI::ConnectVertices);
     map("Mesh.Delete", group, "Delete menu", "X", true, &StudioUI::ToggleDeleteMenu);
+    map("Mesh.DeleteKey", group, "Delete menu (second key)", "Delete", true, &StudioUI::ToggleDeleteMenu);
     map("Mesh.Dissolve", group, "Dissolve", "Ctrl+X", true, &StudioUI::DissolveSelection);
+    map("Mesh.DeleteVertices", group, "Delete vertices", "", true, &StudioUI::DeleteVertices);
+    map("Mesh.DeleteEdges", group, "Delete edges", "", true, &StudioUI::DeleteEdges);
+    map("Mesh.DeleteFaces", group, "Delete faces", "", true, &StudioUI::DeleteFaces);
+    map("Mesh.DeleteOnlyFaces", group, "Delete only faces", "", true, &StudioUI::DeleteOnlyFaces);
+    map("Mesh.DissolveVertices", group, "Dissolve vertices", "", true, &StudioUI::DissolveVertices);
+    map("Mesh.DissolveEdges", group, "Dissolve edges", "", true, &StudioUI::DissolveEdges);
+    map("Mesh.DissolveFaces", group, "Dissolve faces", "", true, &StudioUI::DissolveFaces);
+    map("Mesh.DissolveFlat", group, "Dissolve flat places (limited dissolve)", "", true, &StudioUI::DissolveFlat);
+    map("Mesh.Collapse", group, "Collapse edges", "", true, &StudioUI::CollapseEdges);
+    map("Mesh.VertexMenu", group, "Vertex menu", "Ctrl+V", true, &StudioUI::OpenVertexMenu);
+    map("Mesh.EdgeMenu", group, "Edge menu", "Ctrl+E", true, &StudioUI::OpenEdgeMenu);
+    map("Mesh.FaceMenu", group, "Face menu", "Ctrl+F", true, &StudioUI::OpenFaceMenu);
     map("Mesh.Recalculate", group, "Recalculate normals", "Shift+N", true, &StudioUI::RecalculateNormals);
     map("Mesh.Flip", group, "Flip normals", "Alt+N", true, &StudioUI::FlipNormals);
-    map("Mesh.Smooth", group, "Shade smooth", "", true, &StudioUI::ShadeSmooth);
-    map("Mesh.Flat", group, "Shade flat", "", true, &StudioUI::ShadeFlat);
+    map("Mesh.Smooth", group, "Shade smooth", "Ctrl+Shift+H", true, &StudioUI::ShadeSmooth);
+    map("Mesh.Flat", group, "Shade flat", "Ctrl+Alt+H", true, &StudioUI::ShadeFlat);
     map("Mesh.Proportional", group, "Proportional editing", "O", true, &StudioUI::ToggleProportional, [this] { return edit.proportional; });
     map("Mesh.XRay", group, "X-ray", "Alt+Z", true, &StudioUI::ToggleXRay, [this] { return edit.xray; });
     map("Mesh.Linked", group, "Select all connected", "Ctrl+L", true, &StudioUI::SelectLinked);
@@ -124,6 +142,7 @@ void StudioUI::UpdateOverlay() {
         return;
     }
     shapeRevision = 0;
+    shownTools.clear();
     if (overlayRevision != edit.Revision()) {
         overlayRevision = edit.Revision();
         edit.Shapes(overlay.shapes);
@@ -163,7 +182,7 @@ void StudioUI::SubdivideMesh() { EditMesh([](auto& m) { return m.Subdivide(); },
 void StudioUI::MergeCenter() { EditMesh([](auto& m) { return m.MergeAt(m.SelectionCenter()); }, "Merged", "Select at least two vertices"); }
 void StudioUI::MergeCursor() {
     // A click in the menu moved the mouse, so its place before the menu opened counts.
-    const auto point = edit.Active() ? edit.LocalPoint(menus.empty() ? LocalMouse() : menuMouse) : glm::vec3(0);
+    const auto point = edit.Active() ? edit.LocalPoint(menus.empty() && !searchAnywhere ? LocalMouse() : menuMouse) : glm::vec3(0);
     EditMesh([&](auto& m) { return m.MergeAt(point); }, "Merged", "Select at least two vertices");
 }
 void StudioUI::MergeByDistance() {
@@ -179,6 +198,12 @@ void StudioUI::DeleteVertices() { EditMesh([](auto& m) { return m.Delete(ESelect
 void StudioUI::DeleteEdges() { EditMesh([](auto& m) { return m.Delete(ESelect::Edge); }, "Edges deleted", "No edges are selected"); }
 void StudioUI::DeleteFaces() { EditMesh([](auto& m) { return m.Delete(ESelect::Face); }, "Faces deleted", "No faces are selected"); }
 void StudioUI::DissolveSelection() { const auto mode = edit.Mode(); EditMesh([&](auto& m) { return m.Dissolve(mode); }, "Dissolved", "These elements cannot be dissolved"); }
+void StudioUI::DissolveVertices() { EditMesh([](auto& m) { return m.Dissolve(ESelect::Vertex); }, "Vertices dissolved", "These vertices cannot be dissolved"); }
+void StudioUI::DissolveEdges() { EditMesh([](auto& m) { return m.Dissolve(ESelect::Edge); }, "Edges dissolved", "These edges cannot be dissolved"); }
+void StudioUI::DissolveFaces() { EditMesh([](auto& m) { return m.Dissolve(ESelect::Face); }, "Faces joined", "Select at least two faces beside each other"); }
+void StudioUI::DissolveFlat() { EditMesh([](auto& m) { return m.DissolveFlat(); }, "Flat places joined", "Nothing lies in one plane"); }
+void StudioUI::DeleteOnlyFaces() { EditMesh([](auto& m) { return m.DeleteOnlyFaces(); }, "Faces deleted, edges kept", "No faces are selected"); }
+void StudioUI::CollapseEdges() { EditMesh([](auto& m) { return m.Collapse(); }, "Edges collapsed", "Select edges that lie beside each other"); }
 void StudioUI::FlipNormals() { EditMesh([](auto& m) { return m.FlipNormals(); }, "Faces turned around", "The mesh has no faces"); }
 void StudioUI::RecalculateNormals() { EditMesh([](auto& m) { return m.RecalculateNormals(); }, "Faces look outside", "All faces look outside already"); }
 void StudioUI::ShadeSmooth() {
@@ -217,20 +242,27 @@ void StudioUI::ProjectTexture() { const auto scale = edit.Scale(); EditMesh([&](
 // ---- Menus -----------------------------------------------------------------
 void StudioUI::ToggleMenuAtMouse(const std::string& name) {
     if (menus.empty()) menuMouse = LocalMouse();
-    const auto [x, y] = GetMousePosition();
     ToggleMenu(name);
-    if (auto* menu = dynamic_cast<StudioMenu*>(FindPage(name))) { menu->RefreshCommands(); menu->PlaceAt({float(x), float(y)}); }
+    if (auto* menu = dynamic_cast<StudioMenu*>(FindPage(name))) { menu->RefreshCommands(); menu->OnRefresh(); menu->PlaceAt(UiMouse()); }
 }
 void StudioUI::ToggleMergeMenu() { if (edit.Active()) ToggleMenuAtMouse("MergeMenu"); }
 void StudioUI::ToggleDeleteMenu() { if (edit.Active()) ToggleMenuAtMouse("MeshDeleteMenu"); }
+void StudioUI::OpenVertexMenu() { if (edit.Active()) ToggleMenuAtMouse("VertexMenu"); }
+void StudioUI::OpenEdgeMenu() { if (edit.Active()) ToggleMenuAtMouse("EdgeMenu"); }
+void StudioUI::OpenFaceMenu() { if (edit.Active()) ToggleMenuAtMouse("FaceMenu"); }
+void StudioUI::OpenApplyMenu() { if (!edit.Active()) ToggleMenuAtMouse("ApplyMenu"); }
 void StudioUI::OpenEditMenu() { if (edit.Active()) ToggleMenuAtMouse("EditMenu"); }
 void StudioUI::OpenObjectMenu() { if (!edit.Active()) ToggleMenuAtMouse("ObjectMenu"); }
 
 // ---- Objects ---------------------------------------------------------------
 void StudioUI::ObjectsChanged(int count, const char* done, const char* failed) { if (count) status = done; else Notify(failed, ENotification::Warning); }
-void StudioUI::JoinObjects() { Begin(); ObjectsChanged(scene.JoinSelected(), "Joined", "Select at least two meshes. Together they may have 65535 vertices"); }
+void StudioUI::JoinObjects() { Begin(); ObjectsChanged(scene.JoinSelected(), "Joined", "Select at least two meshes. Together they may have 500000 vertices"); }
 void StudioUI::OriginToGeometry() { Begin(); ObjectsChanged(scene.CenterOrigins(), "Origin moved to the middle", "The origin is in the middle already"); }
 void StudioUI::ApplyTransform() { Begin(); ObjectsChanged(scene.ApplyTransforms(), "Rotation and scale applied", "The meshes have no rotation or scale"); }
+void StudioUI::ApplyLocation() { Begin(); ObjectsChanged(scene.ApplyTransforms(true, false, false), "Location applied", "The meshes are in the middle of the world already"); }
+void StudioUI::ApplyRotation() { Begin(); ObjectsChanged(scene.ApplyTransforms(false, true, false), "Rotation applied", "The meshes have no rotation"); }
+void StudioUI::ApplyScale() { Begin(); ObjectsChanged(scene.ApplyTransforms(false, false, true), "Scale applied", "The scale of the meshes is 1 already"); }
+void StudioUI::ApplyAllTransforms() { Begin(); ObjectsChanged(scene.ApplyTransforms(true, true, true), "Location, rotation and scale applied", "The meshes have no location, rotation or scale"); }
 void StudioUI::MirrorX() { Begin(); ObjectsChanged(scene.MirrorSelected(0), "Mirrored", "Select a mesh"); }
 void StudioUI::MirrorY() { Begin(); ObjectsChanged(scene.MirrorSelected(1), "Mirrored", "Select a mesh"); }
 void StudioUI::MirrorZ() { Begin(); ObjectsChanged(scene.MirrorSelected(2), "Mirrored", "Select a mesh"); }
@@ -238,7 +270,7 @@ void StudioUI::DropToFloor() { Begin(); ObjectsChanged(scene.DropSelected(), "Dr
 void StudioUI::ArrayTool() {
     Begin();
     LeaveEditMode();
-    if (!scene.BeginArray(std::clamp(arrayCopies, 1, 64), LocalMouse())) Notify("Select an object. The scene has room for 2048 objects and 8 lights", ENotification::Warning);
+    if (!scene.BeginArray(std::clamp(arrayCopies, 1, 64), LocalMouse())) Notify("Select an object. The scene has room for 2048 objects and 256 lights", ENotification::Warning);
 }
 
 // ---- Mouse and keys --------------------------------------------------------
@@ -250,6 +282,7 @@ bool StudioUI::BoxRect(FRect& rect) const {
     return true;
 }
 bool StudioUI::PressViewport(glm::vec2 window) {
+    if (box != EBox::Waiting && (PressRuler(window) || PressLand(window) || PressHandle(window))) return true;
     if (box != EBox::Waiting && !edit.Active()) {
         // Whole objects react to the press. Dragging from an empty place starts a rectangle.
         const auto p = Local(window);
@@ -266,6 +299,8 @@ bool StudioUI::PressViewport(glm::vec2 window) {
     return true;
 }
 bool StudioUI::ReleaseViewport(glm::vec2 window) {
+    if (land.Painting) { EndLand(); return true; }
+    if (ReleaseHandle(window)) return true;
     if (box != EBox::Pressed && box != EBox::Dragging) return false;
     const auto state = box;
     box = EBox::None;

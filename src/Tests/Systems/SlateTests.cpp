@@ -261,6 +261,56 @@ void Tools() {
     FProfiler::Get().SetEnabled(false);
 }
 }
+/** Everything of the program is larger or smaller. Clicks and texts follow, pages of a game do not. */
+void Scale() {
+    UserWidget page;
+    page.bToolPage = true;
+    Button button, large;
+    button.Slot = nullptr;
+    auto* slot = page.AddChildToCanvas(&button);
+    slot->SetPosition({100, 50});
+    slot->SetSize({200, 40});
+    page.SetOwnsChildren(false);
+    page.AddToViewport();
+    FSlateApplication app;
+    Paint();
+    app.OnMouseMove({0, 0});
+    int clicks = 0;
+    button.OnClicked.Add([&] { ++clicks; });
+    const auto click = [&](float x, float y) { app.OnMouseDown({x, y}); app.OnMouseUp({x, y}); };
+    for (const float scale : {1.f, .75f, 1.5f}) {
+        SetInterfaceScale(scale);
+        Paint();
+        const auto r = app.GeometryOf(&button);
+        CHECK(std::abs(r.X - 100) < .01f && std::abs(r.Y - 50) < .01f && std::abs(r.Width - 200) < .01f && std::abs(r.Height - 40) < .01f);
+        clicks = 0;
+        click(110 * scale, 60 * scale);
+        CHECK(clicks == 1);
+        click(95 * scale, 60 * scale);
+        click(305 * scale, 60 * scale);
+        CHECK(clicks == 1);
+    }
+    // A page of the running game has the pixels of its picture.
+    Viewport::Get().SetGameArea({400, 100, 600, 400});
+    UserWidget game;
+    game.SetOwnsChildren(false);
+    auto* place = game.AddChildToCanvas(&large);
+    place->SetPosition({10, 10});
+    place->SetSize({50, 50});
+    large.OnClicked.Add([&] { clicks += 10; });
+    game.AddToViewport(5);
+    SetInterfaceScale(.8f);
+    Paint();
+    clicks = 0;
+    click(455, 155);
+    CHECK(clicks == 10);
+    click(465, 155);
+    CHECK(clicks == 10);
+    SetInterfaceScale(1);
+    game.RemoveFromParent();
+    page.RemoveFromParent();
+    Viewport::Get().SetGameArea({});
+}
 int main() {
     std::cout << std::unitbuf;
     Curves();
@@ -270,5 +320,6 @@ int main() {
     Commands();
     Messages();
     Tools();
+    Scale();
     return Finish("Slate");
 }

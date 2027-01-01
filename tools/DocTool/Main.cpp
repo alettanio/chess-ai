@@ -20,17 +20,21 @@ struct Header { std::string file; std::vector<Type> types; };
 struct Chapter { const char* title; std::vector<const char*> headers; };
 
 const std::vector<Chapter> Chapters = {
-    {"Gra i skrypty", {"src/Gameplay/Actor.hpp", "src/Gameplay/World.hpp", "src/Gameplay/Character.hpp", "src/Gameplay/Particles.hpp", "src/Gameplay/Optimization.hpp", "src/Gameplay/Math.hpp", "src/Gameplay/Guard.hpp", "src/Core/Script.hpp", "src/Core/Project.hpp"}},
+    {"Gra i skrypty", {"src/Gameplay/Actor.hpp", "src/Gameplay/World.hpp", "src/Engine/Renderer/PostSettings.hpp", "src/Engine/Renderer/SceneLights.hpp", "src/Gameplay/Components.hpp", "src/Gameplay/Framework.hpp", "src/Gameplay/Movement.hpp", "src/Gameplay/AI.hpp", "src/Gameplay/WorldPartition.hpp", "src/Gameplay/Animation.hpp", "src/Gameplay/References.hpp", "src/Gameplay/Character.hpp", "src/Gameplay/Particles.hpp", "src/Gameplay/Optimization.hpp", "src/Gameplay/Math.hpp", "src/Gameplay/Guard.hpp", "src/Core/Script.hpp", "src/Core/Project.hpp"}},
     {"Assety, import i eksport", {"src/Engine/Assets/Assets.hpp", "src/Engine/Assets/AssetData.hpp", "src/AssetTools/AssetTools.hpp", "src/AssetTools/ModelData.hpp", "src/Core/Assets/Package.hpp"}},
     {"Klawiatura i mysz", {"src/Core/Events/Events.hpp"}},
     {"Scena, siatki i modyfikatory", {"src/SceneEditor/SceneEditor.hpp", "src/SceneEditor/MeshEdit.hpp", "src/SceneEditor/MeshEditor.hpp", "src/SceneEditor/Modifiers.hpp", "src/SceneEditor/Drag.hpp"}},
-    {"Fizyka", {"src/Physichs/Physichs.hpp"}},
+    {"AI i nawigacja", {"src/AI/NavMesh.hpp", "src/AI/Crowd.hpp", "src/AI/Steering.hpp", "src/AI/BehaviorTree.hpp", "src/SceneEditor/Navigation.hpp"}},
+    {"Teren i świat", {"src/SceneEditor/Landscape.hpp", "src/SceneEditor/Paths.hpp", "src/SceneEditor/Procedural.hpp", "src/SceneEditor/Partition.hpp"}},
+    {"Fizyka", {"src/Physichs/Physichs.hpp", "src/Physichs/Shapes.hpp", "src/Physichs/Vehicle.hpp", "src/Physichs/SoftBody.hpp", "src/SceneEditor/Bodies.hpp"}},
+    {"Animacje", {"src/Animation/Skeleton.hpp", "src/Animation/Clip.hpp", "src/Animation/AnimationGraph.hpp", "src/Animation/AnimationAssets.hpp", "src/Engine/Renderer/Skinning.hpp"}},
+    {"Materiały z nodów", {"src/Engine/Materials/MaterialGraph.hpp", "src/Engine/Materials/MaterialLibrary.hpp"}},
     {"Interfejs: klasy z HudEditora", {"src/Engine/Hud/WidgetLibrary.hpp", "src/Engine/Hud/hud.hpp"}},
     {"Interfejs: widgety", {"src/PWidget/Pannels.hpp", "src/PWidget/Widgets.hpp", "src/PWidget/KeyChord.hpp", "src/PWidget/WidgetClass.hpp", "src/PWidget/TextEdit.hpp"}},
     {"Interfejs: Slate", {"src/Slate/Application.hpp", "src/Slate/Declarative.hpp", "src/Slate/Animation.hpp", "src/Slate/Style.hpp", "src/Slate/Commands.hpp", "src/Slate/Notifications.hpp", "src/Slate/Icons.hpp", "src/Slate/Painter.hpp", "src/Slate/DevTools.hpp"}},
-    {"Refleksja", {"src/Core/Reflection.hpp", "src/Core/Value.hpp"}},
-    {"Systemy Core", {"src/Core/Systems/Timers.hpp", "src/Core/Systems/TaskGraph.hpp", "src/Core/Systems/Console.hpp", "src/Core/Systems/Profiler.hpp", "src/Core/Systems/Memory.hpp", "src/Core/Systems/Parallel.hpp", "src/Core/Systems/SpatialGrid.hpp", "src/Core/Systems/FileWatcher.hpp", "src/Core/Json.hpp", "src/Core/Containers/array.hpp", "src/Core/Core.h"}},
-    {"Renderer i tekstury", {"src/Engine/Engine.hpp", "src/Engine/Objects/Objects.hpp", "src/Engine/Renderer/MeshOptimizer.hpp", "src/Engine/Renderer/MeshSimplifier.hpp", "src/Engine/Renderer/LodSettings.hpp", "src/Engine/Renderer/TextureStreaming.hpp", "src/Engine/Renderer/OcclusionCuller.hpp", "src/Engine/Renderer/SceneTargets.hpp", "src/Engine/Renderer/ShadowMaps.hpp", "src/Engine/Renderer/Particles.hpp", "src/Engine/Renderer/Overlay.hpp", "src/Engine/Renderer/GpuProfiler.hpp", "src/Engine/Renderer/CacheFiles.hpp", "src/TextureEngine/TextureLoader.hpp", "src/TextureEngine/TextureChain.hpp"}}};
+    {"Refleksja", {"src/Core/Object.hpp", "src/Core/Types.hpp", "src/Core/Uuid.hpp", "src/Core/GameplayTags.hpp", "src/Core/MessageBus.hpp", "src/Core/Reflection.hpp", "src/Core/Value.hpp"}},
+    {"Systemy Core", {"src/Core/Systems/Timers.hpp", "src/Core/Systems/TaskGraph.hpp", "src/Core/Systems/Console.hpp", "src/Core/Systems/Profiler.hpp", "src/Core/Systems/Memory.hpp", "src/Core/Systems/Parallel.hpp", "src/Core/Systems/SpatialGrid.hpp", "src/Core/Systems/FileWatcher.hpp", "src/Core/Systems/Serialization.hpp", "src/Core/Systems/VirtualFiles.hpp", "src/Core/Systems/Config.hpp", "src/Core/ProjectBackup.hpp", "src/Runtime/CrashReport.hpp", "src/Engine/Renderer/VulkanErrors.hpp", "src/Core/Json.hpp", "src/Core/Containers/array.hpp", "src/Core/Core.h"}},
+    {"Renderer i tekstury", {"src/Engine/Engine.hpp", "src/Engine/Objects/Objects.hpp", "src/Engine/Renderer/MeshOptimizer.hpp", "src/Engine/Renderer/MeshSimplifier.hpp", "src/Engine/Renderer/LodSettings.hpp", "src/Engine/Renderer/ViewModes.hpp", "src/Engine/Renderer/TextureStreaming.hpp", "src/Engine/Renderer/OcclusionCuller.hpp", "src/Engine/Renderer/SceneTargets.hpp", "src/Engine/Renderer/ShadowMaps.hpp", "src/Engine/Renderer/Particles.hpp", "src/Engine/Renderer/Overlay.hpp", "src/Engine/Renderer/GpuProfiler.hpp", "src/Engine/Renderer/CacheFiles.hpp", "src/TextureEngine/TextureLoader.hpp", "src/TextureEngine/TextureChain.hpp"}}};
 
 std::string Squeeze(const std::string& text) {
     std::string out;

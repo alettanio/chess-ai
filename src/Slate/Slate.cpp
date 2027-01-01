@@ -79,6 +79,7 @@ namespace {
 uint64_t s_PaintPass=0;
 std::vector<FPopup> s_Popups;
 FOverlayPainter s_Overlay=nullptr;
+float s_InterfaceScale=1;
 void* s_OverlayData=nullptr;
 
 /** @brief Only automatic and aligned slots read the desired size. Skip measuring text for the others. */
@@ -195,7 +196,12 @@ void PaintNode(PaintContext& context,size_t index,FRect parentRect,FRect clip,La
         if(widget->bHasKeyboardFocus&&IsFocusOutlineVisible())painter.Outline(Inset(rect,-2,-2),4,1.5f,{.13f,.62f,.53f,.9f});
         painter.opacity=1.f;
     }
-    if(widget->PopupItemCount()>0)s_Popups.push_back({widget,rect,PlacePopup(*widget,rect,context.screen),node.id});
+    if(widget->PopupItemCount()>0){
+        // Lists are always painted in units of the interface.
+        const float by=context.layer.Game?1/s_InterfaceScale:1;
+        const FRect anchor{rect.X*by,rect.Y*by,rect.Width*by,rect.Height*by};
+        s_Popups.push_back({widget,anchor,PlacePopup(*widget,anchor,context.screen),node.id});
+    }
 
     if(!node.children.empty()||retainer){
         const auto childStart=painter.Position();
@@ -292,24 +298,45 @@ void PaintLayers(const HudDraw& hud,FRect rect,FTextRenderCallback callback,void
     s_Popups.clear();
     ResetRepaint();
     FPainter painter(s_CpuHudVertices,s_CpuHudIndices,callback,data);
-    const FVector2D screen(rect.X+rect.Width,rect.Y+rect.Height);
+    const float scale=s_InterfaceScale;
+    const FRect area{rect.X/scale,rect.Y/scale,rect.Width/scale,rect.Height/scale};
+    const FVector2D screen(area.X+area.Width,area.Y+area.Height);
     auto paint=[&](SLayer& layer){
         PaintContext context{layer,painter,screen,targets};
-        const auto area=layer.Game&&hud.gameArea.Width>0?hud.gameArea:rect;
+        const auto from=painter.Position();
+        if(layer.Game&&hud.gameArea.Width>0){
+            // The game has the pixels of its picture. Input sees its widgets in the units of the interface.
+            painter.pixelScale=1;
+            SetTextScale(1);
+            for(auto root:layer.roots)PaintNode(context,root,hud.gameArea,hud.gameArea,nullptr);
+            if(scale!=1)for(auto& node:layer.nodes)if(node.pass==s_PaintPass){
+                for(auto* r:{&node.geometry,&node.clip})*r={r->X/scale,r->Y/scale,r->Width/scale,r->Height/scale};
+                node.scale={node.scale.X/scale,node.scale.Y/scale};
+            }
+            SetTextScale(scale);
+            return;
+        }
+        painter.pixelScale=scale;
         for(auto root:layer.roots)PaintNode(context,root,area,area,nullptr);
+        if(scale!=1)painter.Transform(from,{0,0},{scale,scale});
     };
     for(auto* layer:hud.slateLayers)paint(*layer);
     if(!hud.rootWidgets.empty()){
         SLayer transient(hud);
         paint(transient);
     }
+    const auto from=painter.Position();
+    painter.pixelScale=scale;
     for(const auto& popup:s_Popups)PaintPopup(painter,popup);
     if(s_Overlay)s_Overlay(painter,screen,s_OverlayData);
+    if(scale!=1)painter.Transform(from,{0,0},{scale,scale});
 }
 }
 
 const std::vector<FPopup>& PaintedPopups(){return s_Popups;}
 uint64_t CurrentPaintPass(){return s_PaintPass;}
+void SetInterfaceScale(float scale){s_InterfaceScale=std::clamp(scale,.25f,4.f);SetTextScale(s_InterfaceScale);}
+float InterfaceScale(){return s_InterfaceScale;}
 void SetOverlayPainter(FOverlayPainter painter,void* userData){s_Overlay=painter;s_OverlayData=userData;}
 
 void AppendHudGeometry(

@@ -65,6 +65,9 @@ namespace Slate {
         FFontAlphaCallback alpha=nullptr;
         uint32_t (*upload)(const uint32_t*,uint32_t,uint32_t,uint32_t,void*)=nullptr;
     };
+    /** @brief Size of every widget of the program on the screen. Pages of a running game keep their own pixels. */
+    SLATE_API void SetInterfaceScale(float scale);
+    SLATE_API float InterfaceScale();
     SLATE_API void BuildHudGeometry(
         const BPP::HudDraw& hud,
         FVector2D screenSize,

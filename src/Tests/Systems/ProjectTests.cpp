@@ -1,6 +1,8 @@
 // Projects of games: names, files, the list of recent ones, and that assets, scenes and saved games go to the right folder.
 #include "Check.hpp"
 #include "App/ScriptFiles.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
 #include "AssetTools/AssetTools.hpp"
 #include "Core/Files.hpp"
 #include "Core/Project.hpp"
@@ -65,7 +67,17 @@ void Opening(const std::string& parent) {
     project.Settings.Width = 800;
     project.Settings.bFullscreen = true;
     project.Settings.Template.clear();
+    FJson descriptor;
+    CHECK(FJson::Load(project.File(), descriptor));
+    for (const char* key : {"Includes", "LibraryPaths", "Libraries", "Depends"}) {
+        CHECK(descriptor[key].IsArray());
+        descriptor.Edit(key).Add("custom");
+    }
+    CHECK(descriptor.Save(project.File()));
     CHECK(project.Save());
+    CHECK(FJson::Load(project.File(), descriptor));
+    for (const char* key : {"Includes", "LibraryPaths", "Libraries", "Depends"})
+        CHECK(descriptor[key][size_t(0)].AsString() == "custom");
     FProject again;
     CHECK(again.Open(project.File(), error) && again.Title() == project.Settings.Title && again.Settings.Width == 800 && again.Settings.bFullscreen && again.Settings.Template.empty());
     // A project that cannot be opened leaves the present one alone.
@@ -103,6 +115,8 @@ void Files(const std::string& parent) {
     assets.Refresh();
     CHECK(assets.Find("Shared") == "Engine/Content/Shared.bppasset" && assets.NameOf(assets.Find("Shared")) == "Shared");
     scene.Create(Primitive::Sphere, "Ball");
+    CHECK(scene.AddBody(2, EBodyKind::Dynamic));
+    scene.objects[2].data.position.y = 5;
     CHECK(scene.Save("Levels/One") && scene.Save("Same"));
     CHECK(fs::exists(fs::u8path(project.Content("Levels/One.bppasset"))) && !fs::exists("Engine/Content/Levels"));
     CHECK(assets.Find("Levels/One") == project.Content("Levels/One.bppasset") && assets.NameOf(project.Content("Levels/One.bppasset")) == "Levels/One");
@@ -113,6 +127,12 @@ void Files(const std::string& parent) {
     for (const auto& item : assets.List(EAssetType::Scene)) { ++all; same += item.Name == "Same"; }
     CHECK(same == 1 && all == 3 && assets.Free("Same") == "Same_1" && assets.Free("Shared") == "Shared");
     Scene other;
+    CHECK(other.Load("Same") && other.HasBody(2));
+    other.BeginPlay();
+    for (int i = 0; i < 30; ++i) other.Step(1.f / 120);
+    CHECK(other.objects[2].data.position.y < 4.9f);
+    other.StopPlay();
+    CHECK(other.objects[2].data.position.y == 5);
     CHECK(other.Load("Same") && other.objects.size() == 3 && other.Load("Shared") && other.objects.size() == 2);
     // Play in own window writes outside of Content and opens the file by its path.
     CHECK(scene.Save("../Intermediate/PlayGame") && other.Load(project.Intermediate("PlayGame.bppasset")) && other.objects.size() == 3);
@@ -132,6 +152,19 @@ void Files(const std::string& parent) {
     fs::create_directories("Engine/Content");
     CHECK(ScriptFiles::Writable(fs::u8path(project.Content())) && !ScriptFiles::Writable(fs::u8path(project.Folder())) && !ScriptFiles::Writable("Engine/Content"));
 
+    ScriptFiles::CreateHud("InventoryHud");
+    ScriptFiles::CreateHud("VehicleHud");
+    CHECK(Read(source / "UI/InventoryHud.hpp").find("class InventoryHud : public BPP::UserWidget")!=std::string::npos);
+    CHECK(fs::exists(source / "UI/VehicleHud.cpp"));
+    bool duplicate=false;
+    try { ScriptFiles::CreateHud("VehicleHud"); } catch(const std::runtime_error&) { duplicate=true; }
+    CHECK(duplicate);
+    for(const auto& path:{BPP::ProjectHudFile(),BPP::ProjectHudPackage()}) {
+        BPP::FHudDocument doc;
+        CHECK(BPP::LoadHudDocument(path,doc)==BPP::HResult::SUCES);
+        CHECK(doc.Classes.size()==2 && doc.Records.size()==4 && doc.FindClass("InventoryHud") && doc.FindClass("VehicleHud"));
+        for(const auto& page:doc.Classes) CHECK(doc.PageRecords(page.RootId).size()==2);
+    }
     // Old files of the project are converted, those of the engine stay.
     scene.Save("Old");
     Write("Engine/Content/Engine.scene", "text");
@@ -146,6 +179,9 @@ void Files(const std::string& parent) {
     CHECK(project.Open(".", error) && project.IsPackaged() && project.Name() == "First" && project.Cache("a") == "Saved/Cache/a");
     assets.Refresh();
     CHECK(other.Load("Levels/One"));
+    fs::remove(fs::u8path(BPP::ProjectHudFile()));
+    CHECK(BPP::InitHudFolder("")==BPP::HResult::SUCES);
+    CHECK(BPP::FWidgetLibrary::Get().FindClass("VehicleHud")!=nullptr);
     project.Close();
 }
 }

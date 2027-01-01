@@ -37,7 +37,8 @@ void FSettingBuilder::Variable(const char* name, const char* label, const char* 
 void MapGameCamera(FSettingBuilder& add, BPP::SceneEditor::Scene& scene) {
     add.Game = true;
     add.Number("Camera.FieldOfView", "Field of view", "Vertical angle in degrees", scene.camera.fov, 20, 120, 1, 0);
-    add.Number("Camera.FarPlane", "View distance", "Objects farther away are not drawn", scene.camera.farPlane, 50, 5000, 10, 0);
+    add.Number("Camera.NearPlane", "Near plane", "Nothing closer to the camera is drawn", scene.camera.nearPlane, .0001, 100, .01, 4);
+    add.Number("Camera.FarPlane", "Far plane", "Nothing farther away is drawn", scene.camera.farPlane, 1, 1000000, 10, 0);
     add.Game = false;
 }
 void MapGameImage(FSettingBuilder& add, BppEngine& engine, FGameLook& look) {
@@ -56,7 +57,7 @@ void MapGamePhysics(FSettingBuilder& add, BPP::SceneEditor::Scene& scene) {
     add.Game = true;
     add.Begin("Physics", "World");
     add.NumberOf("Physics.Gravity", "Gravity", "Vertical acceleration. Earth is -9.81", -50, 50, .1, 2, [&scene] { return double(scene.gravity.y); }, [&scene](double v) { scene.gravity.y = float(v); });
-    add.Variable("p.TimeScale", "Time scale", "Speed of physics and scripts", FSetting::EType::Number, 0, 8, .05, 2);
+    add.Variable("p.TimeScale", "Time scale", "1 is normal speed. 0 pauses physics and scripts for this session", FSetting::EType::Number, 0, 8, .05, 2);
     add.Begin("Physics", "Solver");
     add.Integer("Physics.Iterations", "Iterations", "More make stacks and joints stiffer", scene.physics.iterations, 1, 64, 1);
     add.Integer("Physics.Substeps", "Largest number of substeps", "Fast objects are divided into smaller steps", scene.physics.maxSubsteps, 1, 32, 1);

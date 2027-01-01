@@ -32,6 +32,7 @@ struct Target {
     std::vector<std::string> sources;       ///< Project-relative, sorted and unique.
     std::vector<std::string> depends;       ///< Targets linked into this one.
     std::vector<std::string> requires_;     ///< Targets built first but not linked.
+    std::vector<std::string> aliases;       ///< Other names for Depends and Requires.
     std::vector<std::string> defines, publicDefines, includes, libraries, compilerFlags, linkerFlags;
     std::vector<std::string> reflect;       ///< Folders read by BppHeaderTool.
     std::vector<std::string> runArguments;
@@ -40,6 +41,7 @@ struct Target {
     std::string outputFolder, libraryFolder; ///< Empty means the project folder.
     std::string intermediateFolder;          ///< Empty means a folder with the name of the target below Project::intermediate.
     std::vector<std::string> sourceIncludes; ///< Not used for the precompiled header, so all games share it.
+    std::vector<std::string> libraryPaths;   ///< Additional search paths local to this target.
     bool scripts = false, staticRuntime = false, windowed = false, optimizeAlways = false;
     bool freshDirectory = false, needsGpu = false;
     std::string FileName() const { return name + (kind == Kind::SharedLibrary ? ".dll" : ".exe"); }
@@ -57,6 +59,7 @@ struct Project {
     std::vector<std::string> includes, libraryPaths, defines, compilerFlags, linkerFlags, defaultTargets;
     std::map<std::string, Profile> profiles;
     std::map<std::string, Target> targets;
+    std::map<std::string, std::string> aliases;     ///< Second names of targets.
     const Target& Find(const std::string& name) const;
     /** @brief True for a program that has to be told where the DLLs of the project are. */
     bool NeedsAssembly(const Target& target) const { return target.kind == Kind::Program && !target.depends.empty() && target.outputFolder != binaryFolder; }

@@ -6,14 +6,14 @@ uint32_t DefaultParent() const{
     if(root&&!CanAppend(root))for(const auto& n:nodes)if(n.parentId==root)return n.id;
     return root;
 }
-float TreeWidth() const{return std::clamp(windowW*.19f,88.f,230.f);}
+float TreeWidth() const{return std::clamp(leftWidth,164.f,std::max(164.f,float(windowW)-410));}
 bool IsSelected(uint32_t id) const{
     return std::find(selection.begin(),selection.end(),id)!=selection.end();
 }
 bool CanAppend(uint32_t id) const{
     if(!id)return !DocumentId();
     auto* n=FindNode(id);
-    if(!n||!CanHaveChildren(n->type))return false;
+    if(!n||!CanHaveChildren(n->type)||!BPP::HudClassRef(n->data).empty())return false;
     if(n->type==WidgetType::UserWidget||n->type==WidgetType::Border)
         return std::none_of(nodes.begin(),nodes.end(),[&](auto& child){return child.parentId==id;});
     return true;

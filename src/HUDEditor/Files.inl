@@ -9,7 +9,7 @@ static std::filesystem::path HudFolder() { return FProject::Get().IsOpen() ? std
 static std::string ProjectPath(const std::filesystem::path& path) {
     std::error_code error;
     const auto relative = std::filesystem::relative(path, error);
-    return (error || relative.empty() || *relative.begin() == ".." ? path : relative).generic_string();
+    return (error || relative.empty() || *relative.begin() == ".." ? path : relative).generic_u8string();
 }
 /** @brief app.exe loads all classes from the folder of hud.hud, and a game from everywhere in its Content. */
 static bool LoadedByGame(const std::string& path) {
@@ -26,6 +26,10 @@ void RememberFile(const std::string& path) {
     FJson list = FJson::Array(), root = FJson::Object();
     for (const auto& file : recentFiles) list.Add(file);
     root.Set("recent", std::move(list));
+    root.Set("grid",gridSize);
+    root.Set("left",leftWidth);
+    root.Set("right",rightWidth);
+    root.Set("palette",paletteHeight);
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(kPreferences).parent_path(), error);
     root.Save(kPreferences);
@@ -33,8 +37,12 @@ void RememberFile(const std::string& path) {
 void LoadRecentFiles() {
     FJson root;
     if (!FJson::Load(kPreferences, root)) return;
+    gridSize=float(std::clamp(root["grid"].AsNumber(8),0.,64.));
+    leftWidth=float(root["left"].AsNumber(leftWidth));
+    rightWidth=float(root["right"].AsNumber(rightWidth));
+    paletteHeight=float(root["palette"].AsNumber(paletteHeight));
     std::error_code error;
-    for (const auto& [unused, file] : root["recent"].Items()) if (std::filesystem::exists(file.AsString(), error)) recentFiles.push_back(file.AsString());
+    for (const auto& [unused, file] : root["recent"].Items()) if (std::filesystem::exists(std::filesystem::u8path(file.AsString()), error)) recentFiles.push_back(file.AsString());
 }
 
 /** @brief Windows dialog for one .hud file. Empty when the user cancels. */
@@ -55,6 +63,57 @@ std::string AskForFile(bool save, const std::wstring& title, const std::wstring&
     const bool chosen = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
     return chosen ? ProjectPath(buffer) : std::string();
 }
+// Content Browser appends classes while this window can have unsaved edits.
+// Allocate new IDs locally and keep those classes through undo and redo.
+bool SyncProjectPages() {
+    BPP::FHudDocument disk;
+    if(BPP::LoadHudDocument(filePath,disk)!=BPP::HResult::SUCES || disk.Classes.size()<pages.size()){
+        statusMessage="Cannot refresh project HUD. Check the file before saving.";
+        hudDirty=true;
+        return false;
+    }
+    for(size_t i=0;i<pages.size();++i) if(disk.Classes[i].ClassName!=pages[i].ClassName){
+        statusMessage="HUD classes changed on disk. Reload before saving.";
+        hudDirty=true;
+        return false;
+    }
+    if(disk.Classes.size()==pages.size())return true;
+    BPP::LoadHudNames(filePath,disk);
+    CommitInlineEdit();
+    Track();
+    for(const auto& rev:future) nextNodeId=std::max(nextNodeId,rev.next);
+    for(size_t i=pages.size();i<disk.Classes.size();++i){
+        auto entry=disk.Classes[i];
+        const auto records=disk.PageRecords(entry.RootId);
+        std::unordered_map<uint32_t,uint32_t> ids;
+        std::vector<EditorNode> added;
+        for(const auto& record:records){
+            auto node=FromRecord(record);
+            if(record.ParentId && !ids.count(record.ParentId))return false;
+            node.id=AllocateId();
+            ids[record.WidgetId]=node.id;
+            node.parentId=record.ParentId?ids.at(record.ParentId):0;
+            added.push_back(std::move(node));
+        }
+        if(!ids.count(entry.RootId))return false;
+        entry.RootId=ids.at(entry.RootId);
+        auto append=[&](auto& list,auto& tabs){
+            list.insert(list.end(),added.begin(),added.end());
+            tabs.push_back(entry);
+        };
+        append(nodes,pages);
+        append(savedNodes,savedPages);
+        for(auto* stack:{&past,&future})for(auto& rev:*stack){
+            append(rev.nodes,rev.pages);
+            rev.next=nextNodeId;
+        }
+    }
+    baseline=Current();
+    RememberClasses();
+    ComputeAllNodeRects();
+    hudDirty=true;
+    return true;
+}
 bool Open(const std::string& path) {
     if (!LoadFromFile(path)) { statusMessage = "Cannot open " + path; hudDirty = true; return false; }
     filePath = path;
@@ -67,11 +126,11 @@ bool SaveAs(const std::string& path) {
     if (path.empty()) return false;
     auto target = std::filesystem::path(path);
     if (target.extension() != ".hud") target += ".hud";
-    const auto file = target.generic_string();
+    const auto file = target.generic_u8string();
     if (!SaveToFile(file)) return false;
     filePath = file;
     RememberFile(file);
-    if (!LoadedByGame(file)) statusMessage += "  The game loads only files from " + HudFolder().generic_string();
+    if (!LoadedByGame(file)) statusMessage += "  The game loads only files from " + HudFolder().generic_u8string();
     return true;
 }
 void AskSaveAs() { SaveAs(AskForFile(true, L"Save HUD as", std::filesystem::path(filePath).filename().wstring())); }

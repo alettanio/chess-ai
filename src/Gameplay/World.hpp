@@ -2,12 +2,16 @@
 /* The running game: all actors, time, camera, mouse, drawing for tests and saved games (Unreal UWorld and UGameplayStatics). */
 #include "Gameplay/Actor.hpp"
 #include "Core/Json.hpp"
+#include "Core/MessageBus.hpp"
 #include "Core/Systems/Memory.hpp"
 #include "PWidget/Pannels.hpp"
 #include <atomic>
 #include <map>
 
 class BppEngine;
+class AInfo;
+class UGameInstance;
+class USubsystem;
 using FLinearColor = BPP::FLinearColor;
 struct OverlayShape;
 
@@ -43,11 +47,15 @@ public:
     AActor* SpawnCopy(const std::string& Name, const FVector& Location, const FRotator& Rotation = {}) { return SpawnCopy(FindActor(Name), Location, Rotation); }
     /** @brief Place a model asset. Returns its first part, and all others are attached to it. */
     AActor* SpawnModel(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1));
+    /** @brief Place an instance of a prefab. Returns its root, and all other objects are attached to it. Their scripts have begun. */
+    AActor* SpawnPrefab(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1));
     bool DestroyActor(AActor* Actor) { if (!Actor) return false; Actor->Destroy(); return true; }
     /** @brief Object with this name. Works for objects without scripts as well. */
     AActor* FindActor(const std::string& Name);
     template<class T> T* FindActor(const std::string& Name) { const auto* object = FindActor(Name); return object ? object->template GetScript<T>() : nullptr; }
     template<class T> std::vector<T*> GetAllActorsOfClass() { std::vector<T*> found; for (auto* actor : GetActors()) if (auto* match = dynamic_cast<T*>(actor)) found.push_back(match); return found; }
+    /** @brief Components of a class on all objects, also on those without a class of their own. */
+    template<class T> std::vector<T*> GetAllComponents() const { std::vector<T*> all; for (const auto& actor : actors) if (!actor->bPendingKill && !actor->bPooled) for (auto* found : actor->template GetComponents<T>()) all.push_back(found); return all; }
     template<class T> T* GetActorOfClass() { const auto all = GetAllActorsOfClass<T>(); return all.empty() ? nullptr : all.front(); }
     std::vector<AActor*> GetAllActorsWithTag(const std::string& Tag);
     /** @brief Every script that belongs to an object. */
@@ -79,10 +87,36 @@ public:
     }
     size_t GetNumPooledActors() const;
 
+    // ---- Rules and players, see Framework.hpp ------------------------------
+    /** @brief New controller, state or other class deriving from AInfo. It ends with the level. */
+    AInfo* CreateInfo(const std::string& ClassName);
+    template<class T> T* CreateInfo() { const auto* type = BppClassRegistry::Get().FindClass(typeid(T)); return type ? dynamic_cast<T*>(CreateInfo(type->Name)) : nullptr; }
+    std::vector<AInfo*> GetInfos() const;
+    template<class T> T* GetInfo() const { for (auto* info : GetInfos()) if (auto* found = dynamic_cast<T*>(info)) return found; return nullptr; }
+    /** @brief Lives until Stop, also while levels change. */
+    static UGameInstance* GetGameInstance();
+    template<class T> static T* GetGameInstance() { return dynamic_cast<T*>(GetGameInstance()); }
+    /** @brief The one object of a class deriving from UWorldSubsystem or UGameInstanceSubsystem. */
+    template<class T> T* GetSubsystem() const { return dynamic_cast<T*>(FindSubsystem(typeid(T))); }
+    /** @brief Places and properties of all objects, destroyed and spawned ones, components and players. */
+    FJson SaveState() const;
+    /** @brief Return to a saved state of the same level. */
+    bool LoadState(const FJson& Data);
+
     // ---- Queries -----------------------------------------------------------
     /** @brief First object with physics between two points. */
     bool LineTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, const AActor* Ignore = nullptr);
     std::vector<AActor*> SphereOverlapActors(const FVector& Center, float Radius, const AActor* Ignore = nullptr);
+    /** @brief Everything along a line, the nearest first. */
+    std::vector<FHitResult> LineTraceMulti(const FVector& Start, const FVector& End, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    /** @brief Move a shape along a line and find what it touches first. The half height of a capsule contains its round ends. */
+    bool SphereTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, float Radius, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    bool BoxTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, const FVector& HalfSize, const FRotator& Rotation = FRotator(), const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    bool CapsuleTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, float Radius, float HalfHeight, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    std::vector<AActor*> BoxOverlapActors(const FVector& Center, const FVector& HalfSize, const FRotator& Rotation = FRotator(), const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    std::vector<AActor*> CapsuleOverlapActors(const FVector& Center, float Radius, float HalfHeight, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF);
+    /** @brief Break an object into pieces, for example after an explosion. Returns how many. See "Breaks" in Details. */
+    int BreakActor(AActor* Actor, const FVector& Point, const FVector& Impulse = FVector());
     // The next functions also find objects without physics. They look at the origins of objects and use a grid, so they
     // stay fast with thousands of objects. Pooled actors are left out. They may be called from ParallelTick.
     /** @brief All objects in a ball, in the order of the scene. */
@@ -121,6 +155,12 @@ public:
     /** @brief End Play. */
     void QuitGame() { quit = true; }
     FTimerManager& GetTimerManager() { return timers; }
+    /** @brief Events between parts of the game that do not know each other, see Core/MessageBus.hpp. */
+    FMessageBus& GetMessages() { return messagesBus; }
+    /** @brief Class and function that is running now, or null. Other threads may ask, for example for reports. */
+    static const char* RunningScript();
+    /** @brief Number of the running call, 0 between calls. The same number for a long time means a loop without an end. */
+    static uint64_t ScriptCall();
     /** @brief Memory for this frame only: TArenaVector<int> List(GetWorld()->GetFrameArena()); It is empty again at the next Tick. */
     FArena& GetFrameArena() { return frameArena; }
     /** @brief Seconds of one step of physics, 1/120 unless p.StepRate was changed. */
@@ -129,6 +169,7 @@ public:
     // ---- Camera ------------------------------------------------------------
     /** @brief Look through a camera object, or from the place of any other object. */
     void SetViewTarget(const AActor* Actor);
+    bool HasViewTarget() const;
     bool SetViewTarget(const std::string& Name) { auto* actor = FindActor(Name); if (actor) SetViewTarget(actor); return actor != nullptr; }
     /** @brief Place the view freely. Field of view 0 keeps the present one. */
     void SetCameraLocationAndRotation(const FVector& Location, const FRotator& Rotation, float FieldOfView = 0);
@@ -140,6 +181,15 @@ public:
     // ---- Sun, sky, fog and particles ---------------------------------------
     /** @brief Direct access to everything in Details, Scene. Stop gives the old values back. */
     BPP::SceneEditor::FEnvironment& GetEnvironment() { return scene.environment; }
+    /**
+     * @brief How the picture looks: glow, focus, colors, reflections and more. Changes are visible at once.
+     *     GetWorld()->GetLook().Bloom = .5f;
+     *     GetWorld()->GetLook().FocusDistance = 4;
+     */
+    FPostProcess& GetLook() { return scene.environment.look; }
+    /** @brief A ready look: Neutral, Realistic, Cinematic, Night, Dream or OldFilm. With seconds it changes slowly. */
+    bool SetLook(const std::string& Preset, float Seconds = 0);
+    void SetLook(const FPostProcess& Look, float Seconds = 0);
     /** @brief Height above the horizon and direction around the vertical axis in degrees. */
     void SetSun(float Height, float Direction, float Strength = 1, const FLinearColor& Color = FColor::White);
     void SetSkyVisible(bool bVisible) { scene.environment.sky = bVisible; }
@@ -192,7 +242,10 @@ public:
     void FixedTick(float step);
     /** @brief Report touches of the last physics step. */
     void AfterStep();
-    void EndPlay();
+    /** @brief Tell components what their animations did. */
+    void AfterAnimations();
+    /** @param stop False while another level follows, so the game instance stays. */
+    void EndPlay(bool stop = true);
     void MousePressed();
     /** @brief Remove all script objects and remember their properties, because their code is replaced. */
     void BeginReload();
@@ -211,12 +264,31 @@ public:
     void CollectShapes(std::vector<OverlayShape>& out) const;
     /** @brief True after the game placed the camera, which then has to be given back. */
     bool UsesCamera() const { return cameraUsed; }
+    /** Keep scripted cameras separate from the editor's inspection view. */
+    void UseEditorView();
     bool WantsRestart() const { return restart; }
     bool WantsQuit() const { return quit; }
     std::string TakeNextLevel() { return std::exchange(nextLevel, {}); }
 private:
+    void UpdateLook(float Seconds);
+    FPostProcess lookFrom, lookTo;
+    float lookSeconds = 0, lookPassed = 0;
     friend class AActor;
+    friend class UActorComponent;
+    friend class UPrimitiveComponent;
+    friend class UAnimationComponent;
+    friend class UCameraComponent;
+    friend class UWorldPartition;
+    /** Objects that a cell has added become actors and begin. */
+    void StartStreamed(const std::vector<uint32_t>& uids);
+    void ShiftCamera(const FVector& shift);
     struct FEmitter;
+    struct FSession;
+    struct FFramework;
+    static std::unique_ptr<FSession> session;
+    std::unique_ptr<FFramework> framework;
+    std::vector<uint32_t> levelUids;                        // objects that the level had at the start, and their names
+    std::vector<std::string> levelNames;
     struct FIndex;
     struct FShape { std::vector<OverlayShape> parts; float left = 0; bool fresh = true; };
     struct FSaved { std::string className; uint32_t uid = 0; size_t slot = SIZE_MAX; std::vector<std::pair<std::string, BppValue>> values; bool begun = false; float life = 0; bool fromPool = false, pooled = false, always = false, parallelTick = false; float interval = 0; };
@@ -225,6 +297,18 @@ private:
     std::vector<std::unique_ptr<BppScript>> scripts;
     std::vector<std::unique_ptr<AActor>> actors;
     std::vector<FSaved> saved;
+    /** Component of an actor while its code is replaced. */
+    struct FSavedComponent { uint32_t uid; std::string className, name; size_t slot; bool isDefault, active; std::vector<std::pair<std::string, BppValue>> values; };
+    std::vector<FSavedComponent> savedComponents;
+    std::map<uint32_t, UPrimitiveComponent*> parts;         // components by the uid of their object
+    std::vector<std::pair<uint32_t, uint32_t>> partOverlaps;
+    FObjectHandle camera;                                   // the active UCameraComponent
+    bool editorView = false;
+    BPP::SceneEditor::Camera gameCamera;
+    uint32_t gameTarget = 0;
+    int ViewIndex() const;
+    void SetViewIndex(int index);
+    FMessageBus messagesBus;
     std::vector<std::pair<uint32_t, uint32_t>> overlaps;
     std::vector<FMessage> messages;
     std::vector<FShape> shapes;
@@ -250,8 +334,18 @@ private:
     bool planned = false, wasPlanned = false, parallel = false, physicsTuned = false;
     std::atomic<bool> movedInParallel{false}, indexReady{false};
 
+    void Forget();
+    void AttachChildren(const std::vector<uint32_t>& uids);
+    void MoveAttached();
+    USubsystem* FindSubsystem(const std::type_info& type) const;
+    void BeginFramework();
+    void LevelStarted();
+    void TickFramework(float seconds, bool keys);
+    void EndFramework(bool stop);
+    void SaveFramework();
+    void RestoreFramework();
     void PlanTicks();
-    void Fail(const BppScript& script, const char* what, const std::string& reason);
+    void Fail(const UObject& script, const char* what, const std::string& reason);
     void RunParallelTicks();
     void RunWaitingTicks(uint64_t start, float budget);
     void TunePhysics(bool restore = false);
@@ -267,8 +361,21 @@ private:
     AActor* Attach(uint32_t uid, const std::string& className, size_t slot);
     void AttachSlots(int index);
     void Start(AActor& actor);
+    void StartComponents(AActor& actor);
+    void RegisterComponent(AActor& actor, UActorComponent& component);
+    void EndComponent(UActorComponent& component);
+    void TickComponents();
+    void UpdateComponents();
+    void RestoreComponents();
+    uint32_t OwnerOf(uint32_t uid) const { const auto part = parts.find(uid); return part == parts.end() ? uid : PartOwner(*part->second); }
+    static uint32_t PartOwner(const UPrimitiveComponent& component);
+    static uint32_t OwnerUid(const UActorComponent& component);
     void SetupKeys();
     FEmitter* FindEmitter(uint32_t handle) const;
+    FHitResult MakeHit(const BPP::SceneEditor::RayHit& found);
+    const std::string& SurfaceOf(const std::string& material);
+    std::vector<AActor*> ActorsIn(const BPP::SceneEditor::FQueryShape& shape, const AActor* ignore, uint16_t mask);
+    std::unordered_map<std::string, std::string> surfaces;  ///< Of physics materials that were asked for.
     void TickParticles(float seconds);
     void DrawParticles();
     void ClearParticles();
@@ -276,7 +383,7 @@ private:
     void BindInstances();
     void RemoveDestroyed();
     void UpdateMouse();
-    void Call(BppScript& script, const char* what, const std::function<void()>& run);
+    void Call(UObject& script, const char* what, const std::function<void()>& run);
     void AddShape(std::vector<OverlayShape> parts, float seconds);
     int IndexOf(uint32_t uid) const { return scene.IndexOf(uid); }
 };
@@ -299,6 +406,9 @@ struct BPP_GAMEPLAY UGameplayStatics {
     static void QuitGame() { if (auto* world = GetWorld()) world->QuitGame(); }
     /** @brief Write data to Saved/<Slot>.json in the project. */
     static bool SaveGameToSlot(const FJson& Data, const std::string& Slot);
+    /** @brief Save or load the whole level: every object with its properties, see UWorld::SaveState. */
+    static bool SaveLevelToSlot(const std::string& Slot);
+    static bool LoadLevelFromSlot(const std::string& Slot);
     static bool LoadGameFromSlot(FJson& Data, const std::string& Slot);
     static bool DoesSaveGameExist(const std::string& Slot);
     static bool DeleteGameInSlot(const std::string& Slot);

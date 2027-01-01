@@ -62,6 +62,8 @@ public:
     FTextRenderCallback text;
     void* userData;
     float opacity = 1.0f;
+    /** Everything drawn now is enlarged by this factor afterwards. Lines, texts and icons are aligned to the pixels of the result. */
+    float pixelScale = 1.0f;
 private:
     bool Reserve(size_t count) const { return vertices.size() + count <= 65536; }
     void FilledShape(const std::vector<glm::vec2>& outline, glm::vec4 color);

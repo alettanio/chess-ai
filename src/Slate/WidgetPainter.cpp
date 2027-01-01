@@ -408,15 +408,29 @@ void PaintItems(FPainter& p, SWidget& node, FRect r) {
         const float indent = float(w.RowDepth(i)) * 16.0f;
         const int expansion = w.RowExpansion(i);
         if (expansion >= 0) p.Chevron({row.X + indent + 11, row.Y + height * 0.5f}, 7, expansion, ToColor(w.ForegroundColor, 0.75f));
-        float left = dynamic_cast<TreeView*>(&w) ? 22.0f : 8.0f;
+        const auto* list = dynamic_cast<ListView*>(&w);
+        float left = dynamic_cast<TreeView*>(&w) || (list && !list->Expansions.empty()) ? 22.0f : 8.0f, right = 4.0f;
+        if (size_t(i) < w.RowButtons.size() && !w.RowButtons[size_t(i)].empty()) {
+            // From left to right. They are faint until the mouse is on the row.
+            const auto& names = w.RowButtons[size_t(i)];
+            const auto count = std::count(names.begin(), names.end(), '|') + 1;
+            right += float(count) * 20.0f;
+            float x = row.X + row.Width - float(count) * 20.0f;
+            for (size_t at = 0; at <= names.size(); x += 20.0f) {
+                const auto end = std::min(names.find('|', at), names.size());
+                p.Icon({x + 3, row.Y, 14, height}, names.substr(at, end - at), ToColor(w.IconColor, i == w.HoveredRow || w.MutedRows.count(i) ? 1.0f : 0.45f));
+                at = end + 1;
+            }
+        }
         if (!w.ItemIcons.empty()) {
             const float size = std::min(w.IconSize, height);
             p.Icon({row.X + indent + left, row.Y, size, height}, w.RowIcon(i), ToColor(w.IconColor));
             left += size + 8;
         }
-        p.TextIn({row.X + indent + left, row.Y, row.Width - indent - left - 4, height}, w.RowText(i), font, ToColor(w.MutedRows.count(i) ? w.IconColor : w.ForegroundColor));
+        p.TextIn({row.X + indent + left, row.Y, row.Width - indent - left - right, height}, w.RowText(i), font, ToColor(w.MutedRows.count(i) ? w.IconColor : w.ForegroundColor));
     }
-    if (w.DropRow >= 0) p.Rect({r.X + 2, r.Y + float(w.DropRow) * height - w.ScrollOffset - 1, r.Width - 4, 2}, accent);
+    if (w.DropRow >= 0 && w.bDropOnRows) p.RoundedRect({r.X + 2, r.Y + float(w.DropRow) * height - w.ScrollOffset, r.Width - 4, height}, 3, {accent.r, accent.g, accent.b, 0.3f});
+    else if (w.DropRow >= 0) p.Rect({r.X + 2, r.Y + float(w.DropRow) * height - w.ScrollOffset - 1, r.Width - 4, 2}, accent);
     ScrollBar(p, {r.X + r.Width - 9, r.Y + 1, 8, r.Height - 2}, w.ScrollOffset, w.MaxScroll(), r.Height, true);
     p.Clip(from, Inset(r, 1, 1));
 }

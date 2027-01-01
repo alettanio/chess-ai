@@ -7,7 +7,7 @@
 /** GPU time of the passes of a frame, measured with timestamp queries. Results arrive some frames later. */
 class BPP_ENGINE FGpuProfiler {
 public:
-    enum Pass { Culling, Shadows, Scene, Hud, Count };
+    enum Pass { Culling, Shadows, Effects, Scene, Hud, Picture, Count };
     static const char* Name(Pass pass);
     /** @brief Stays inactive on queues without timestamps. */
     void Create(VkDevice device, VkPhysicalDevice physical, uint32_t queueFamily, uint32_t frames);

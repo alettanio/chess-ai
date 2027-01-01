@@ -12,7 +12,7 @@ public:
             for (auto& record : records) { for (auto& event : record.Events) all.emplace_back(record.WidgetId, event); record.Events.clear(); }
             return all;
         }();
-        live = BPP::CreateWidget(records);
+        live = editor.DesignTree(records);
         for (size_t i = 0; i < live->Content.allWidgets.size(); ++i) widgets[live->Content.widgetIds[i]] = live->Content.allWidgets[i].get();
         for (const auto& [id, binding] : bindings) {
             auto* widget = widgets.at(id);
@@ -23,6 +23,23 @@ public:
                 if (EditorState::EventHasValue(binding.EventSlot)) text += "   value: " + widget->EventValue(binding.EventSlot).AsString();
                 Report(text);
                 if (const auto target = editor.Destination(binding); target != UINT32_MAX) Open(target);
+            });
+        }
+        // Instances of a template keep what they do in their variables, see src/App/UI/Templates.hpp.
+        for (auto& widget : live->Content.allWidgets) if (auto* part = dynamic_cast<BPP::UserWidget*>(widget.get())) {
+            auto* press = part->GetWidget<BPP::Button>("Press");
+            const auto* action = part->GetWidget<BPP::TextBlock>("Action");
+            const auto* menu = part->GetWidget<BPP::TextBlock>("Submenu");
+            if (!press || !action) continue;
+            const auto text = action->Text;
+            const auto dot = text.find('.'), end = std::min(text.find('('), text.size());
+            BPP::FHudEventBinding binding;
+            if (dot != std::string::npos && dot < end) binding = {BPP::EHudEventSlot::OnClicked, text.substr(0, dot), text.substr(dot + 1, end - dot - 1)};
+            const auto submenu = menu && !menu->Text.empty() ? editor.FindPage(menu->Text) : UINT32_MAX;
+            press->OnClicked.Add([this, &editor, binding, submenu, text, name = menu ? menu->Text : std::string()] {
+                Report("OnClicked  ->  " + (text.empty() ? "menu " + name : text));
+                if (submenu != UINT32_MAX) Open(submenu);
+                else if (binding.IsBound()) if (const auto target = editor.Destination(binding); target != UINT32_MAX) Open(target);
             });
         }
         shown.insert(0u);

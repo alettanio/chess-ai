@@ -6,9 +6,10 @@
 
 namespace uht {
 using Meta = std::vector<std::pair<std::string, std::string>>;
-struct ParamInfo { std::string name, type, spelling; };
+struct ParamInfo { std::string name, type, spelling; std::vector<std::string> parts; };
 struct FunctionInfo {
     std::string name, returnType, returnSpelling;
+    std::vector<std::string> returnParts;
     std::vector<ParamInfo> params;
     Meta meta;
     bool isStatic = false, isVoidPointer = false;
@@ -17,6 +18,8 @@ struct FunctionInfo {
 struct PropertyInfo {
     std::string name, type, spelling;
     Meta meta;
+    /** Names inside of a list, map or handle that must be marked types, for example FItem in std::vector<FItem>. */
+    std::vector<std::string> parts;
     bool readOnly = false;
     bool bindWidget = false, optional = false;  ///< Pointer to a widget of the same name.
     int line = 0;
@@ -29,6 +32,8 @@ struct ClassInfo {
     Meta meta;
     bool abstract = false, script = false, widget = false;
     bool actor = false;                 ///< Runs on an object of the scene, so it is not created automatically.
+    bool object = false;                ///< Derives from UObject, so it can be created by its name.
+    bool isStruct = false;              ///< Marked with BppStruct(): a value for properties.
     int line = 0;
     std::string Qualified() const { return scope.empty() ? name : scope + "::" + name; }
 };

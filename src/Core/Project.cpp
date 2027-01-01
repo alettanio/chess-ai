@@ -91,7 +91,16 @@ bool FProject::Open(const std::string& path, std::string& error) {
     return true;
 }
 void FProject::Close() { folder.clear(); file.clear(); packaged = false; Settings = {}; }
-bool FProject::Save() const { return IsOpen() && ToJson(Settings).Save(file); }
+bool FProject::Save() const {
+    if (!IsOpen()) return false;
+    FJson root;
+    if (!FJson::Load(file, root) || !root.IsObject()) return false;
+    // Keep build settings and other project fields that the settings panel does not edit.
+    const auto settings = ToJson(Settings);
+    for (const auto& item : settings.Items()) root.Set(item.first, item.second);
+    if (Settings.Template.empty()) root.Remove("Template");
+    return root.Save(file);
+}
 
 std::string FProject::File() const { return file; }
 std::string FProject::Folder() const { return folder; }
@@ -145,7 +154,9 @@ bool FProject::Create(const FNewProject& project, std::string& file, std::string
     const bool ok = Write(root / ".gitignore", "Binaries/\nIntermediate/\nSaved/\n.vscode/\ncompile_commands.json\n");
     const auto target = root / (project.Name + Extension);
     // The project file comes last, so a folder that was interrupted is no project.
-    if (!ok || !ToJson(settings).Save(target.u8string())) { error = "The project file could not be written"; return false; }
+    auto descriptor = ToJson(settings);
+    for (const char* key : {"Includes", "LibraryPaths", "Libraries", "Depends"}) descriptor.Set(key, FJson::Array());
+    if (!ok || !descriptor.Save(target.u8string())) { error = "The project file could not be written"; return false; }
     file = Full(target);
     return true;
 }

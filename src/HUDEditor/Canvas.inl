@@ -7,7 +7,7 @@ Grip resizing = Grip::None;
 FRect dragStartRect{};
 std::vector<Guide> guides;
 bool snapping = true;
-float gridSize = 0;                    ///< Zero disables the grid.
+float gridSize = 8;                    ///< Zero disables the grid.
 bool marqueePossible = false, marquee = false, marqueeAdd = false;
 FVector2D marqueeStart{}, marqueeEnd{};
 std::function<void(float)> scrub;      ///< Active slider of the property panel.
@@ -203,7 +203,7 @@ void EndGesture() {
     if (GController.EnginePtr && GetCapture() == GController.EnginePtr->window) ReleaseCapture();
     Track();
 }
-bool InGesture() const { return isDragging || resizing != Grip::None || scrub; }
+bool InGesture() const { return splitter || paletteDrag>=0 || isDragging || resizing != Grip::None || scrub; }
 
 /** @brief Arrow keys: one unit, or ten with Shift. In boxes they change the order. */
 void Nudge(int x, int y, bool large) {
@@ -223,9 +223,9 @@ void Nudge(int x, int y, bool large) {
 }
 void ZoomToFit() {
     const auto workspace = GetWorkspaceRect();
-    camZoom = std::clamp(std::min(workspace.Width / kDesignWidth, workspace.Height / kDesignHeight) * .94f, kMinZoom, kMaxZoom);
-    camPanX = (kDesignWidth - workspace.Width / camZoom) * .5f;
-    camPanY = (kDesignHeight - workspace.Height / camZoom) * .5f;
+    camZoom = std::clamp(std::min(workspace.Width / FrameSize().X, workspace.Height / FrameSize().Y) * .94f, kMinZoom, kMaxZoom);
+    camPanX = (FrameSize().X - workspace.Width / camZoom) * .5f;
+    camPanY = (FrameSize().Y - workspace.Height / camZoom) * .5f;
     ClampCamera();
     hudDirty = true;
 }

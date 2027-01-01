@@ -1,0 +1,36 @@
+#version 450
+// Fast movements leave a trace, as in a film.
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(set = 0, binding = 1) uniform sampler2D velocity;
+layout(set = 0, binding = 2) uniform sampler2D depthImage;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants {
+    mat4 back;                  // screen of this frame to the last one
+    ivec2 size;
+    vec2 used, depthUsed;
+    float a, b, strength, own;  // own: 1 when the scene wrote the movement of its objects
+} pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.size), way = pc.own > 0.5 ? textureLod(velocity, uv * pc.depthUsed, 0.0).rg : vec2(10.0);
+    if (way.x > 5.0) {
+        float d = textureLod(depthImage, uv * pc.depthUsed, 0.0).r;
+        vec4 p = pc.back * vec4(uv * 2.0 - 1.0, d > 9e4 ? 1.0 : pc.b / d - pc.a, 1.0);
+        way = uv - (p.xy / p.w * 0.5 + 0.5);
+    }
+    way *= pc.strength;
+    float length2 = length(way * vec2(pc.size)), most = float(pc.size.y) * 0.05;
+    if (length2 > most) way *= most / length2;
+    vec3 sum = textureLod(scene, uv * pc.used, 0.0).rgb;
+    if (length2 > 0.5) {
+        const int Count = 14;
+        float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
+        sum = vec3(0.0);
+        for (int i = 0; i < Count; ++i) sum += textureLod(scene, clamp(uv + way * ((float(i) + noise) / float(Count) - 0.5), vec2(0.0), 1.0 - 0.5 / vec2(pc.size)) * pc.used, 0.0).rgb;
+        sum /= float(Count);
+    }
+    imageStore(target, at, vec4(sum, 1.0));
+}

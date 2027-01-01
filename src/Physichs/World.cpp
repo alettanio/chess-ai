@@ -2,6 +2,7 @@
 #include "Solver.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace BPP::Physics {
@@ -13,6 +14,8 @@ glm::vec3 Solve(const glm::mat3& K, glm::vec3 b) {
     const float d = glm::determinant(K);
     return std::abs(d) > 1e-18f ? glm::inverse(K) * b : glm::vec3(0);
 }
+/** Several contacts of one pair have numbers of their own. */
+uint64_t KeyOf(const Collider* c, const Manifold& m) { return StepContext::Key(c[m.a].id, c[m.b].id) ^ uint64_t(m.part) * 0x9E3779B97F4A7C15ull; }
 void Turn(Body& A, const State& a, Body& B, const State& b, glm::vec3 impulse) {
     if (a.invMass > 0) A.angularVelocity += a.invI * impulse;
     if (b.invMass > 0) B.angularVelocity -= b.invI * impulse;
@@ -53,6 +56,7 @@ void StepContext::PairsOf(const Collider* c, uint32_t i, const glm::vec3* lo, co
         if (!mobile(motion) && !mobile(other)) return true;
         // Kinematic bodies ignore everything that is not dynamic.
         if (motion != Motion::Dynamic && other != Motion::Dynamic && !c[i].body->trigger && !c[j].body->trigger) return true;
+        if (!Meets(*c[i].body, *c[j].body)) return true;
         if (lo[j].x > hi[i].x || hi[j].x < lo[i].x || lo[j].y > hi[i].y || hi[j].y < lo[i].y || lo[j].z > hi[i].z || hi[j].z < lo[i].z) return true;
         out.push_back(uint64_t(std::min(i, j)) << 32 | std::max(i, j));
         return true;
@@ -99,7 +103,7 @@ void StepContext::Prepare(Collider* c, std::vector<State>& s, float, std::vector
     for (auto& m : manifolds) {
         if (!m.solve) continue;
         stats.contacts += uint32_t(m.count);
-        const auto it = cache.find(Key(c[m.a].id, c[m.b].id));
+        const auto it = cache.find(KeyOf(c, m));
         // A different normal means that another side is touching now.
         if (it == cache.end() || glm::dot(it->second.normal, m.n) < 0.95f) continue;
         Body &A = *c[m.a].body, &B = *c[m.b].body;
@@ -107,7 +111,7 @@ void StepContext::Prepare(Collider* c, std::vector<State>& s, float, std::vector
         glm::vec3 t1, t2;
         tangents(m.n, t1, t2);
         uint32_t used = 0;
-        const float reach = 0.05f * std::max(0.2f, glm::length(c[m.a].shape == Shape::Box ? c[m.a].half : glm::vec3(c[m.a].radius)));
+        const float reach = 0.05f * std::max(0.2f, glm::length(c[m.a].shape == Shape::Box || c[m.a].data ? c[m.a].half : glm::vec3(c[m.a].radius)));
         for (int p = 0; p < m.count; ++p) {
             const auto local = glm::transpose(a.R) * (m.points[p] - a.p);
             int best = -1;
@@ -123,7 +127,7 @@ void StepContext::Prepare(Collider* c, std::vector<State>& s, float, std::vector
             m.pn[p] = old.pn;
             m.pt1[p] = old.pt1;
             m.pt2[p] = old.pt2;
-            apply(A, a, B, b, m.points[p] - a.p, m.points[p] - b.p, m.n * m.pn[p] + t1 * m.pt1[p] + t2 * m.pt2[p]);
+            apply(A, a, B, b, m.points[p] - a.p - a.com, m.points[p] - b.p - b.com, m.n * m.pn[p] + t1 * m.pt1[p] + t2 * m.pt2[p]);
             ++stats.warmStarted;
         }
     }
@@ -140,13 +144,14 @@ void StepContext::Prepare(Collider* c, std::vector<State>& s, float, std::vector
             if (moving(A) && B.sleeping) { wake(B); refresh(c[b], s[b]); }
             if (moving(B) && A.sleeping) { wake(A); refresh(c[a], s[a]); }
         }
+        joint.motorImpulse = 0;
         active.push_back({j, a, b});
         connected.emplace_back(a, b);
         Body world;
         State still;
         Body &A = *c[a].body, &B = b == UINT32_MAX ? world : *c[b].body;
         State &sa = s[a], &sb = b == UINT32_MAX ? still : s[b];
-        apply(A, sa, B, sb, sa.R * joint.anchorA, sb.R * joint.anchorB, joint.linearImpulse);
+        apply(A, sa, B, sb, sa.R * joint.anchorA - sa.com, sb.R * joint.anchorB - sb.com + (joint.type == JointType::Slider ? sa.p + sa.R * joint.anchorA - sb.p - sb.R * joint.anchorB : glm::vec3(0)), joint.linearImpulse);
         Turn(A, sa, B, sb, joint.angularImpulse);
     }
     stats.joints = uint32_t(active.size());
@@ -161,9 +166,33 @@ void StepContext::SolveJoint(uint32_t number, Collider* c, std::vector<State>& s
     Body &A = *c[row.a].body, &B = row.b == UINT32_MAX ? world : *c[row.b].body;
     State &a = s[row.a], &b = row.b == UINT32_MAX ? still : s[row.b];
     if (a.invMass + b.invMass <= 0) return;
-    const glm::vec3 ra = a.R * joint.anchorA, rb = b.R * joint.anchorB, gap = a.p + ra - b.p - rb;
+    const glm::vec3 gap = a.p + a.R * joint.anchorA - b.p - b.R * joint.anchorB, ra = a.R * joint.anchorA - a.com, rb = b.R * joint.anchorB - b.com;
 
-    if (joint.type == JointType::Fixed) {
+    if (joint.type == JointType::Slider) {
+        const glm::vec3 axis = glm::normalize(b.R * joint.axisB), arm = rb + gap;
+        const auto along = [&](glm::vec3 t, float wanted, float low, float high, float* sum) {
+            const glm::vec3 xa = glm::cross(ra, t), xb = glm::cross(arm, t);
+            const float k = a.invMass + b.invMass + glm::dot(xa, a.invI * xa) + glm::dot(xb, b.invI * xb);
+            if (k <= 1e-9f) return;
+            const float speed = glm::dot(A.velocity + glm::cross(A.angularVelocity, ra) - B.velocity - glm::cross(B.angularVelocity, arm), t), before = sum ? *sum : glm::dot(joint.linearImpulse, t);
+            const float after = std::clamp(before + (wanted - speed) / k, low, high);
+            // Only what holds the body on its line is remembered. An end of the way or a motor may be gone in the next step.
+            if (sum) *sum = after; else joint.linearImpulse += t * (after - before);
+            apply(A, a, B, b, ra, arm, t * (after - before));
+        };
+        constexpr float all = std::numeric_limits<float>::max();
+        glm::vec3 t1, t2;
+        tangents(axis, t1, t2);
+        for (const auto& t : {t1, t2}) along(t, -glm::dot(gap, t) * correction / h, -all, all, nullptr);
+        const float place = glm::dot(gap, axis);
+        if (joint.motorTorque > 0) along(axis, joint.motorSpeed, -joint.motorTorque * h, joint.motorTorque * h, &joint.motorImpulse);
+        if (joint.limited && joint.minAngle <= joint.maxAngle) {
+            float stop = 0;
+            const float low = (joint.minAngle - place) * (place < joint.minAngle ? correction : 1) / h, high = (joint.maxAngle - place) * (place > joint.maxAngle ? correction : 1) / h;
+            if (const float now = glm::dot(A.velocity + glm::cross(A.angularVelocity, ra) - B.velocity - glm::cross(B.angularVelocity, arm), axis); now < low) along(axis, low, -all, all, &stop); else if (now > high) along(axis, high, -all, all, &stop);
+        }
+    }
+    if (joint.type == JointType::Fixed || joint.type == JointType::Slider) {
         const glm::quat reference(joint.reference.w, joint.reference.x, joint.reference.y, joint.reference.z);
         glm::quat error = a.q * glm::conjugate(b.q * reference);
         if (error.w < 0) error = -error;
@@ -171,6 +200,23 @@ void StepContext::SolveJoint(uint32_t number, Collider* c, std::vector<State>& s
         const auto impulse = Solve(a.invI + b.invI, -(A.angularVelocity - B.angularVelocity) - angle * correction / h);
         joint.angularImpulse += impulse;
         Turn(A, a, B, b, impulse);
+        if (joint.type == JointType::Slider) return;
+    } else if (joint.type == JointType::Cone) {
+        const glm::vec3 u = glm::normalize(a.R * joint.axisA), v = glm::normalize(b.R * joint.axisB);
+        // One-sided: the bones move freely inside of the cone.
+        const auto limit = [&](glm::vec3 n, float angle, float most) {
+            const float k = glm::dot(n, (a.invI + b.invI) * n);
+            if (k <= 1e-9f) return;
+            const float speed = glm::dot(A.angularVelocity - B.angularVelocity, n), high = (most - angle) * (angle > most ? correction : 1) / h;
+            if (speed > high) Turn(A, a, B, b, n * ((high - speed) / k));
+        };
+        const auto side = glm::cross(v, u);
+        if (const float s = glm::length(side); s > 1e-5f) limit(side / s, std::atan2(s, glm::dot(u, v)), std::max(joint.maxAngle, 0.f));
+        const glm::quat reference(joint.reference.w, joint.reference.x, joint.reference.y, joint.reference.z);
+        const glm::quat turned = glm::conjugate(b.q) * a.q * glm::conjugate(reference);
+        const float twist = std::remainder(2 * std::atan2(glm::dot(glm::vec3(turned.x, turned.y, turned.z), glm::normalize(joint.axisB)), turned.w), 6.2831853f);
+        limit(v, twist, std::max(joint.twist, 0.f));
+        limit(-v, -twist, std::max(joint.twist, 0.f));
     } else if (joint.type == JointType::Hinge) {
         const glm::vec3 axis = glm::normalize(a.R * joint.axisA), other = glm::normalize(b.R * joint.axisB), swing = glm::cross(axis, other);
         glm::vec3 t1, t2;
@@ -241,7 +287,7 @@ void StepContext::Store(const Collider* c, const std::vector<State>& s, const st
     nextCache.clear();
     for (const auto& m : manifolds) {
         if (!m.solve || c[m.a].id == UINT32_MAX || c[m.b].id == UINT32_MAX) continue;
-        auto& entry = nextCache[Key(c[m.a].id, c[m.b].id)];
+        auto& entry = nextCache[KeyOf(c, m)];
         entry.normal = m.n;
         entry.count = m.count;
         for (int p = 0; p < m.count; ++p)
@@ -261,11 +307,12 @@ void StepContext::Refresh(const Collider& c, State& s, size_t i) {
     auto& old = seen[i];
     const auto rotation = c.rotation ? *c.rotation : glm::vec3(0);
     still[i] = !moving(*c.body) && c.id != UINT32_MAX && old.id == c.id && old.position == *c.position && old.rotation == rotation && old.half == c.half
-        && old.radius == c.radius && old.shape == c.shape && old.motion == c.body->motion && old.trigger == c.body->trigger;
+        && old.radius == c.radius && old.shape == c.shape && old.motion == c.body->motion && old.trigger == c.body->trigger
+        && old.layer == c.body->layer && old.mask == c.body->mask && old.owner == c.body->owner && old.data == c.data.get();
     // A body that has just fallen asleep still has the mass of a moving one.
     if (still[i] && old.state.invMass == 0) { s = old.state; return; }
     refresh(c, s);
-    old = {c.id, c.body->motion, c.shape, c.body->trigger, c.radius, *c.position, rotation, c.half, s};
+    old = {c.id, c.body->motion, c.shape, c.body->trigger, c.radius, *c.position, rotation, c.half, s, c.body->layer, c.body->mask, c.body->owner, c.data.get()};
 }
 int StepContext::Known(uint64_t pair, size_t& from) const {
     if (!still[size_t(pair >> 32)] || !still[uint32_t(pair)]) return -1;
@@ -327,6 +374,7 @@ void StepContext::FindIslands(const Collider* c, const std::vector<State>& s, co
 }
 
 struct World::Data : StepContext {};
+const AabbTree& TreeOf(const World& world) { return world.data->tree; }
 World::World() : data(new Data) {}
 World::~World() { delete data; }
 World::World(const World& other) : data(new Data(*other.data)) {}
@@ -349,7 +397,7 @@ void World::Step(Collider* c, size_t count, glm::vec3 gravity, float dt, Contact
         body.velocity = body.angularVelocity = glm::vec3(0);
         body.sleeping = true;
     }
-    if (!tuned.reuseResting) { data->seen.clear(); data->lastPairs.clear(); data->lastFound.clear(); data->lastHits.clear(); }
+    if (!tuned.reuseResting) { data->seen.clear(); data->lastPairs.clear(); data->lastFound.clear(); data->lastMore.clear(); data->lastHits.clear(); }
     data->stats.substeps = RunStep(c, count, gravity, dt, contacts, capacity, written, &tuned, data);
     data->stats.frozen = uint32_t(frozen.size());
     for (const auto& item : frozen) {
@@ -368,13 +416,14 @@ void World::Sync(const Collider* c, size_t count) {
     for (size_t i = 0; i < count; ++i) if (c[i].body->motion != Motion::Disabled) { const auto box = Bounds(c[i]); lo[i] = box.Min; hi[i] = box.Max; }
     data->Update(c, count, lo.data(), hi.data(), 0);
 }
-bool World::Raycast(const Collider* c, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly, int ignore) const {
+bool World::Raycast(const Collider* c, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly, int ignore, uint32_t ignoreOwner, uint16_t mask) const {
     hit = {};
     if (glm::dot(direction, direction) < 1e-12f) return false;
     direction = glm::normalize(direction);
     data->tree.Raycast(origin, direction, maxDistance, [&](uint32_t index, float length) {
         RayHit one;
-        if (int(index) == ignore || !Physics::Raycast(c + index, 1, origin, direction, length, one, solidOnly)) return length;
+        const auto& body = *c[index].body;
+        if (int(index) == ignore || !(body.layer & mask) || (ignoreOwner && body.owner == ignoreOwner) || !Physics::Raycast(c + index, 1, origin, direction, length, one, solidOnly)) return length;
         // The higher index wins a tie, as in the plain search.
         if (hit.index >= 0 && one.distance == hit.distance && int(index) < hit.index) return length;
         hit = one;

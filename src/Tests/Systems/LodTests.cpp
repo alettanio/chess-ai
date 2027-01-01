@@ -22,8 +22,8 @@ FShape Sphere(int rings, int segments) {
     }
     for (int y = 0; y < rings; ++y) for (int x = 0; x < segments; ++x) {
         const int a = y * (segments + 1) + x, b = a + segments + 1;
-        if (y) for (const int i : {a, a + 1, b}) s.indices.push_back(uint16_t(i));
-        if (y + 1 < rings) for (const int i : {a + 1, b + 1, b}) s.indices.push_back(uint16_t(i));
+        if (y) for (const int i : {a, a + 1, b}) s.indices.push_back(uint32_t(i));
+        if (y + 1 < rings) for (const int i : {a + 1, b + 1, b}) s.indices.push_back(uint32_t(i));
     }
     return s;
 }
@@ -33,7 +33,7 @@ FShape Flat(const FShape& source) {
     for (size_t t = 0; t < source.indices.size(); t += 3) {
         const auto &a = source.vertices[source.indices[t]].pos, &b = source.vertices[source.indices[t + 1]].pos, &c = source.vertices[source.indices[t + 2]].pos;
         const auto n = glm::normalize(glm::cross(b - a, c - a));
-        for (size_t k = 0; k < 3; ++k) { auto v = source.vertices[source.indices[t + k]]; v.Normal = Pack(n); s.indices.push_back(uint16_t(s.vertices.size())); s.vertices.push_back(v); }
+        for (size_t k = 0; k < 3; ++k) { auto v = source.vertices[source.indices[t + k]]; v.Normal = Pack(n); s.indices.push_back(uint32_t(s.vertices.size())); s.vertices.push_back(v); }
     }
     return s;
 }
@@ -52,7 +52,7 @@ void SmallGrid() {
     FShape grid;
     for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x)
         grid.vertices.push_back({{place[x], float((x * 7 + y * 5) % 4) * .05f, float(y)}, Pack(glm::normalize(glm::vec3(float(x - 2) * .1f, 1, float(y - 2) * .1f))), PackHalf2x16Bits({float(x) / 8, float(y) / 8})});
-    for (int y = 0; y + 1 < N; ++y) for (int x = 0; x + 1 < N; ++x) { const int a = y * N + x, b = a + N; for (const int i : {a, b, a + 1, a + 1, b, b + 1}) grid.indices.push_back(uint16_t(i)); }
+    for (int y = 0; y + 1 < N; ++y) for (int x = 0; x + 1 < N; ++x) { const int a = y * N + x, b = a + N; for (const int i : {a, b, a + 1, a + 1, b, b + 1}) grid.indices.push_back(uint32_t(i)); }
     std::vector<double> area(grid.vertices.size());
     for (size_t t = 0; t < grid.indices.size(); t += 3) {
         const auto p = [&](size_t k) { return glm::dvec3(grid.vertices[grid.indices[t + k]].pos); };
@@ -223,7 +223,7 @@ void Choice() {
 
 // ---- Smooth transitions ----------------------------------------------------
 using FCorners = std::array<std::array<float, 3>, 3>;
-std::multiset<FCorners> Places(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+std::multiset<FCorners> Places(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
     std::multiset<FCorners> result;
     for (size_t t = 0; t < indices.size(); t += 3) {
         FCorners c;
@@ -264,7 +264,7 @@ void Smooth() {
 
 // ---- Methods of a game -----------------------------------------------------
 /** Keeps every n-th ring and segment of a sphere. */
-FSimpleMesh Thin(const std::vector<Vertex>& vertices, const std::vector<uint16_t>&, size_t target) {
+FSimpleMesh Thin(const std::vector<Vertex>& vertices, const std::vector<uint32_t>&, size_t target) {
     int step = 2;
     while ((40 / step + 1) * (60 / step + 1) > int(target)) step += step == 2 ? 2 : 1;
     while (40 % step || 60 % step) ++step;
@@ -283,6 +283,11 @@ void Builders() {
     std::vector<size_t> targets;
     SetLodBuilder("Thin", [&](const auto& v, const auto& i, size_t target) { CHECK(v.size() == 41 * 61 && i.size() == shape.indices.size()); targets.push_back(target); return Thin(v, i, target); });
     CHECK(LodBuilders() == std::vector<std::string>{"Thin"} && LodBuilderRevision("Thin") > 0);
+    // Games from before meshes without a limit have functions with 16 bit indices.
+    SetLodBuilder("Older", [](const std::vector<Vertex>& v, const std::vector<uint16_t>& i, size_t target) { return Thin(v, std::vector<uint32_t>(i.begin(), i.end()), target); });
+    FSimpleMesh older;
+    CHECK(RunLodBuilder("Older", shape.vertices, shape.indices, 100, older) && !older.indices.empty());
+    SetLodBuilder("Older", {});
     const auto mesh = Cook(shape.vertices, shape.indices, s);
     CHECK(mesh.lodCount == 3 && targets == std::vector<size_t>({1251, 250}));
     CHECK(mesh.NumVertices(1) == 21 * 31 - 2 && mesh.lods[1].error > 1e-3f && mesh.lods[2].error > mesh.lods[1].error);

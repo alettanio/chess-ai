@@ -1,0 +1,32 @@
+#version 450
+// Things in front of and behind the focus become soft, as with a real lens.
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(set = 0, binding = 1) uniform sampler2D depthImage;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants { ivec2 size; vec2 used, depthUsed; float focus, range, most; } pc;   // most: largest radius in pixels
+layout(local_size_x = 8, local_size_y = 8) in;
+
+float depthAt(vec2 uv) { return textureLod(depthImage, uv * pc.depthUsed, 0.0).r; }
+float circle(float d) { return clamp((abs(d - pc.focus) / max(d, 0.01) * pc.focus - pc.range) / max(pc.focus * 0.5, 0.01), 0.0, 1.0) * pc.most; }
+vec3 colorAt(vec2 uv) { return textureLod(scene, clamp(uv, vec2(0.0), 1.0 - 0.5 / vec2(pc.size)) * pc.used, 0.0).rgb; }
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.size);
+    // The border of a near object is partly the background. It counts as the object, or a bright line would appear around it.
+    vec2 texel = 1.0 / vec2(pc.size);
+    float own = min(depthAt(uv), min(min(depthAt(uv + vec2(texel.x, 0)), depthAt(uv - vec2(texel.x, 0))), min(depthAt(uv + vec2(0, texel.y)), depthAt(uv - vec2(0, texel.y))))), size = circle(own), total = 1.0;
+    vec3 sum = colorAt(uv);
+    const int Count = 56;
+    for (int i = 0; i < Count; ++i) {
+        float r = sqrt((float(i) + 0.5) / float(Count)) * pc.most, a = float(i) * 2.39996323;
+        vec2 q = uv + vec2(cos(a), sin(a)) * r / vec2(pc.size);
+        float d = depthAt(q), c = circle(d);
+        // What lies behind must not flow over a sharp surface in front of it.
+        if (d > own) c = min(c, size * 2.0);
+        float w = smoothstep(r - 1.0, r + 1.0, c);
+        sum += mix(sum / total, colorAt(q), w);
+        total += 1.0;
+    }
+    imageStore(target, at, vec4(sum / total, 1.0));
+}

@@ -211,10 +211,12 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     }
 
     lodVertices.Create(device);
+    createEffects();
     // The scene render pass is now available to both graphics pipelines.
     createGraphicsPipeline();
     createHudPipeline();
     createComputePipeline();
+    createEffectPipelines();
     createCommandPool();
 
     computeCmdBuffers.resize(MAX_FRAMES_IN_FLIGHT);
@@ -255,7 +257,8 @@ uint32_t BppEngine::initEngine(std::vector<Object>& objects, const BPP::HudDraw&
     createFramebuffers();
     createSyncObjects();
     // Scenes, scripts and the interface get their textures from the same place, so each one is loaded once.
-    FAssets::Get().SetTextureLoader([this](const std::string& path) { return loadCachedTextureFromGPU(path); });
+    FAssets::Get().SetTextureLoader([this](const std::string& path, bool numbers) { return loadCachedTextureFromGPU(path, numbers); });
+    FAssets::Get().SetPictureMaker([this](const void* rgba, uint32_t width, uint32_t height, uint32_t old) { return uploadHudTexture(rgba, width, height, old, true); });
     BPP::Slate::SetTextureResolver([](const std::string& name, void*) { return FAssets::Get().Texture(name); }, nullptr);
     addConsoleCommands();
 
@@ -281,7 +284,6 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
 
     // Record GPU work for one frame: the scene goes into its own images, then the output pass
     // shows it in the acquired swapchain image and draws the interface on top.
-    updateQuality();
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = 0;
@@ -291,8 +293,9 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
         LOG_ERR("failed to begin recording command buffer!");
     }
     beginFrame(commandBuffer, currentFrame);
-    gpuProfiler.Reset(commandBuffer, currentFrame, FGpuProfiler::Shadows, 3);
+    gpuProfiler.Reset(commandBuffer, currentFrame, FGpuProfiler::Shadows, FGpuProfiler::Count - FGpuProfiler::Shadows);
     recordShadows(commandBuffer, currentFrame);
+    recordBeforeScene(commandBuffer, currentFrame);
 
     if (aaMode == EAntiAliasingMode::MSAA) {
         VkRenderPassBeginInfo msaaRpInfo{};
@@ -330,9 +333,10 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
         vkCmdEndRenderPass(commandBuffer);
     } else {
         const VkRect2D area = sceneArea(), used{{0, 0}, targets.SceneSize(area.extent)};
-        std::array<VkClearValue, 2> clearValues{};
+        std::array<VkClearValue, 3> clearValues{};
         clearValues[0].color = {{clearColor.r, clearColor.g, clearColor.b, 1.0f}};
         clearValues[1].depthStencil = {1.0f, 0};
+        clearValues[2].color = {{10, 10, 0, 0}};      // no movement of its own, see temporal.comp
         VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         pass.renderPass = occlusion.IsActive() ? targets.FirstPass() : targets.WholePass();
         pass.framebuffer = targets.SceneFramebuffer();
@@ -344,7 +348,7 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
         vkCmdEndRenderPass(commandBuffer);
         if (occlusion.IsActive()) {
             // The rest follows when the depth of the first part is known.
-            occlusion.Record(commandBuffer, computeDescriptorSets[currentFrame], used, objectscount);
+            occlusion.Record(commandBuffer, computeDescriptorSets[currentFrame], used, objectscount, objbuffers.Kinds());
             pass.renderPass = targets.SecondPass();
             pass.clearValueCount = 0;
             vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
@@ -352,6 +356,7 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
             vkCmdEndRenderPass(commandBuffer);
         }
 
+        recordEffects(commandBuffer, currentFrame);
         // The interface is drawn after smoothing and scaling, so text stays sharp.
         pass.renderPass = targets.OutputPass();
         pass.framebuffer = targets.OutputFramebuffer(imageIndex);
@@ -359,7 +364,7 @@ void BppEngine::recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imag
         pass.clearValueCount = 1;
         pass.pClearValues = clearValues.data();
         vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
-        drawSceneOutput(commandBuffer, area);
+        drawSceneOutput(commandBuffer, area, currentFrame);
         recordHudPass(commandBuffer, currentFrame);
         vkCmdEndRenderPass(commandBuffer);
     }
@@ -466,10 +471,21 @@ void BppEngine::updateHud(const BPP::HudDraw& hud) {
 
 void BppEngine::rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud) {
     vkDeviceWaitIdle(device);
+    // The object of the preview lies behind those of the scene. Its negative radius keeps it out of every other picture.
+    const auto own = objects.size();
+    objects.insert(objects.end(), extras.begin(), extras.end());
+    firstExtra = uint32_t(own);
+    const bool extra = preview.active && !preview.object.indices.empty();
+    if (extra) { objects.push_back(preview.object); objects.back().data.radius = -1; }
     objectscount = static_cast<uint32_t>(objects.size());
     createbuffers(device, phyDevice, objects, hud, objbuffers, objectscount,
         FVector2D(static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height)),
         transferCommandPool, transferQueue, *this);
+    previewIndex = extra ? objectscount - 1 : UINT32_MAX;
+    if (extra && preview.object.skin && !preview.pose.Matrices.empty()) setPose(previewIndex, preview.pose);
+    objects.resize(own);
+    lampAtlas.Everything();
+    knownProbes.clear();
     if (!objectscount) return;
     bindSceneData();
 }
@@ -490,7 +506,7 @@ void BppEngine::bindSceneData() {
         const auto set = computeDescriptorSets[i];
         write(descriptorSets[i], 1, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
         write(set, 0, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
-        write(set, 1, b.drawBuffer, 0, sizeof(DrawIndexedIndirectCommand) * 3 * objectscount);
+        write(set, 1, b.drawBuffer, 0, sizeof(DrawIndexedIndirectCommand) * ObjectBuffers::Groups * objectscount);
         write(set, 2, b.ObjectDataBuffer, b.objectStride * i + b.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
         write(set, 3, b.drawBuffer, b.stateOffset, sizeof(uint32_t) * objectscount);
         write(set, 4, b.statsBuffer, ObjectBuffers::StatsStride * i, ObjectBuffers::StatsStride);
@@ -498,8 +514,10 @@ void BppEngine::bindSceneData() {
         write(set, 7, b.ObjectDataBuffer, b.objectStride * i + b.boundsOffset, sizeof(ObjectBounds) * objectscount);
         if (i >= lightSets.size()) continue;
         write(lightSets[i], 0, b.ObjectDataBuffer, b.objectStride * i + b.materialOffset, sizeof(ObjectMaterial) * objectscount);
+        write(lightSets[i], 14, b.ObjectDataBuffer, b.objectStride * i + b.previousOffset, sizeof(ObjectData) * objectscount);
+        write(lightSets[i], 16, b.drawBuffer, b.stateOffset, sizeof(uint32_t) * objectscount);
         write(shadowSets[i], 0, b.ObjectDataBuffer, region, sizeof(ObjectData) * objectscount);
-        write(shadowSets[i], 1, shadows.Draws(), 0, sizeof(DrawIndexedIndirectCommand) * FShadowMaps::MaxCascades * objectscount);
+        write(shadowSets[i], 1, shadows.Draws(), 0, sizeof(DrawIndexedIndirectCommand) * FShadowMaps::CommandGroups * objectscount);
         write(shadowSets[i], 2, b.ObjectDataBuffer, b.objectStride * i + b.lodOffset, sizeof(MeshLod) * MaxMeshLods * objectscount);
         write(shadowSets[i], 7, b.ObjectDataBuffer, b.objectStride * i + b.boundsOffset, sizeof(ObjectBounds) * objectscount);
     }
@@ -519,9 +537,29 @@ void BppEngine::bindDepthPyramid() {
 
 void BppEngine::updateObjects(const std::vector<Object>& objects) {
     const size_t count = std::min(objects.size(), objbuffers.objectData.size());
-    for (size_t i = 0; i < count; ++i) { objbuffers.objectData[i] = objects[i].data; objbuffers.materials[i] = objects[i].material; }
+    for (size_t i = 0; i < count; ++i) {
+        auto& old = objbuffers.objectData[i];
+        const auto& now = objects[i].data;
+        if (old.position != now.position || old.rotation != now.rotation || old.scale != now.scale || old.radius != now.radius || (objbuffers.materials[i].flags ^ objects[i].material.flags) & MaterialNoShadow) {
+            // The shadows of lamps stay until something in their light moves.
+            for (const ObjectData* o : {static_cast<const ObjectData*>(&old), &now}) { const auto s = glm::abs(o->scale); lampAtlas.Moved(o->position, std::abs(o->radius) * std::max({s.x, s.y, s.z})); }
+        }
+        old = now;
+        objbuffers.materials[i] = objects[i].material;
+    }
     markTranslucent(objbuffers.objectData);
     if (count) objbuffers.objectsPending.fill(true);
+}
+
+void BppEngine::updateExtras() {
+    for (size_t k = 0; k < extras.size() && firstExtra + k < objbuffers.objectData.size(); ++k) {
+        const auto i = firstExtra + k;
+        objbuffers.objectData[i] = extras[k].data;
+        objbuffers.materials[i] = extras[k].material;
+        objbuffers.MarkInstances(i);
+    }
+    markTranslucent(objbuffers.objectData);
+    objbuffers.objectsPending.fill(true);
 }
 
 void BppEngine::beginFrame(VkCommandBuffer commands, uint32_t frame) {
@@ -529,10 +567,12 @@ void BppEngine::beginFrame(VkCommandBuffer commands, uint32_t frame) {
     if (collectSceneStats) collectStats(frame);
     decideOcclusion();
     uploader.Begin(frame);
+    compute.Begin(frame);
     applyMeshChanges(commands);
     updateTextures(commands, frame);
     refreshLods();
-    objbuffers.Flush(device, phyDevice, frame);
+    objbuffers.Flush(device, phyDevice, frame, aaMode == EAntiAliasingMode::Scene && targets.Quality().velocity);
+    skinning.Record(commands, compute, objbuffers.vertexBuffers.empty() ? VK_NULL_HANDLE : objbuffers.vertexBuffers[0], frame);
 }
 
 VkCommandBuffer BppEngine::recordCulling(uint32_t frame, const CullingView& view) {
@@ -548,7 +588,7 @@ VkCommandBuffer BppEngine::recordCulling(uint32_t frame, const CullingView& view
         CullingView constants = view;
         // A picture with fewer pixels needs fewer triangles.
         if (aaMode == EAntiAliasingMode::Scene) constants.pixelsPerUnit *= std::min(1.f, targets.Scale());
-        constants.objects = objectscount | (occlusion.IsActive() ? 1u << 31 : 0);
+        constants.objects = objectscount | (occlusion.IsActive() ? 1u << 31 : 0) | objbuffers.Kinds();
         // Commands and state are shared by all frames, so the previous frame has to finish its draws.
         VkMemoryBarrier previous{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         previous.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -568,8 +608,8 @@ VkCommandBuffer BppEngine::recordCulling(uint32_t frame, const CullingView& view
         vkCmdDispatch(cmd, (objectscount + 255) / 256, 1, 1);
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
         gpuProfiler.End(cmd, frame, FGpuProfiler::Culling);
     }
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) LOG_ERR("could not end the culling commands");
@@ -595,6 +635,8 @@ bool BppEngine::reloadShaders() {
     createGraphicsPipeline();
     createHudPipeline();
     createComputePipeline();
+    createEffectPipelines();
+    skyKey = 0;
     return aaMode == EAntiAliasingMode::MSAA || targets.CreatePipeline();
 }
 
@@ -765,6 +807,21 @@ void BppEngine::createLogicalDevice() {
     vkGetPhysicalDeviceFeatures(phyDevice, &supportedFeatures);
     standardFeatures.depthClamp = supportedFeatures.depthClamp;
     standardFeatures.drawIndirectFirstInstance = VK_TRUE; // smooth levels of detail, see compute.comp
+    // Effects do without what a card does not have.
+    standardFeatures.independentBlend = supportedFeatures.independentBlend;
+    standardFeatures.shaderStorageImageExtendedFormats = supportedFeatures.shaderStorageImageExtendedFormats;
+    standardFeatures.imageCubeArray = supportedFeatures.imageCubeArray;
+    standardFeatures.fillModeNonSolid = features.wireframe = supportedFeatures.fillModeNonSolid;
+    features.independentBlend = supportedFeatures.independentBlend;
+    features.storageFormats = supportedFeatures.shaderStorageImageExtendedFormats;
+    features.cubeArrays = supportedFeatures.imageCubeArray;
+    auto extensions = deviceExtensions;
+    uint32_t extensionCount = 0;
+    vkEnumerateDeviceExtensionProperties(phyDevice, nullptr, &extensionCount, nullptr);
+    std::vector<VkExtensionProperties> known(extensionCount);
+    vkEnumerateDeviceExtensionProperties(phyDevice, nullptr, &extensionCount, known.data());
+    features.memoryBudget = std::any_of(known.begin(), known.end(), [](const VkExtensionProperties& e) { return !std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME); });
+    if (features.memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 
     // Enable Vulkan 1.1 shader features used by the SPIR-V modules.
     VkPhysicalDeviceVulkan11Features features11{};
@@ -800,8 +857,8 @@ void BppEngine::createLogicalDevice() {
     createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
     createInfo.pQueueCreateInfos = queueCreateInfos.data();
 
-    createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
-    createInfo.ppEnabledExtensionNames = deviceExtensions.data();
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
     
     // validation
     createInfo.enabledLayerCount = useValidation() ? static_cast<uint32_t>(validationLayers.size()) : 0;
@@ -979,7 +1036,7 @@ void BppEngine::createDescriptorSetLayout() {
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     bindings[0].pImmutableSamplers = nullptr;
 
     bindings[1].binding = 1;
@@ -991,7 +1048,7 @@ void BppEngine::createDescriptorSetLayout() {
     bindings[2].binding = 2; 
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = maxTextureCount; // 3000
-    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     bindings[2].pImmutableSamplers = nullptr;
 
     // Apply descriptor-indexing flags to the bindless texture binding.
@@ -1064,7 +1121,7 @@ void BppEngine::createUniformBuffers() {
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         const uint32_t result = createBuffer(bufferSize,
-            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             uniformBuffers[i], uniformBuffersMemory[i], device, phyDevice);
         if (result != BUFFOR_SUCES_PASS ||
@@ -1082,9 +1139,9 @@ void BppEngine::createDescriptorPool() {
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     poolSizes[0].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT) * 3;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[1].descriptorCount = static_cast<uint32_t>((maxTextureCount + 3) * MAX_FRAMES_IN_FLIGHT); // and depth pyramid and shadow map
+    poolSizes[1].descriptorCount = static_cast<uint32_t>((maxTextureCount + 12) * MAX_FRAMES_IN_FLIGHT); // and depth pyramid, shadow maps and the last picture
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 14; // object data and materials for graphics; object data, commands, levels, state, counters and boxes for both kinds of culling
+    poolSizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 23; // object data and materials for graphics; object data, commands, levels, state, counters and boxes for both kinds of culling
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1371,10 +1428,12 @@ void BppEngine::cleanup() {
     // Release GPU objects in dependency order: frame resources, descriptors,
     // images, pipelines, command pools, device, then instance-level objects.
     removeConsoleCommands();
+    if (graphBuild) graphTask.Wait();
     cleanupSwapChain();
     BPP::SetTextMeasure(nullptr, nullptr);
     BPP::Slate::SetTextureResolver(nullptr, nullptr);
     FAssets::Get().SetTextureLoader({});
+    FAssets::Get().SetPictureMaker({});
     BPP::DestroyFontAtlas(hudFontAtlas);
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -1411,6 +1470,7 @@ void BppEngine::cleanup() {
     overlay.Destroy(device);
     particles.Destroy(device);
     lodVertices.Destroy();
+    skinning.Destroy(device);
     meshLibrary.Clear();
     geometry = {};
     textures.Destroy();
@@ -1434,6 +1494,7 @@ void BppEngine::cleanup() {
     if (hudPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, hudPipeline, nullptr);
     if (hudPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, hudPipelineLayout, nullptr);
     destroyScenePipelines();
+    destroyEffects();
     shadows.Destroy();
     vkDestroyDescriptorSetLayout(device, lightSetLayout, nullptr);
 

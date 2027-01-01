@@ -1,0 +1,26 @@
+#version 450
+// Light that a cube throws on a matt surface, as nine numbers per color (spherical harmonics).
+#include "cube.glsl"
+layout(set = 0, binding = 0) uniform samplerCube source;
+layout(std430, set = 0, binding = 1) buffer Harmonics { vec4 result[]; };
+layout(push_constant) uniform Constants { uint cube; float level; } pc;
+layout(local_size_x = 1) in;
+
+void main() {
+    const int Side = 16;
+    vec3 sum[9];
+    for (int i = 0; i < 9; ++i) sum[i] = vec3(0.0);
+    float total = 0.0;
+    for (uint face = 0u; face < 6u; ++face) for (int y = 0; y < Side; ++y) for (int x = 0; x < Side; ++x) {
+        vec2 uv = (vec2(x, y) + 0.5) / float(Side), p = uv * 2.0 - 1.0;
+        float weight = pow(1.0 + dot(p, p), -1.5);
+        vec3 d = cubeDirection(face, uv), c = textureLod(source, d, pc.level).rgb * weight;
+        total += weight;
+        sum[0] += c * 0.282095;
+        sum[1] += c * 0.488603 * d.y; sum[2] += c * 0.488603 * d.z; sum[3] += c * 0.488603 * d.x;
+        sum[4] += c * 1.092548 * d.x * d.y; sum[5] += c * 1.092548 * d.y * d.z; sum[7] += c * 1.092548 * d.x * d.z;
+        sum[6] += c * 0.315392 * (3.0 * d.z * d.z - 1.0); sum[8] += c * 0.546274 * (d.x * d.x - d.y * d.y);
+    }
+    // A matt surface blurs the picture with the cosine of the angle: 1, 2/3 and 1/4 for the three groups.
+    for (int i = 0; i < 9; ++i) result[pc.cube * 9u + uint(i)] = vec4(sum[i] * 12.5663706 / total * (i == 0 ? 1.0 : i < 4 ? 2.0 / 3.0 : 0.25), 0.0);
+}

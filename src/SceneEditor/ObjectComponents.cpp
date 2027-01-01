@@ -41,7 +41,7 @@ void Scene::UpdateModifiers(int i) {
         component.base = std::move(base);
     }
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     if (component.base) { vertices = component.base->vertices; indices = component.base->indices; }
     else component.mesh->ToTriangles(vertices, indices);
     if (component.modifiers.empty()) { component.modified.reset(); component.base.reset(); }

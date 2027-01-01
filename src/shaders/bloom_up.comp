@@ -1,0 +1,27 @@
+#version 450
+// Glow: every size of the picture is spread and added to the next larger one.
+#include "tonemap.glsl"
+layout(set = 0, binding = 0) uniform sampler2D smaller;     // glow so far
+layout(set = 0, binding = 1) uniform sampler2D picture;     // this size
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants { ivec2 size; vec2 texel, usedSmaller, usedPicture; float spread, threshold, last; } pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 bright(vec3 color) {
+    if (pc.threshold <= 0.0) return color;
+    float b = max(color.r, max(color.g, color.b)), knee = pc.threshold * 0.5, soft = clamp(b - pc.threshold + knee, 0.0, 2.0 * knee);
+    return color * max(soft * soft / (4.0 * knee + 1e-4), b - pc.threshold) / max(b, 1e-4);
+}
+vec3 load(vec2 uv) { return textureLod(smaller, clamp(uv, pc.texel * 0.5, pc.usedSmaller - pc.texel * 0.5), 0.0).rgb; }
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.size);
+    vec3 own = bright(textureLod(picture, uv * pc.usedPicture, 0.0).rgb), wide = vec3(0.0);
+    if (pc.last < 0.5) {
+        vec2 q = uv * pc.usedSmaller, t = pc.texel;
+        wide = (load(q) * 4.0 + (load(q + vec2(t.x, 0)) + load(q - vec2(t.x, 0)) + load(q + vec2(0, t.y)) + load(q - vec2(0, t.y))) * 2.0
+            + load(q + t) + load(q - t) + load(q + vec2(t.x, -t.y)) + load(q + vec2(-t.x, t.y))) / 16.0;
+    } else wide = own;
+    imageStore(target, at, vec4(mix(own, wide, pc.spread), 1.0));
+}

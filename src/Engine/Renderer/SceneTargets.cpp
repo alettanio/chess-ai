@@ -4,6 +4,7 @@
 #include "Engine/Renderer/Shajdercompilation.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace {
 constexpr VkImageLayout ColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, DepthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -18,6 +19,9 @@ struct FOutput {
     float smooth, sharpen;
 };
 enum class EPart { Whole, First, Second };
+constexpr VkFormat VelocityFormat = VK_FORMAT_R16G16_SFLOAT;
+constexpr VkDeviceSize LookStride = 256;
+static_assert(sizeof(FOutputLook) <= LookStride);
 
 VkAttachmentDescription Attachment(VkFormat format, VkSampleCountFlagBits samples, bool load, bool store, VkImageLayout before, VkImageLayout after) {
     VkAttachmentDescription a{};
@@ -32,30 +36,31 @@ VkAttachmentDescription Attachment(VkFormat format, VkSampleCountFlagBits sample
     return a;
 }
 /** Only layouts, load operations and the resolve differ between the parts, so the same pipelines fit all of them. */
-VkRenderPass CreateScenePass(VkDevice device, VkFormat color, VkFormat depth, VkSampleCountFlagBits samples, EPart part) {
+VkRenderPass CreateScenePass(VkDevice device, VkFormat color, VkFormat depth, VkSampleCountFlagBits samples, bool velocity, EPart part) {
     const bool multisampled = samples != VK_SAMPLE_COUNT_1_BIT, first = part == EPart::First, second = part == EPart::Second;
     const auto done = multisampled ? ColorLayout : ReadLayout;
     VkAttachmentDescription attachments[3]{
         Attachment(color, samples, second, !multisampled || first, second ? ColorLayout : VK_IMAGE_LAYOUT_UNDEFINED, first ? ColorLayout : done),
-        Attachment(depth, samples, second, first, second ? DepthLayout : VK_IMAGE_LAYOUT_UNDEFINED, DepthLayout),
+        Attachment(depth, samples, second, true, second ? DepthLayout : VK_IMAGE_LAYOUT_UNDEFINED, DepthLayout),
         Attachment(color, VK_SAMPLE_COUNT_1_BIT, false, !first, VK_IMAGE_LAYOUT_UNDEFINED, first ? ColorLayout : ReadLayout)};
     attachments[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    const VkAttachmentReference colorRef{0, ColorLayout}, depthRef{1, DepthLayout}, resolveRef{2, ColorLayout};
+    if (velocity) attachments[2] = Attachment(VelocityFormat, VK_SAMPLE_COUNT_1_BIT, second, true, second ? ColorLayout : VK_IMAGE_LAYOUT_UNDEFINED, first ? ColorLayout : ReadLayout);
+    const VkAttachmentReference colorRefs[]{{0, ColorLayout}, {2, ColorLayout}}, depthRef{1, DepthLayout}, resolveRef{2, ColorLayout};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorRef;
+    subpass.colorAttachmentCount = velocity ? 2 : 1;
+    subpass.pColorAttachments = colorRefs;
     subpass.pDepthStencilAttachment = &depthRef;
     if (multisampled && !first) subpass.pResolveAttachments = &resolveRef;
     // The previous frame uses the same images: it must have finished drawing and showing them.
     VkSubpassDependency dependency{};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
     dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    info.attachmentCount = multisampled ? 3 : 2;
+    info.attachmentCount = multisampled || velocity ? 3 : 2;
     info.pAttachments = attachments;
     info.subpassCount = info.dependencyCount = 1;
     info.pSubpasses = &subpass;
@@ -73,7 +78,7 @@ VkRenderPass CreateOutputPass(VkDevice device, VkFormat format) {
     subpass.pColorAttachments = &reference;
     VkSubpassDependency dependency{};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependency.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependency.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -120,21 +125,27 @@ void FSceneTargets::Create(VkDevice owner, VkPhysicalDevice physicalDevice, VkFo
     info.magFilter = info.minFilter = VK_FILTER_LINEAR;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     vkCreateSampler(device, &info, nullptr, &sampler);
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    const VkDescriptorSetLayoutBinding bindings[]{{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout.bindingCount = 1;
-    layout.pBindings = &binding;
+    layout.bindingCount = 4;
+    layout.pBindings = bindings;
     vkCreateDescriptorSetLayout(device, &layout, nullptr, &setLayout);
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    const VkDescriptorPoolSize poolSizes[]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * Frames}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, Frames}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Frames}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolInfo.maxSets = poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.maxSets = Frames;
+    poolInfo.poolSizeCount = 3;
+    poolInfo.pPoolSizes = poolSizes;
     vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool);
+    const VkDescriptorSetLayout layouts[]{setLayout, setLayout, setLayout};
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     allocate.descriptorPool = pool;
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &setLayout;
-    vkAllocateDescriptorSets(device, &allocate, &set);
+    allocate.descriptorSetCount = Frames;
+    allocate.pSetLayouts = layouts;
+    vkAllocateDescriptorSets(device, &allocate, sets);
+    void* mapped = nullptr;
+    if (createBuffer(LookStride * Frames, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, looks, lookMemory, device, physical) == 0 &&
+        vkMapMemory(device, lookMemory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) lookMap = static_cast<char*>(mapped);
     CreatePipeline();
 }
 
@@ -162,33 +173,29 @@ void FSceneTargets::Resize(VkExtent2D window, const std::vector<VkImageView>& vi
     vkGetPhysicalDeviceProperties(physical, &properties);
     const float limit = float(properties.limits.maxImageDimension2D) / float(std::max({window.width, window.height, 1u}));
     wanted.scale = std::clamp(wanted.scale, .25f, std::max(.25f, std::min(4.f, limit)));
-    if (!passes[0] || wanted.samples != quality.samples) {
+    if (wanted.samples > 1) wanted.velocity = false;
+    if (!passes[0] || wanted.samples != quality.samples || wanted.velocity != quality.velocity || wanted.precision != quality.precision) {
         DestroyPasses();
-        for (int i = 0; i < 3; ++i) passes[i] = CreateScenePass(device, colorFormat, depthFormat, VkSampleCountFlagBits(wanted.samples), EPart(i));
+        sceneFormat = wanted.precision == 2 ? VK_FORMAT_R16G16B16A16_SFLOAT : wanted.precision == 1 ? VK_FORMAT_B10G11R11_UFLOAT_PACK32 : colorFormat;
+        for (int i = 0; i < 3; ++i) passes[i] = CreateScenePass(device, sceneFormat, depthFormat, VkSampleCountFlagBits(wanted.samples), wanted.velocity, EPart(i));
     }
     quality = wanted;
     scale = quality.scale;
     size = {std::max(1u, uint32_t(std::ceil(float(window.width) * scale))), std::max(1u, uint32_t(std::ceil(float(window.height) * scale)))};
     const bool multisampled = quality.samples > 1;
-    bool good = CreateImage(color, colorFormat, VK_SAMPLE_COUNT_1_BIT, ColorTarget | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT) &&
+    bool good = CreateImage(color, sceneFormat, VK_SAMPLE_COUNT_1_BIT, ColorTarget | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT) &&
                 CreateImage(depth, depthFormat, Samples(), DepthTarget | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
-    if (good && multisampled) good = CreateImage(samples, colorFormat, Samples(), ColorTarget, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (good && multisampled) good = CreateImage(samples, sceneFormat, Samples(), ColorTarget, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (good && quality.velocity) good = CreateImage(velocity, VelocityFormat, VK_SAMPLE_COUNT_1_BIT, ColorTarget | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!good) {
         // A picture without smooth edges is better than none.
-        if (quality.samples > 1 || quality.scale > 1) { LOG_ERR("Not enough graphics memory for this anti-aliasing"); Resize(window, views, {}); return; }
+        if (quality.samples > 1 || quality.scale > 1) { LOG_ERR("Not enough graphics memory for this anti-aliasing"); Resize(window, views, {1, 1, false, 0}); return; }
         LOG_ERR("could not create the images of the scene");
         return;
     }
-    const VkImageView attachments[]{multisampled ? samples.view : color.view, depth.view, color.view};
-    sceneFramebuffer = CreateFramebuffer(device, passes[0], attachments, multisampled ? 3 : 2, size);
+    const VkImageView attachments[]{multisampled ? samples.view : color.view, depth.view, quality.velocity ? velocity.view : color.view};
+    sceneFramebuffer = CreateFramebuffer(device, passes[0], attachments, multisampled || quality.velocity ? 3 : 2, size);
     for (const auto view : views) outputFramebuffers.push_back(CreateFramebuffer(device, outputPass, &view, 1, window));
-    const VkDescriptorImageInfo image{sampler, color.view, ReadLayout};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = set;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &image;
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
 }
 
 void FSceneTargets::SetScale(float value) { scale = std::clamp(value, .25f * quality.scale, quality.scale); }
@@ -260,16 +267,30 @@ bool FSceneTargets::CreatePipeline() {
     return true;
 }
 
-void FSceneTargets::DrawOutput(VkCommandBuffer commands, VkRect2D area, float smooth, float sharpen) const {
-    if (!pipeline || !color.view || !area.extent.width || !area.extent.height) return;
-    const auto used = SceneSize(area.extent);
-    const FOutput constants{{float(area.offset.x), float(area.offset.y), 1 / float(area.extent.width), 1 / float(area.extent.height)},
-                            {float(used.width) / float(size.width), float(used.height) / float(size.height)}, {1 / float(size.width), 1 / float(size.height)}, smooth, sharpen};
+void FSceneTargets::DrawOutput(VkCommandBuffer commands, VkRect2D area, const FOutputInput& input, uint32_t frame) {
+    if (!pipeline || !input.picture.view || !lookMap || frame >= Frames || !area.extent.width || !area.extent.height) return;
+    const auto &used = input.picture.used, &texel = input.picture.texel;
+    const FOutput constants{{float(area.offset.x), float(area.offset.y), 1 / float(area.extent.width), 1 / float(area.extent.height)}, {used.x, used.y}, {texel.x, texel.y}, input.smooth, input.sharpen};
+    std::memcpy(lookMap + LookStride * frame, &input.look, sizeof input.look);
+    // The picture may be another one in every frame, for example with temporal smoothing.
+    const VkDescriptorImageInfo images[]{{sampler, input.picture.view, input.picture.layout}, {input.glow.sampler, input.glow.view, input.glow.layout}};
+    const VkDescriptorBufferInfo buffers[]{{input.exposure, 0, VK_WHOLE_SIZE}, {looks, LookStride * frame, sizeof(FOutputLook)}};
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = sets[frame];
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[i].pImageInfo = i < 2 ? &images[i] : nullptr;
+        writes[i].pBufferInfo = i < 2 ? nullptr : &buffers[i - 2];
+    }
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
     const VkViewport viewport{float(area.offset.x), float(area.offset.y), float(area.extent.width), float(area.extent.height), 0, 1};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &area);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sets[frame], 0, nullptr);
     vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof constants, &constants);
     vkCmdDraw(commands, 3, 1, 0, 0);
 }
@@ -279,7 +300,7 @@ void FSceneTargets::DestroyImages() {
     outputFramebuffers.clear();
     if (sceneFramebuffer) vkDestroyFramebuffer(device, sceneFramebuffer, nullptr);
     sceneFramebuffer = VK_NULL_HANDLE;
-    for (auto* image : {&color, &samples, &depth}) {
+    for (auto* image : {&color, &samples, &depth, &velocity}) {
         if (image->view) vkDestroyImageView(device, image->view, nullptr);
         if (image->image) vkDestroyImage(device, image->image, nullptr);
         if (image->memory) vkFreeMemory(device, image->memory, nullptr);
@@ -297,6 +318,8 @@ void FSceneTargets::Destroy() {
     if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
     if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+    if (looks) vkDestroyBuffer(device, looks, nullptr);
+    if (lookMemory) vkFreeMemory(device, lookMemory, nullptr);
     if (sampler) vkDestroySampler(device, sampler, nullptr);
     if (outputPass) vkDestroyRenderPass(device, outputPass, nullptr);
     *this = {};

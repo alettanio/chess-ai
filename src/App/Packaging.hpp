@@ -10,7 +10,7 @@ namespace Packaging {
  * @param missing Names that were not found anywhere.
  */
 std::vector<std::filesystem::path> FindLibraries(const std::vector<std::filesystem::path>& programs, std::vector<std::string>& missing);
-/** @brief Copy the DLLs that Game.dll of the open project uses to its Binaries. Equal files are skipped. Returns the reason when it fails. */
+/** @brief Install physics, gameplay and their dependencies, plus imports of Game.dll when present. */
 std::string CopyLibraries();
 /**
  * @brief Build the scripts and write the open project as a game that runs without the engine.

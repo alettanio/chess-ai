@@ -1,4 +1,5 @@
 #include "App/UI/ProjectWindows.hpp"
+#include "App/Packaging.hpp"
 #include "App/UI/Icons.hpp"
 #include "Engine/Assets/Assets.hpp"
 #include <algorithm>
@@ -174,8 +175,19 @@ void GameWindow::Changed() {
     settings.Width = int(Width->Value + .5f);
     settings.Height = int(Height->Value + .5f);
     settings.bFullscreen = Fullscreen->IsChecked();
+    const bool install = !settings.bCopyLibraries && CopyLibraries->IsChecked();
     settings.bCopyLibraries = CopyLibraries->IsChecked();
     unsaved = true;
+    if (install && !Studio().game.IsBuilding()) InstallLibraries();
+}
+void GameWindow::InstallLibraries() {
+    if (Studio().game.IsBuilding() || Studio().IsPackaging()) {
+        Studio().Notify("Wait for the build to finish", Slate::ENotification::Warning);
+        return;
+    }
+    const auto problem = Packaging::CopyLibraries();
+    if (problem.empty()) Studio().Notify("Physics and game libraries are up to date", Slate::ENotification::Success);
+    else Studio().Notify(problem, Slate::ENotification::Error);
 }
 void GameWindow::Save() {
     if (!unsaved) return;

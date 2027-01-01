@@ -26,7 +26,7 @@ void AreaFrame::SetEditor(const std::string& next, std::vector<std::unique_ptr<W
     auto created = CreateWidget<StudioWidget>(std::string(type->PageClass));
     if (!created || !created->MissingWidgets.empty()) {
         missing = std::make_unique<TextBlock>();
-        missing->Text = "  The page " + std::string(type->PageClass) + " is missing or incomplete. See bpp-engine.log";
+        missing->Text = "  The page " + std::string(type->PageClass) + " is missing or incomplete. See latest.log";
         missing->ColorAndOpacity = Colors::Danger;
         missing->VisibilityState = Visibility::HitTestInvisible;
         Body->AddChild(missing.get());

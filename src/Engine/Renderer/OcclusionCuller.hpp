@@ -38,7 +38,7 @@ public:
     VkImageView Pyramid() const { return pyramidView; }
     VkSampler Sampler() const { return sampler; }
     /** @brief Commands between both passes: build the pyramid and test all objects. The viewport is the used part of the depth image. */
-    void Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects);
+    void Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects, uint32_t kinds);
 private:
     struct FLevel { VkImageView view = VK_NULL_HANDLE; VkDescriptorSet set = VK_NULL_HANDLE; };
     void DestroyImages();

@@ -14,6 +14,7 @@
 #include "BuildTool/Graph.hpp"
 #include "BuildTool/Process.hpp"
 #include "Common/Files.hpp"
+#include "Core/LibraryImports.hpp"
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -96,6 +97,41 @@ struct BuildLock {
     void Release() { if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); mutex = nullptr; } }
 };
 BuildLock lock;
+
+// Only stage DLLs actually imported by the game or one of its private dependencies.
+void StageGameLibraries(const Project& project) {
+    namespace fs = tool::fs;
+    const auto& game = project.Find("Game");
+    auto folders = game.libraryPaths;
+    for (const auto& name : game.libraries) {
+        const fs::path file(name);
+        if (file.is_absolute()) folders.push_back(tool::Slashes(file.parent_path()));
+    }
+    if (folders.empty()) return;
+    std::set<std::string> seen{"game.dll"};
+    std::vector<fs::path> pending{game.Output()};
+    while (!pending.empty()) {
+        const auto file = pending.back();
+        pending.pop_back();
+        for (const auto& name : BPP::LibraryImports(file)) {
+            const fs::path leaf(name);
+            if (leaf != leaf.filename() || tool::Lower(leaf.extension().string()) != ".dll" ||
+                !seen.insert(tool::Lower(name)).second || fs::exists(fs::path(project.binaryFolder) / leaf)) continue;
+            for (const auto& folder : folders) {
+                const auto source = fs::path(folder) / leaf;
+                if (!fs::is_regular_file(source)) continue;
+                const auto dest = fs::path(game.outputFolder) / leaf;
+                if (!fs::exists(dest) || fs::file_size(source) != fs::file_size(dest) ||
+                    fs::last_write_time(source) != fs::last_write_time(dest)) {
+                    if (!CopyFileW(source.c_str(), dest.c_str(), FALSE))
+                        throw std::runtime_error("error: Cannot copy " + source.string() + " to " + dest.string());
+                }
+                pending.push_back(source);
+                break;
+            }
+        }
+    }
+}
 
 struct Builder {
     Project& project;
@@ -204,7 +240,10 @@ struct Builder {
         if (!request.only) return Execute(project.Closure(names), generated, database);
         std::vector<const Target*> targets;
         for (const auto& name : names) targets.push_back(&project.Find(name));
-        return Execute(targets, generated, database);
+        if (!Execute(targets, generated, database)) return false;
+        if (!project.gameFolder.empty() && !request.options.dryRun &&
+            std::find(targets.begin(), targets.end(), &project.Find("Game")) != targets.end()) StageGameLibraries(project);
+        return true;
     }
     void Clean(const std::vector<std::string>& names) {
         Planner planner(project, request.options);
@@ -332,8 +371,8 @@ int main() try {
         request.only = true;
         request.command = "build";
         request.targets = {"Game"};
-        // A new game can be opened in the code editor right away.
-        if (!project.gameFolder.empty() && !request.options.dryRun && !tool::fs::exists(project.gameFolder + "/.vscode/c_cpp_properties.json")) WriteEditorFiles(project, request.options.profile);
+        // Refresh generated settings after engine upgrades or moves. WriteOwn preserves custom files.
+        if (!project.gameFolder.empty() && !request.options.dryRun) WriteEditorFiles(project, request.options.profile);
     }
     // The engine itself runs in the editor, so a game never builds the tools.
     if (!project.gameFolder.empty()) request.only = true;

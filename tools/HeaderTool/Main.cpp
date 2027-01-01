@@ -79,6 +79,8 @@ int main() try {
             ++classes;
             functions += info.functions.size();
             properties += info.properties.size();
+            // Tests are programs of their own, so their names never meet those of a game.
+            if (job.module.unlisted) continue;
             if (auto [it, added] = owners.emplace(info.name, job.module.name); !added && it->second != job.module.name)
                 diagnostics.Error(info.file, info.line, "Class " + info.name + " is already reflected by module " + it->second);
         }

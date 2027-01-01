@@ -43,12 +43,15 @@ void CommitInlineEdit() {
     const auto commit = std::move(editCommit);
     CancelInlineEdit();
     if (commit) commit(text);
-    else if (key == "newTab") AddWindow(SanitizeWidgetName(text));
     else if (key == "renameTab") {
         RenamePage(namingPage, text);
     } else if (key == "nodeName") {
-        if (IsPageRoot(selectedNodeId)) RenamePage(PageOfRoot(selectedNodeId), text);
-        else if (auto* n = FindNode(selectedNodeId)) n->name = UniqueName(SanitizeWidgetName(text), n->id);
+        if (IsPageRoot(selectedNodeId)) { if(!FProject::Get().IsOpen()) RenamePage(PageOfRoot(selectedNodeId), text); }
+        else if (auto* n = FindNode(selectedNodeId)) {
+            auto name=SanitizeWidgetName(text);
+            if(n->data.bIsVariable && name.empty()) name=WidgetTypeName(n->type);
+            n->name=UniqueName(name,n->id);
+        }
     }
     hudDirty = true;
 }
@@ -129,6 +132,7 @@ static bool ParseNumber(const std::string& source, float& out) {
 /** @brief Accepts #RRGGBB, #RRGGBBAA and three or four numbers in the current format. */
 bool ParseColorText(const std::string& text, BPP::FLinearColor& out) {
     if (text.find('#') != std::string::npos) return BPP::ParseColor(text, out);
+    if (GEditor.colorFormat == ColorFormatMode::Hex && (text.size() == 6 || text.size() == 8) && text.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) return BPP::ParseColor("#" + text, out);
     const auto values = BPP::ParseNumbers(text);
     if (values.size() < 3) return BPP::ParseColor(text, out);
     const bool bytes = GEditor.colorFormat == ColorFormatMode::Rgba255 || GEditor.colorFormat == ColorFormatMode::Rgb255;
@@ -141,6 +145,26 @@ bool ParseColorText(const std::string& text, BPP::FLinearColor& out) {
 static void SetProperty(EditorNode& n, const std::string& name, BppValue value) {
     for (auto& [key, stored] : n.data.Props) if (key == name) { stored = std::move(value); return; }
     n.data.Props.emplace_back(name, std::move(value));
+}
+/** @brief A color needs something that it can be seen on: an outline a width, and a shadow a distance. */
+void ShowColor(EditorNode& n, const std::string& name) {
+    static constexpr struct { const char *color, *other, *value; } pairs[] = {{"OutlineColor", "OutlineThickness", "2"}, {"ShadowColor", "ShadowOffset", "1 1"}};
+    for (const auto& pair : pairs) {
+        const std::string color = pair.color;
+        if (name.size() < color.size() || name.compare(name.size() - color.size(), color.size(), color)) continue;
+        const auto prefix = name.substr(0, name.size() - color.size());
+        const auto stored = [&](const EditorNode& node, const std::string& key) -> const BppValue* {
+            for (const auto& [known, value] : node.data.Props) if (known == key) return &value;
+            return nullptr;
+        };
+        const auto* value = stored(n, prefix + pair.other);
+        // An instance without a value of its own has the one of its class.
+        if (!value && !prefix.empty()) if (const auto* source = FindNode(uint32_t(std::strtoul(prefix.c_str() + 5, nullptr, 10)))) value = stored(*source, pair.other);
+        const auto numbers = value ? BPP::ParseNumbers(value->AsString()) : std::vector<float>{};
+        if (std::any_of(numbers.begin(), numbers.end(), [](float v) { return v != 0; })) continue;
+        SetProperty(n, prefix + pair.other, BPP::ParseNumbers(pair.value).size() == 1 ? BppValue(float(std::atof(pair.value))) : BppValue(pair.value));
+        statusMessage = std::string(pair.other) + " was 0, so the color would not be visible. It is " + pair.value + " now";
+    }
 }
 /** @brief Change anchors so that the widget stays where it is. Stretched sides become margins. */
 void SetAnchorsKeepingPlace(EditorNode& n, const BPP::FAnchors& anchors) {
@@ -259,9 +283,8 @@ void HandleKey(const BPP::FKeyEvent& event) {
     }
     if (event.Ctrl && !event.Alt) {
         switch (event.Key) {
-            case 'S': if (event.Repeat) return; if (event.Shift) AskSaveAs(); else SaveToFile(filePath); return;
-            case 'O': if (!event.Repeat) AskOpen(); return;
-            case 'N': if (!event.Repeat && ConfirmDiscard()) NewDocument(); return;
+            case 'S': if (event.Repeat) return; if (event.Shift && !FProject::Get().IsOpen()) AskSaveAs(); else SaveToFile(filePath); return;
+            case 'O': if (!event.Repeat && !FProject::Get().IsOpen()) AskOpen(); return;
             case 'Z': History(event.Shift); return;
             case 'Y': History(true); return;
             case 'C': Copy(); return;
@@ -305,6 +328,7 @@ void HandleKey(const BPP::FKeyEvent& event) {
 }
 /** @brief Undo the movement of the active mouse gesture. */
 void CancelGesture() {
+    if(splitter||paletteDrag>=0){ HandleLeftUp(0,0); return; }
     nodes = baseline.nodes;
     EndGesture();
     ComputeAllNodeRects();

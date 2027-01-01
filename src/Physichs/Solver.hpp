@@ -2,6 +2,7 @@
 #include "AabbTree.hpp"
 #include "Physichs.hpp"
 #include <glm/gtc/quaternion.hpp>
+#include <functional>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -17,6 +18,8 @@ struct State {
     glm::vec3 invILocal{0};
     float invMass = 0;
     bool rotated = false;   // orientation changed during this step
+    glm::vec3 com{0};       // from p to the middle of the mass, in world space
+    glm::vec3 comLocal{0};
 };
 
 struct Manifold {
@@ -28,7 +31,19 @@ struct Manifold {
     float depths[8]{};      // penetration at each point
     float pn[8]{}, pt1[8]{}, pt2[8]{}, target[8]{};
     bool trigger = false, solve = true;
+    // Only for shapes with several pieces, see Contacts.cpp.
+    bool pieces = false;
+    uint16_t part = 0;      // number of the contact when a pair has several
+    glm::vec3 onA[8], onB[8];
 };
+/** @brief Contacts of all shapes that need Collider::data. first contains what every one of them shares. */
+void CollideShapes(const Collider& A, const State& a, const Collider& B, const State& b, Manifold first, std::vector<Manifold>& out);
+/** @brief New depths after the bodies have moved. False when they no longer touch. */
+bool MoveManifold(const State& a, const State& b, Manifold& m);
+struct Convex;
+Convex ConvexOf(const Collider& c, glm::vec3 p, const glm::mat3& R);
+bool NeedsPieces(const Collider& c);
+void ForPieces(const Collider& c, glm::vec3 p, const glm::mat3& R, glm::vec3 low, glm::vec3 high, const std::function<void(const Convex&, glm::vec3 flat)>& visit);
 
 Aabb Bounds(const Collider& collider);
 bool moving(const Body& body);
@@ -55,12 +70,13 @@ struct StepContext {
     WorldStats stats;
 
     // For Settings::reuseResting: what every body looked like in the last substep, and the contacts found then.
-    struct Seen { uint32_t id = UINT32_MAX; Motion motion = Motion::Disabled; Shape shape = Shape::Box; bool trigger = false; float radius = 0; glm::vec3 position{0}, rotation{0}, half{0}; State state; };
+    struct Seen { uint32_t id = UINT32_MAX; Motion motion = Motion::Disabled; Shape shape = Shape::Box; bool trigger = false; float radius = 0; glm::vec3 position{0}, rotation{0}, half{0}; State state; uint16_t layer = 1, mask = 0xFFFF; uint32_t owner = 0; const ShapeData* data = nullptr; };
     std::vector<Seen> seen;
     std::vector<char> still, lastHits, hits;
     std::vector<uint64_t> lastPairs;
     std::vector<std::vector<uint64_t>> pairsOfBatch;
     std::vector<Manifold> lastFound, found;
+    std::vector<std::vector<Manifold>> lastMore, more;     ///< Further contacts of the same pair.
     /** @brief Reuse the state of a resting body that has not changed, or remember the new one. */
     void Refresh(const Collider& c, State& s, size_t index);
     /** @brief Position of a pair in lastPairs, or -1 when it has to be tested. `from` moves forward with sorted pairs. */

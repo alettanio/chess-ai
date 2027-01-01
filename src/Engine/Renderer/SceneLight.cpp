@@ -1,5 +1,6 @@
 // Sun, shadows and materials: the second descriptor set of the scene and the values of each frame.
 #include "Engine/Engine.hpp"
+#include "Engine/Renderer/ViewModes.hpp"
 #include "Core/Core.h"
 #include "Core/Systems/Console.hpp"
 #include <algorithm>
@@ -16,17 +17,20 @@ TConsoleVariable<int> CVarInterval("r.ShadowInterval", 1, "Draw distant shadow m
 }
 
 void BppEngine::createLightLayout() {
-    VkDescriptorSetLayoutBinding bindings[]{
-        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    // Materials, both kinds of shadow maps, lamps, their boxes and views, depth without a comparison, cubes and their light, and the last picture.
+    constexpr auto Buffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, Image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    const VkDescriptorType types[]{Buffer, Image, Image, Buffer, Buffer, Buffer, Image, Image, Image, Buffer, Image, Image, Image, Image, Buffer, Buffer, Buffer};
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    for (const auto type : types) bindings.push_back({uint32_t(bindings.size()), type, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
     VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    info.bindingCount = 2;
-    info.pBindings = bindings;
+    info.bindingCount = uint32_t(bindings.size());
+    info.pBindings = bindings.data();
     if (vkCreateDescriptorSetLayout(device, &info, nullptr, &lightSetLayout) != VK_SUCCESS) LOG_ERR("could not create the layout of the light set");
     VkPhysicalDeviceFeatures features{};
     vkGetPhysicalDeviceFeatures(phyDevice, &features);
     shadows.Create(device, phyDevice, depthFormat(), pipelineCache, features.depthClamp);
     shadows.Resize(1, 1);
+    shadows.ResizeLamps(1);
 }
 void BppEngine::createLightSets() {
     std::vector<VkDescriptorSetLayout> layouts(ObjectBuffers::FrameSlots, lightSetLayout);
@@ -40,20 +44,26 @@ void BppEngine::createLightSets() {
     lightSets.assign(sets.begin(), sets.begin() + ObjectBuffers::FrameSlots);
     shadowSets.assign(sets.begin() + ObjectBuffers::FrameSlots, sets.end());
     bindShadowMap();
+    bindEffects();
 }
 void BppEngine::bindShadowMap() {
-    const VkDescriptorImageInfo info{shadows.Sampler(), shadows.View(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    for (const auto set : lightSets) {
+    constexpr auto Layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    const std::pair<uint32_t, VkDescriptorImageInfo> images[]{{1, {shadows.Sampler(), shadows.View(), Layout}}, {2, {shadows.Sampler(), shadows.LampView(), Layout}}, {6, {shadows.DepthSampler(), shadows.LampView(), Layout}}, {7, {shadows.DepthSampler(), shadows.View(), Layout}}};
+    for (const auto set : lightSets) for (const auto& [binding, image] : images) {
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = set;
-        write.dstBinding = write.descriptorCount = 1;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &info;
+        write.pImageInfo = &image;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     }
 }
 
 void BppEngine::setFrameUniforms(uint32_t frame, UniformBufferObject ubo) {
+    updateQuality();
+    updateMaterials(frame);
+    writeLamps(frame, ubo);
     const glm::mat4 world = glm::inverse(ubo.view);
     ubo.eye = glm::vec4(glm::vec3(world[3]), ubo.proj[3][3] < .5f ? 1.f : 0.f);
     frameEye = glm::vec3(world[3]);
@@ -95,12 +105,24 @@ void BppEngine::setFrameUniforms(uint32_t frame, UniformBufferObject ubo) {
         ubo.shadowEnd = cascades.ends;
         ubo.shadowInfo = {float(shadows.Cascades()), *CVarSoftness, 1.f, 1.f / float(shadows.Size())};
     } else ubo.shadowInfo = {};
+    frameValues = ubo;
+    const auto& s = ubo.screenEffects;
+    chooseVariant((ubo.clusterInfo.w > .5f ? FeatureLamps : 0) | (s.x > 0 || s.y > 0 || s.z > 0 ? FeatureScreen : 0) | (ubo.skyLight.w > .5f ? FeatureSurroundings : 0) |
+                  (ubo.volumetric.x > .5f ? FeatureFogVolume : 0) | (objbuffers.maps ? FeatureMaps : 0) | (s.w > 0 && ubo.shadowInfo.x > 0 ? FeatureSoftSun : 0) | (objbuffers.graphs ? FeatureGraphs : 0) |
+                  (ubo.sceneInfo.w == int(EViewMode::Wireframe) ? FeatureWireframe : 0) | (ubo.sceneInfo.w == int(EViewMode::XRay) ? FeatureXRay : 0));
     std::memcpy(uniformBuffersMapped[frame], &ubo, sizeof ubo);
     skyVisible = ubo.skyTop.w > .5f && ubo.sceneInfo.w == 0;
 }
 void BppEngine::recordShadows(VkCommandBuffer commands, uint32_t frame) {
-    if (!shadowMask && !shadows.IsNew()) return;
+    if (!shadowMask && !shadows.IsNew() && lampUpdates.empty() && !lampsFresh) return;
     gpuProfiler.Begin(commands, frame, FGpuProfiler::Shadows);
-    shadows.Record(commands, {shadowSets[frame], {descriptorSets[frame], lightSets[frame], lodVertices.Set()}, objbuffers.vertexBuffers[0], objbuffers.indexBuffers[0], shadowMask ? objectscount : 0, glm::vec4(frameEye, lastView.lodPixels > 0 ? 1.f : 0.f)}, cascades.matrices, shadowMask);
+    const FShadowMaps::FScene scene{shadowSets[frame], {descriptorSets[frame], lightSets[frame], lodVertices.Set()}, objbuffers.vertexBuffers[0], objbuffers.indexBuffers[0], objectscount, objbuffers.wideIndices, glm::vec4(frameEye, lastView.lodPixels > 0 ? 1.f : 0.f), objbuffers.masked};
+    if (shadowMask || shadows.IsNew()) {
+        auto sun = scene;
+        if (!shadowMask) sun.objects = 0;
+        shadows.Record(commands, sun, cascades.matrices, shadowMask);
+    }
+    shadows.RecordLamps(commands, scene, lampAtlas.Views(), lampUpdates);
+    lampsFresh = false;
     gpuProfiler.End(commands, frame, FGpuProfiler::Shadows);
 }

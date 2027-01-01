@@ -1,0 +1,18 @@
+#version 460
+// The sky as a cube, so surfaces can mirror it and take its light.
+#extension GL_EXT_nonuniform_qualifier : require
+#include "scene.glsl"
+#include "cube.glsl"
+layout(set = 0, binding = 2) uniform sampler2D globalTextures[];
+layout(set = 2, binding = 0, rgba16f) uniform writeonly image2DArray target;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 size = imageSize(target).xy;
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(size)))) return;
+    vec3 d = cubeDirection(gl_GlobalInvocationID.z, (vec2(gl_GlobalInvocationID.xy) + 0.5) / vec2(size)), color = skyColor(d);
+    int picture = int(ubo.skyGround.w) - 1;
+    // The brightest points are limited, because a few of them would sparkle in every mirror.
+    if (picture >= 0) color = min(textureLod(globalTextures[nonuniformEXT(picture)], vec2(fract(atan(d.z, d.x) * 0.15915494 + 0.5 + ubo.fogShape.w), acos(clamp(d.y, -1.0, 1.0)) * 0.31830989), 1.0).rgb, 60.0);
+    imageStore(target, ivec3(gl_GlobalInvocationID), vec4(color, 1.0));
+}

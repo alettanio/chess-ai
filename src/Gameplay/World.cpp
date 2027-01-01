@@ -1,26 +1,48 @@
 #include "Gameplay/World.hpp"
+#include "Gameplay/Components.hpp"
+#include "Gameplay/Framework.hpp"
 #include "Core/Project.hpp"
 #include "Engine/Renderer/MeshSimplifier.hpp"
 #include "Gameplay/Guard.hpp"
 #include "Gameplay/WorldOptimization.hpp"
+#include "SceneEditor/Bodies.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Hud/hud.hpp"
 #include "Slate/Notifications.hpp"
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 using namespace BPP::SceneEditor;
 
 namespace { UWorld* s_World = nullptr; }
 UWorld* GetWorld() { return s_World; }
 
-UWorld::UWorld(Scene& s, BppEngine* e) : scene(s), engine(e) {}
-UWorld::~UWorld() { if (running) EndPlay(); if (s_World == this) s_World = nullptr; }
+
+void UWorld::Forget() { if (s_World == this) s_World = nullptr; }
 
 /** @brief Every call into code of the user goes through here. */
-void UWorld::Call(BppScript& script, const char* what, const std::function<void()>& run) {
+namespace {
+// Read by the thread that looks for scripts without an end, and by crash reports.
+std::atomic<uint64_t> callNumber{0}, lastNumber{0};
+std::atomic<const char*> callName{nullptr};
+struct FCallMark {
+    const uint64_t number = callNumber.load(std::memory_order_relaxed);
+    const char* name = callName.load(std::memory_order_relaxed);
+    explicit FCallMark(const UObject& script) {
+        callName.store(script.Class ? script.Class->Name.c_str() : "AActor", std::memory_order_relaxed);
+        callNumber.store(lastNumber.fetch_add(1, std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
+    /** A script may call another one. Afterwards the outer one continues with a number of its own. */
+    ~FCallMark() { callName.store(name, std::memory_order_relaxed); callNumber.store(number, std::memory_order_release); }
+};
+}
+const char* UWorld::RunningScript() { return callNumber.load(std::memory_order_acquire) ? callName.load(std::memory_order_relaxed) : nullptr; }
+uint64_t UWorld::ScriptCall() { return callNumber.load(std::memory_order_acquire); }
+void UWorld::Call(UObject& script, const char* what, const std::function<void()>& run) {
     if (!failure.empty()) return;
+    const FCallMark mark(script);
     const BPP::Gameplay::FScriptScope scope;
     const auto reason = BPP::Gameplay::RunGuarded(run);
     if (!reason.empty()) Fail(script, what, reason);
@@ -47,6 +69,7 @@ AActor* UWorld::Attach(uint32_t uid, const std::string& name, size_t slot) {
     planned |= actor->bParallelTick || actor->TickInterval > 0;
     if (index) index->changed = true;
     actors.emplace_back(actor);
+    for (size_t i = 0; i < actor->Components.size(); ++i) RegisterComponent(*actor, *actor->Components[i]);
     return actor;
 }
 void UWorld::AttachSlots(int index) {
@@ -54,13 +77,31 @@ void UWorld::AttachSlots(int index) {
     const auto slots = scene.components[size_t(index)].scripts;
     for (size_t i = 0; i < slots.size(); ++i) {
         if (!slots[i].enabled) continue;
+        const auto* type = BppClassRegistry::Get().FindClass(slots[i].className);
+        if (type && BPP::Gameplay::IsComponentClass(*type)) continue;
         auto* actor = Attach(uid, slots[i].className, i);
         if (!actor) { if (failure.empty()) PrintString("Class " + slots[i].className + " does not exist. " + scene.names[size_t(IndexOf(uid))] + " runs without it", 6, FColor::Orange); continue; }
         for (const auto& [name, value] : slots[i].values) if (const auto* property = actor->Class->FindProperty(name)) property->Set(actor->Self, value);
     }
+    // Components belong to the first script, or to a plain actor when there is none.
+    for (size_t i = 0; i < slots.size() && failure.empty(); ++i) {
+        const auto* type = slots[i].enabled ? BppClassRegistry::Get().FindClass(slots[i].className) : nullptr;
+        if (!type || !BPP::Gameplay::IsComponentClass(*type)) continue;
+        auto* actor = ActorOf(IndexOf(uid));
+        UActorComponent* component = nullptr;
+        const auto reason = BPP::Gameplay::RunGuarded([&] { component = dynamic_cast<UActorComponent*>(type->CreateObject()); });
+        if (!component) { failure = slots[i].className + " could not be created: " + reason; return; }
+        component->Slot = i;
+        component->Owner = actor;
+        for (const auto& [name, value] : slots[i].values) if (const auto* property = type->FindProperty(name)) property->Set(component->Self, value);
+        actor->Components.emplace_back(component);
+        RegisterComponent(*actor, *component);
+    }
 }
 void UWorld::Start(AActor& actor) {
-    if (actor.bBegun || actor.bPendingKill) return;
+    if (actor.bPendingKill) return;
+    StartComponents(actor);
+    if (actor.bBegun) return;
     actor.bBegun = true;
     if (actor.bPlain) return;
     Call(actor, "SetupInput", [&] { actor.SetupInput(*actor.InputComponent); });
@@ -100,20 +141,26 @@ void UWorld::BeginPlay(std::vector<std::unique_ptr<BppScript>> global) {
     scene.EnsureIds();
     scripts = std::move(global);
     SetupKeys();
+    for (size_t i = 0; i < scene.components.size(); ++i) { levelUids.push_back(scene.components[i].uid); levelNames.push_back(scene.names[i]); }
+    BeginFramework();
     for (int i = 0; i < int(scene.components.size()); ++i) AttachSlots(i);
+    AttachChildren(std::vector<uint32_t>(levelUids));
     BindInstances();
     for (auto& script : scripts) { script->scene = &scene; Call(*script, "OnStart", [&] { script->OnStart(); }); }
     // Actors spawned here start by themselves.
     for (size_t i = 0, count = actors.size(); i < count; ++i) Start(*actors[i]);
+    LevelStarted();
 }
 /** Methods for levels of detail are functions of the scripts, whose code may be unloaded next. Waits until none of them runs. */
 static void RemoveLodBuilders() { for (const auto& name : BPP::Mesh::LodBuilders()) BPP::Mesh::SetLodBuilder(name, {}); }
 
-void UWorld::EndPlay() {
+void UWorld::EndPlay(bool stop) {
     if (!running) return;
     running = false;
     for (size_t i = 0; i < actors.size(); ++i) if (actors[i]->bBegun && !actors[i]->bPlain) Call(*actors[i], "EndPlay", [&] { actors[i]->EndPlay(); });
+    for (size_t i = 0; i < actors.size(); ++i) for (size_t k = 0; k < actors[i]->Components.size(); ++k) EndComponent(*actors[i]->Components[k]);
     for (auto& script : scripts) Call(*script, "OnStop", [&] { script->OnStop(); });
+    EndFramework(stop);
     for (const auto& name : bound) BPP::FHudReflection::UnbindInstance(name);
     bound.clear();
     timers.Clear();
@@ -123,6 +170,10 @@ void UWorld::EndPlay() {
     actors.clear();
     scripts.clear();
     overlaps.clear();
+    partOverlaps.clear();
+    parts.clear();
+    messagesBus.Clear();
+    camera = {};
     pools.clear();
     index.reset();
     TunePhysics(true);
@@ -153,12 +204,14 @@ void UWorld::Tick(float real, bool playing, bool focused) {
     if (!active) { delta = 0; return; }
     delta = real * dilation;
     time += delta;
+    UpdateLook(delta);
     if (!shapes.empty()) {
         const auto before = shapes.size();
         shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](auto& shape) { const bool over = !shape.fresh && (shape.left -= delta) <= 0; shape.fresh = false; return over; }), shapes.end());
         if (shapes.size() != before) ++shapeRevision;
     }
-    { const BPP::Gameplay::FScriptScope scope; timers.Tick(delta); }
+    { const BPP::Gameplay::FScriptScope scope; timers.Tick(delta); messagesBus.Flush(); }
+    TickFramework(delta, focused);
     for (auto& script : scripts) Call(*script, "OnUpdate", [&] { script->OnUpdate(delta); });
     const auto start = FProfiler::Now();
     const bool plan = planned || TickOptions();
@@ -177,16 +230,48 @@ void UWorld::Tick(float real, bool playing, bool focused) {
         Call(actor, "Tick", [&] { actor.Tick(seconds); });
     }
     if (!waiting.empty()) RunWaitingTicks(start, budget);
-    for (const auto& actor : actors) if (actor->Parent && !actor->bPendingKill) {
+    TickComponents();
+    MoveAttached();
+    RemoveDestroyed();
+    UpdateComponents();
+    TickParticles(delta);
+    DrawParticles();
+}
+void UWorld::MoveAttached() {
+    // Parents come before their children, so a whole chain moves in one frame.
+    std::vector<AActor*> order;
+    const std::function<void(AActor*)> add = [&](AActor* actor) {
+        if (!actor->Parent || actor->bPendingKill || std::find(order.begin(), order.end(), actor) != order.end()) return;
+        if (order.size() < actors.size()) add(actor->Parent);
+        if (std::find(order.begin(), order.end(), actor) == order.end()) order.push_back(actor);
+    };
+    for (const auto& actor : actors) if (actor->Parent) add(actor.get());
+    for (auto* actor : order) {
         // RemoveDestroyed clears the parent of every actor before the parent is deleted.
         if (actor->Parent->bPendingKill || actor->Parent->bPooled) { actor->Parent = nullptr; continue; }
         const auto rotation = actor->Parent->GetActorRotation();
         actor->SetActorLocation(actor->Parent->GetActorLocation() + rotation.RotateVector(actor->Attachment.Location));
         actor->SetActorRotation(FRotator(rotation.Quaternion() * actor->Attachment.Rotation.Quaternion()));
     }
-    RemoveDestroyed();
-    TickParticles(delta);
-    DrawParticles();
+}
+bool UWorld::SetLook(const std::string& preset, float seconds) {
+    FPostProcess look;
+    if (!PostPreset(preset, look)) { LOG_ERR("There is no look " + preset); return false; }
+    SetLook(look, seconds);
+    return true;
+}
+void UWorld::SetLook(const FPostProcess& look, float seconds) {
+    lookFrom = scene.environment.look;
+    lookTo = look;
+    lookSeconds = std::max(0.f, seconds);
+    lookPassed = 0;
+    if (lookSeconds <= 0) scene.environment.look = look;
+}
+void UWorld::UpdateLook(float seconds) {
+    if (lookPassed >= lookSeconds) return;
+    lookPassed += seconds;
+    const float way = std::min(1.f, lookPassed / lookSeconds);
+    scene.environment.look = MixPost(lookFrom, lookTo, way * way * (3 - 2 * way));
 }
 void UWorld::SetSun(float height, float direction, float strength, const FLinearColor& color) {
     auto& e = scene.environment;
@@ -216,22 +301,39 @@ void UWorld::FixedTick(float step) {
     if (index) index->stale = true;
     for (auto& script : scripts) Call(*script, "OnFixedUpdate", [&] { script->OnFixedUpdate(step); });
     for (size_t i = 0; i < actors.size() && failure.empty(); ++i) if (actors[i]->bCanEverTick && !actors[i]->bPlain && !actors[i]->bPendingKill && !actors[i]->bPooled) Call(*actors[i], "FixedTick", [&] { actors[i]->FixedTick(step); });
+    for (size_t i = 0; i < actors.size() && failure.empty(); ++i) {
+        if (actors[i]->Components.empty() || actors[i]->bPendingKill || actors[i]->bPooled) continue;
+        for (size_t k = 0; k < actors[i]->Components.size() && failure.empty(); ++k) {
+            auto& component = *actors[i]->Components[k];
+            if (!component.bBegun || component.bPendingKill) continue;
+            if (component.bActive && component.bCanEverTick) Call(component, "FixedTick", [&] { component.FixedTick(step); });
+            component.PrepareStep(step);
+        }
+    }
     TunePhysics();
 }
 void UWorld::AfterStep() {
     if (index) index->stale = true;
     if (actors.empty() || !failure.empty()) return;
+    // Objects that fell into pieces in this step.
+    for (const auto uid : scene.TakeBroken()) for (size_t i = 0; i < actors.size() && failure.empty(); ++i) if (auto* actor = actors[i].get(); actor->Uid == uid && !actor->bPlain && !actor->bPendingKill && actor->bBegun) Call(*actor, "OnBroken", [&] { actor->OnBroken(); });
     const auto uidOf = [&](int index) { return index < 0 || size_t(index) >= scene.components.size() ? 0u : scene.components[size_t(index)].uid; };
     const auto scripted = [&](uint32_t uid) { return std::any_of(actors.begin(), actors.end(), [&](const auto& a) { return a->Uid == uid && !a->bPlain; }); };
-    std::vector<std::pair<uint32_t, uint32_t>> now;
+    // Objects of components count as their actor. The components themselves are told as well.
+    std::vector<std::pair<uint32_t, uint32_t>> now, touched;
+    const auto sorted = [](auto& list) { std::sort(list.begin(), list.end()); list.erase(std::unique(list.begin(), list.end()), list.end()); };
     const auto contacts = scene.contacts;
     for (const auto& contact : contacts) {
         const auto a = uidOf(contact.a), b = uidOf(contact.b);
-        if (a && b && contact.trigger && (scripted(a) || scripted(b))) now.emplace_back(std::min(a, b), std::max(a, b));
+        if (!a || !b || !contact.trigger) continue;
+        const auto first = OwnerOf(a), second = OwnerOf(b);
+        if (first != a || second != b) touched.emplace_back(std::min(a, b), std::max(a, b));
+        if (first != second && (scripted(first) || scripted(second))) now.emplace_back(std::min(first, second), std::max(first, second));
     }
-    std::sort(now.begin(), now.end());
-    now.erase(std::unique(now.begin(), now.end()), now.end());
+    sorted(now);
+    sorted(touched);
     const auto before = std::exchange(overlaps, now);
+    const auto partsBefore = std::exchange(partOverlaps, touched);
     // Callbacks may spawn or destroy objects, so only IDs are kept while they run.
     const auto tell = [&](uint32_t uid, uint32_t other, const char* what, const std::function<void(AActor&, AActor*)>& run) {
         for (size_t i = 0; i < actors.size() && failure.empty(); ++i) {
@@ -241,22 +343,41 @@ void UWorld::AfterStep() {
             Call(*actor, what, [&] { run(*actor, target); });
         }
     };
+    const auto tellPart = [&](uint32_t uid, uint32_t other, const char* what, const std::function<void(UPrimitiveComponent&, AActor*)>& run) {
+        const auto found = parts.find(uid);
+        if (found == parts.end() || !failure.empty()) return;
+        auto& component = *found->second;
+        if (component.bPendingKill || !component.bBegun) return;
+        auto* target = ActorOf(IndexOf(OwnerOf(other)));
+        Call(component, what, [&] { run(component, target); });
+    };
     const auto hits = scene.beginContacts;
     for (const auto& contact : hits) if (!contact.trigger) {
         const auto a = uidOf(contact.a), b = uidOf(contact.b);
         for (int side = 0; side < 2; ++side) {
+            const auto own = side ? b : a, other = side ? a : b;
             FHitResult hit;
             hit.bBlockingHit = true;
             hit.ImpactPoint = contact.point;
             hit.ImpactNormal = FVector(contact.normal) * (side ? -1.f : 1.f);
             hit.Impulse = contact.impulse;
-            tell(side ? b : a, side ? a : b, "OnHit", [&](AActor& actor, AActor* other) { hit.Actor = other; actor.OnHit(other, hit); });
+            if (const auto part = parts.find(other); part != parts.end()) hit.Component = part->second;
+            tell(OwnerOf(own), OwnerOf(other), "OnHit", [&](AActor& actor, AActor* target) { hit.Actor = target; actor.OnHit(target, hit); });
+            tellPart(own, other, "OnComponentHit", [&](UPrimitiveComponent& component, AActor* target) { hit.Actor = target; component.OnComponentHit.Broadcast(&component, target, hit); });
         }
     }
-    for (const auto& pair : now) if (!std::binary_search(before.begin(), before.end(), pair)) for (int side = 0; side < 2; ++side)
-        tell(side ? pair.second : pair.first, side ? pair.first : pair.second, "OnBeginOverlap", [](AActor& actor, AActor* other) { actor.OnBeginOverlap(other); });
-    for (const auto& pair : before) if (!std::binary_search(now.begin(), now.end(), pair)) for (int side = 0; side < 2; ++side)
-        tell(side ? pair.second : pair.first, side ? pair.first : pair.second, "OnEndOverlap", [](AActor& actor, AActor* other) { actor.OnEndOverlap(other); });
+    const auto changes = [](const auto& from, const auto& to, const auto& run) { for (const auto& pair : to) if (!std::binary_search(from.begin(), from.end(), pair)) for (int side = 0; side < 2; ++side) run(side ? pair.second : pair.first, side ? pair.first : pair.second); };
+    changes(before, now, [&](uint32_t own, uint32_t other) { tell(own, other, "OnBeginOverlap", [](AActor& actor, AActor* target) { actor.OnBeginOverlap(target); }); });
+    changes(partsBefore, touched, [&](uint32_t own, uint32_t other) { tellPart(own, other, "OnComponentBeginOverlap", [](UPrimitiveComponent& component, AActor* target) { component.OnComponentBeginOverlap.Broadcast(&component, target); }); });
+    changes(now, before, [&](uint32_t own, uint32_t other) { tell(own, other, "OnEndOverlap", [](AActor& actor, AActor* target) { actor.OnEndOverlap(target); }); });
+    changes(touched, partsBefore, [&](uint32_t own, uint32_t other) { tellPart(own, other, "OnComponentEndOverlap", [](UPrimitiveComponent& component, AActor* target) { component.OnComponentEndOverlap.Broadcast(&component, target); }); });
+    // Physics runs after Tick. Keep an attached lens at the current pose of its parent.
+    if (const int view = ViewIndex(); view >= 0) {
+        const auto uid = scene.components[size_t(view)].uid;
+        if (std::any_of(actors.begin(), actors.end(), [uid](const auto& actor) {
+            return actor->Uid == uid && actor->Parent;
+        })) MoveAttached();
+    }
 }
 void UWorld::RemoveDestroyed() {
     bool changed = false;
@@ -265,6 +386,7 @@ void UWorld::RemoveDestroyed() {
         const bool gone = actor->GetIndex() < 0;
         if (!actor->bPendingKill && !gone) continue;
         if (actor->bBegun && !actor->bPlain) { actor->bBegun = false; Call(*actor, "EndPlay", [&] { actor->EndPlay(); }); }
+        for (size_t k = 0; k < actor->Components.size(); ++k) EndComponent(*actor->Components[k]);
         for (auto& timer : actor->Timers) timers.ClearTimer(timer);
         actor->Timers.clear();
         ForgetEmitterParent(actor);
@@ -293,6 +415,7 @@ std::vector<AActor*> UWorld::GetActors() const {
 AActor* UWorld::ActorOf(int index) {
     if (index < 0 || size_t(index) >= scene.components.size()) return nullptr;
     scene.EnsureIds();
+    if (const auto owner = scene.components[size_t(index)].owner) return ActorOf(IndexOf(owner));
     const auto uid = scene.components[size_t(index)].uid;
     for (const auto& actor : actors) if (actor->Uid == uid) return actor.get();
     OnlyMainThread("Using an object without a script");
@@ -355,9 +478,41 @@ AActor* UWorld::SpawnModel(const std::string& asset, const FVector& location, co
     for (size_t i = 1; i < parts.size(); ++i) ActorOf(parts[i])->AttachToActor(first);
     return first;
 }
+AActor* UWorld::SpawnPrefab(const std::string& asset, const FVector& location, const FRotator& rotation, const FVector& scale) {
+    OnlyMainThread("SpawnPrefab");
+    const auto made = scene.AddPrefab(asset, location, rotation.Euler(), scale);
+    if (made.empty()) { PrintString("SpawnPrefab: there is no prefab " + asset + ", or the scene is full", 5, FColor::Orange); return nullptr; }
+    std::vector<uint32_t> uids;
+    for (const int i : made) uids.push_back(scene.components[size_t(i)].uid);
+    const auto first = actors.size();
+    for (const auto uid : uids) AttachSlots(IndexOf(uid));
+    AttachChildren(uids);
+    for (size_t i = first, count = actors.size(); i < count; ++i) Start(*actors[i]);
+    return ActorOf(IndexOf(uids.front()));
+}
+void UWorld::StartStreamed(const std::vector<uint32_t>& uids) {
+    const auto first = actors.size();
+    for (const auto uid : uids) if (const int i = IndexOf(uid); i >= 0) AttachSlots(i);
+    AttachChildren(uids);
+    for (size_t i = first, count = actors.size(); i < count; ++i) Start(*actors[i]);
+    if (index) index->changed = true;
+}
+void UWorld::ShiftCamera(const FVector& shift) { gameCamera.target -= glm::vec3(shift); }
+/** Parents of the scene are parents of the actors. The world moves them from now on. */
+void UWorld::AttachChildren(const std::vector<uint32_t>& uids) {
+    for (const auto uid : uids) {
+        const int i = IndexOf(uid);
+        if (i < 0 || !scene.components[size_t(i)].parent) continue;
+        const int parent = IndexOf(scene.components[size_t(i)].parent);
+        // Physics moves dynamic bodies, so they only start at their place.
+        const bool free = scene.components[size_t(i)].body.motion == EMotion::Dynamic;
+        scene.components[size_t(i)].parent = 0;
+        if (parent >= 0 && !free) ActorOf(i)->AttachToActor(ActorOf(parent));
+    }
+}
 int UWorld::CallFunction(const std::string& className, const std::string& function, const std::vector<BppValue>& arguments) {
     int count = 0;
-    const auto call = [&](BppScript& script) {
+    const auto call = [&](UObject& script) {
         if (!script.Class || (script.Class->Name != className && !BppClassRegistry::Get().IsChildOf(script.Class, className))) return;
         const auto* found = script.Class->FindFunction(function);
         if (!found) return;
@@ -367,19 +522,37 @@ int UWorld::CallFunction(const std::string& className, const std::string& functi
         Call(script, function.c_str(), [&] { found->Call(script.Self, values.data(), values.size()); });
     };
     for (size_t i = 0; i < scripts.size(); ++i) call(*scripts[i]);
-    for (size_t i = 0; i < actors.size(); ++i) if (!actors[i]->bPendingKill && !actors[i]->bPooled) call(*actors[i]);
+    for (size_t i = 0; i < actors.size(); ++i) if (!actors[i]->bPendingKill && !actors[i]->bPooled) {
+        call(*actors[i]);
+        for (size_t k = 0; k < actors[i]->Components.size(); ++k) if (!actors[i]->Components[k]->bPendingKill) call(*actors[i]->Components[k]);
+    }
     return count;
 }
 void* UWorld::Running(int object, size_t slot) const {
     if (object < 0 || size_t(object) >= scene.components.size()) return nullptr;
     const auto uid = scene.components[size_t(object)].uid;
     for (const auto& actor : actors) if (actor->Uid == uid && actor->Slot == slot && !actor->bPendingKill) return actor->Self;
+    for (const auto& actor : actors) if (actor->Uid == uid) for (const auto& component : actor->Components) if (component->Slot == slot && !component->bPendingKill) return component->Self;
     return nullptr;
 }
 
 // ---- New code while the game runs ------------------------------------------
 void UWorld::BeginReload() {
     saved.clear();
+    savedComponents.clear();
+    for (const auto& actor : actors) if (!actor->bPendingKill) for (const auto& component : actor->Components) {
+        if (component->bPendingKill || !component->Class) continue;
+        FSavedComponent item{actor->Uid, component->Class->Name, component->ComponentName, component->Slot, component->bDefault, component->bActive, {}};
+        for (const auto& property : component->Class->Properties) item.values.emplace_back(property.Name, property.Get(component->Self));
+        savedComponents.push_back(std::move(item));
+    }
+    SaveFramework();
+    // Their objects are made again by the new code.
+    for (const auto& actor : actors) for (const auto& component : actor->Components) if (component->bRegistered) { Call(*component, "OnUnregister", [&] { component->OnUnregister(); }); component->bRegistered = false; }
+    parts.clear();
+    partOverlaps.clear();
+    messagesBus.Clear();
+    camera = {};
     const auto keep = [&](BppScript& script, FSaved item) {
         item.className = script.Class->Name;
         for (const auto& property : script.Class->Properties) item.values.emplace_back(property.Name, property.Get(script.Self));
@@ -426,6 +599,8 @@ void UWorld::EndReload(std::vector<std::unique_ptr<BppScript>> global) {
         if ((actor->bPooled = item.pooled)) pools[PoolKey(item.className, actor->GetPrimitive())].push_back(actor);
     }
     saved.clear();
+    RestoreComponents();
+    RestoreFramework();
     BindInstances();
     for (auto* script : fresh) Call(*script, "OnStart", [&] { script->OnStart(); });
     for (size_t i = 0, count = actors.size(); i < count; ++i) {
@@ -439,23 +614,75 @@ void UWorld::EndReload(std::vector<std::unique_ptr<BppScript>> global) {
 }
 
 // ---- Queries ---------------------------------------------------------------
+FHitResult UWorld::MakeHit(const RayHit& found) {
+    FHitResult hit;
+    hit.bBlockingHit = true;
+    hit.ImpactPoint = found.point;
+    hit.ImpactNormal = found.normal;
+    hit.Distance = found.distance;
+    if (const auto part = parts.find(scene.components[size_t(found.object)].uid); part != parts.end()) hit.Component = part->second;
+    hit.Actor = ActorOf(found.object);
+    hit.Surface = SurfaceOf(scene.components[size_t(found.object)].physicsMaterial);
+    return hit;
+}
+const std::string& UWorld::SurfaceOf(const std::string& material) {
+    static const std::string none;
+    if (material.empty()) return none;
+    const auto [entry, fresh] = surfaces.try_emplace(material);
+    if (fresh) { FPhysicsMaterial m; if (LoadPhysicsMaterial(material, m)) entry->second = m.Surface; }
+    return entry->second;
+}
+std::vector<FHitResult> UWorld::LineTraceMulti(const FVector& start, const FVector& end, const AActor* ignore, uint16_t mask) {
+    std::vector<FHitResult> hits;
+    const auto way = end - start;
+    if (const float length = way.Size(); length > 1e-6f) for (const auto& h : scene.RaycastAll(start, way / length, length, ignore ? ignore->GetIndex() : -1, mask)) hits.push_back(MakeHit(h));
+    return hits;
+}
+namespace {
+bool Trace(Scene& scene, const FQueryShape& shape, const FVector& start, const FVector& end, const AActor* ignore, uint16_t mask, RayHit& found) {
+    const auto way = end - start;
+    const float length = way.Size();
+    return scene.Sweep(shape, length > 1e-6f ? glm::vec3(way / length) : glm::vec3(0, -1, 0), length, found, ignore ? ignore->GetIndex() : -1, mask);
+}
+FQueryShape Capsule(const FVector& place, float radius, float half) { FQueryShape s; s.shape = EBodyShape::Capsule; s.position = place; s.radius = radius; s.half = {radius, half, radius}; return s; }
+FQueryShape Box(const FVector& place, const FVector& half, const FRotator& rotation) { FQueryShape s; s.position = place; s.half = half; s.rotation = rotation.Euler(); return s; }
+}
+bool UWorld::SphereTraceSingle(FHitResult& hit, const FVector& start, const FVector& end, float radius, const AActor* ignore, uint16_t mask) {
+    FQueryShape s;
+    s.shape = EBodyShape::Sphere; s.position = start; s.radius = radius; s.half = glm::vec3(radius);
+    RayHit found;
+    hit = {};
+    if (!Trace(scene, s, start, end, ignore, mask, found)) return false;
+    hit = MakeHit(found);
+    return true;
+}
+bool UWorld::BoxTraceSingle(FHitResult& hit, const FVector& start, const FVector& end, const FVector& half, const FRotator& rotation, const AActor* ignore, uint16_t mask) { RayHit found; hit = {}; if (!Trace(scene, Box(start, half, rotation), start, end, ignore, mask, found)) return false; hit = MakeHit(found); return true; }
+bool UWorld::CapsuleTraceSingle(FHitResult& hit, const FVector& start, const FVector& end, float radius, float half, const AActor* ignore, uint16_t mask) { RayHit found; hit = {}; if (!Trace(scene, Capsule(start, radius, half), start, end, ignore, mask, found)) return false; hit = MakeHit(found); return true; }
+std::vector<AActor*> UWorld::ActorsIn(const FQueryShape& shape, const AActor* ignore, uint16_t mask) {
+    std::vector<AActor*> found;
+    for (const auto& h : scene.OverlapShape(shape, ignore ? ignore->GetIndex() : -1, mask, false)) if (auto* actor = ActorOf(h.object); actor && actor != ignore && std::find(found.begin(), found.end(), actor) == found.end()) found.push_back(actor);
+    return found;
+}
+std::vector<AActor*> UWorld::BoxOverlapActors(const FVector& center, const FVector& half, const FRotator& rotation, const AActor* ignore, uint16_t mask) { return ActorsIn(Box(center, half, rotation), ignore, mask); }
+std::vector<AActor*> UWorld::CapsuleOverlapActors(const FVector& center, float radius, float half, const AActor* ignore, uint16_t mask) { return ActorsIn(Capsule(center, radius, half), ignore, mask); }
+int UWorld::BreakActor(AActor* actor, const FVector& point, const FVector& impulse) {
+    OnlyMainThread("BreakActor");
+    const int i = actor ? actor->GetIndex() : -1;
+    return i < 0 ? 0 : int(scene.Break(i, point, impulse).size());
+}
 bool UWorld::LineTraceSingle(FHitResult& hit, const FVector& start, const FVector& end, const AActor* ignore) {
     hit = {};
     const auto way = end - start;
     const float length = way.Size();
     RayHit result;
     if (length < 1e-6f || !scene.Raycast(start, way / length, length, result, ignore ? ignore->GetIndex() : -1)) return false;
-    hit.bBlockingHit = true;
-    hit.ImpactPoint = result.point;
-    hit.ImpactNormal = result.normal;
-    hit.Distance = result.distance;
-    hit.Actor = ActorOf(result.object);
+    hit = MakeHit(result);
     return true;
 }
 std::vector<AActor*> UWorld::SphereOverlapActors(const FVector& center, float radius, const AActor* ignore) {
     std::vector<AActor*> found;
     const int skip = ignore ? ignore->GetIndex() : -1;
-    for (const int index : scene.Overlap(center, radius)) if (index != skip) found.push_back(ActorOf(index));
+    for (const int index : scene.Overlap(center, radius)) if (index != skip) if (auto* actor = ActorOf(index); actor && actor != ignore && std::find(found.begin(), found.end(), actor) == found.end()) found.push_back(actor);
     return found;
 }
 FVector2D UWorld::GetViewportSize() const { return engine ? FVector2D(float(engine->editorViewport.extent.width), float(engine->editorViewport.extent.height)) : FVector2D(1280, 720); }
@@ -482,10 +709,31 @@ void UWorld::MousePressed() {
 }
 
 // ---- Camera ----------------------------------------------------------------
+void UWorld::UseEditorView() {
+    editorView = true;
+    gameCamera = scene.camera;
+    gameCamera.autoClip = false;
+    scene.preview = -1;
+}
+int UWorld::ViewIndex() const {
+    if (!editorView) return scene.preview;
+    return gameTarget ? IndexOf(gameTarget) : -1;
+}
+void UWorld::SetViewIndex(int index) {
+    if (editorView) gameTarget = index < 0 ? 0 : scene.components[size_t(index)].uid;
+    else scene.preview = index;
+}
+bool UWorld::HasViewTarget() const {
+    if (ViewIndex() >= 0) return true;
+    const auto* component = static_cast<UCameraComponent*>(UObject::Find(camera));
+    return component && component->IsActive();
+}
 void UWorld::SetViewTarget(const AActor* actor) {
     const int index = actor ? actor->GetIndex() : -1;
-    if (index < 0) { scene.preview = -1; return; }
-    if (scene.components[size_t(index)].kind == EPrimitive::Camera) { scene.preview = index; return; }
+    camera = {};
+    if (index >= 0) for (auto* component : actor->GetComponents<UCameraComponent>()) if (component->IsActive()) { camera = component->GetHandle(); return; }
+    if (index < 0) { SetViewIndex(-1); return; }
+    if (scene.components[size_t(index)].kind == EPrimitive::Camera) { SetViewIndex(index); return; }
     SetCameraLocationAndRotation(actor->GetActorLocation(), actor->GetActorRotation());
 }
 void UWorld::SetCameraLocationAndRotation(const FVector& location, const FRotator& rotation, float fov) {
@@ -494,9 +742,9 @@ void UWorld::SetCameraLocationAndRotation(const FVector& location, const FRotato
     SetCameraOrbit(location + rotation.Vector() * distance, rotation, distance, fov);
 }
 void UWorld::SetCameraOrbit(const FVector& target, const FRotator& rotation, float distance, float fov) {
-    scene.preview = -1;
-    cameraUsed = true;
-    auto& camera = scene.camera;
+    SetViewIndex(-1);
+    cameraUsed = !editorView;
+    auto& camera = editorView ? gameCamera : scene.camera;
     camera.ortho = false;
     camera.target = target;
     camera.yaw = glm::radians(rotation.Yaw);
@@ -504,11 +752,17 @@ void UWorld::SetCameraOrbit(const FVector& target, const FRotator& rotation, flo
     camera.distance = std::max(.001f, distance);
     if (fov > 0) camera.fov = std::clamp(fov, 5.f, 170.f);
 }
-FVector UWorld::GetCameraLocation() const { return scene.preview >= 0 ? FVector(scene.objects[size_t(scene.preview)].data.position) : FVector(scene.camera.Position()); }
-FRotator UWorld::GetCameraRotation() const { return scene.preview >= 0 ? FRotator(scene.objects[size_t(scene.preview)].data.rotation) : FVector(scene.camera.Forward()).Rotation(); }
+FVector UWorld::GetCameraLocation() const {
+    const int view = ViewIndex();
+    return view >= 0 ? FVector(scene.objects[size_t(view)].data.position) : FVector((editorView ? gameCamera : scene.camera).Position());
+}
+FRotator UWorld::GetCameraRotation() const {
+    const int view = ViewIndex();
+    return view >= 0 ? FRotator(scene.objects[size_t(view)].data.rotation) : FVector((editorView ? gameCamera : scene.camera).Forward()).Rotation();
+}
 
 // ---- Mouse -----------------------------------------------------------------
-void UWorld::SetMouseLocked(bool locked) { mouseLocked = locked; mouseX = mouseY = -1; }
+void UWorld::SetMouseLocked(bool locked) { mouseLocked = locked && !editorView; mouseX = mouseY = -1; }
 void UWorld::UpdateMouse() {
     const float turned = std::exchange(wheel, 0.f);
     const bool hide = running && mouseLocked && focus && !paused && engine && GetForegroundWindow() == engine->window;

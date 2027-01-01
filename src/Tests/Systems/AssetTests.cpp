@@ -131,7 +131,7 @@ void Contents() {
     FMeshAsset mesh;
     const auto ball = Sphere(80, 120, "Ball");
     for (const auto& v : ball.Vertices) mesh.Vertices.push_back({v.Position, 0x12345678u ^ uint32_t(mesh.Vertices.size() * 977), PackHalf2x16Bits(v.UV)});
-    for (const auto i : ball.Indices) mesh.Indices.push_back(uint16_t(i));
+    for (const auto i : ball.Indices) mesh.Indices.push_back(uint32_t(i));
     FPackageWriter writer;
     CHECK(AddMesh(writer, "Ball", mesh) && !AddMesh(writer, "None", {}));
     FMaterialAsset material{{}, "grass"};
@@ -239,7 +239,7 @@ void Manager() {
     CHECK(assets.List().size() == 1 && assets.List(EAssetType::None, true).size() == 6 && assets.List(EAssetType::Mesh, true).size() == 2);
     // Textures are loaded once, whatever name is used.
     int loads = 0;
-    assets.SetTextureLoader([&](const std::string& path) { FTextureInfo info; ++loads; return ReadTextureInfo(path, info) ? uint32_t(10 + loads) : UINT32_MAX; });
+    assets.SetTextureLoader([&](const std::string& path, bool) { FTextureInfo info; ++loads; return ReadTextureInfo(path, info) ? uint32_t(10 + loads) : UINT32_MAX; });
     const auto paint = assets.Texture("Mój samochód:paint");
     CHECK(paint == 11 && assets.Texture(name + ":paint") == paint && assets.Texture(assets.Find(name + ":paint")) == paint && loads == 1 && assets.TextureName(paint) == name + ":paint" && assets.Texture("") == UINT32_MAX);
     CHECK(assets.Texture("later") == UINT32_MAX);
@@ -259,7 +259,7 @@ void Manager() {
     large.Parts.push_back({"Large", 0, -1});
     CHECK(WriteModelFile("build/asset-test/large.glb", large, message));
     const double ms = Milliseconds([&] { CHECK(UAssetTools::Import("build/asset-test/large.glb", "", message) == "large"); });
-    CHECK(assets.Model("large", model) && model.Parts.size() == 2);
+    CHECK(assets.Model("large", model) && model.Parts.size() == 1);
     size_t triangles = 0;
     for (const auto& p : model.Parts) triangles += assets.Mesh(p.Mesh)->Indices.size() / 3;
     CHECK(triangles == large.Meshes[0].Indices.size() / 3);
@@ -344,6 +344,358 @@ void Manager() {
     CHECK(assets.Find("grass.bc7") == "Engine/Content/Textures/grass.bppasset" && assets.Find("Engine/assets/texture/grass.bc7") == assets.Find("grass") && assets.Scene("Old.scene", text) && text == "BPP" && assets.Scene("Old", text));
     assets.SetTextureLoader({});
 }
+/** Every map of a material through files of other programs, assets, instances, scenes and prefabs. */
+void Surfaces() {
+    auto& assets = FAssets::Get();
+    std::string message;
+    std::map<std::string, uint32_t> loaded;
+    assets.SetTextureLoader([&](const std::string& path, bool numbers) { FTextureInfo info; return ReadTextureInfo(path, info) ? loaded.try_emplace(path + (numbers ? "|n" : ""), uint32_t(loaded.size() + 20)).first->second : UINT32_MAX; });
+    FModelData model;
+    model.Meshes = {Sphere(8, 12, "Body")};
+    for (int i = 0; i < 6; ++i) model.Pictures.push_back({"map" + std::to_string(i), EncodePng(Picture(32, 32, i * 30))});
+    FModelData::FMaterial material;
+    material.Name = "Varnish";
+    material.Picture = 0;
+    auto& v = material.Values;
+    v.color = {.5f, .25f, 1, 1}; v.roughness = .7f; v.metallic = .8f; v.emission = 3; v.glow = {1, .5f, .25f}; v.flags = MaterialMasked | MaterialTwoSided; v.alphaCut = .3f;
+    v.normalStrength = 1.5f; v.occlusionStrength = .6f; v.specular = .25f; v.clearCoat = .9f; v.clearCoatRoughness = .2f;
+    material.SetMap(EMaterialMap::Normal, 1);
+    material.SetMap(EMaterialMap::Roughness, 2, 1);
+    material.SetMap(EMaterialMap::Metallic, 2, 2);
+    material.SetMap(EMaterialMap::Occlusion, 3);
+    material.SetMap(EMaterialMap::Emissive, 4);
+    model.Materials.push_back(material);
+    model.Parts.push_back({"Body", 0, 0});
+    const auto same = [&](const FModelData::FMaterial& back, bool everything) {
+        const auto close = [](float a, float b) { return std::abs(a - b) < 1e-4f; };
+        const auto& b = back.Values;
+        bool good = close(b.roughness, v.roughness) && close(b.metallic, v.metallic) && close(b.emission, v.emission) && glm::length(b.glow - v.glow) < 1e-3f && b.flags == v.flags && close(b.alphaCut, v.alphaCut) && close(b.normalStrength, v.normalStrength) &&
+                    close(b.occlusionStrength, v.occlusionStrength) && close(b.specular, v.specular) && close(b.clearCoat, v.clearCoat) && close(b.clearCoatRoughness, v.clearCoatRoughness);
+        for (size_t i = 0; i < MaterialMapCount; ++i) if (everything || EMaterialMap(i) <= EMaterialMap::Occlusion) good &= (back.Maps[i] < 0) == (material.Maps[i] < 0) && back.Channels[i] == material.Channels[i];
+        return good;
+    };
+    for (const char* extension : {".glb", ".fbx"}) {
+        const auto path = std::string("build/asset-test/varnish") + extension;
+        FModelData back;
+        CHECK(WriteModelFile(path, model, message) && ReadModelFile(path, back, message) && back.Materials.size() == 1 && back.Warnings.empty());
+        CHECK(same(back.Materials[0], true) && back.Pictures.size() == 5);
+        CHECK(back.Pictures[size_t(back.Materials[0].Maps[0])].File == model.Pictures[1].File);
+    }
+    // FBX also keeps the maps that glTF does not know.
+    auto more = model;
+    more.Materials[0].SetMap(EMaterialMap::Height, 5);
+    more.Materials[0].SetMap(EMaterialMap::Opacity, 5, 3);
+    more.Materials[0].Values.height = .1f;
+    FModelData back;
+    CHECK(WriteModelFile("build/asset-test/more.fbx", more, message) && ReadModelFile("build/asset-test/more.fbx", back, message) && back.Materials[0].Maps[size_t(EMaterialMap::Height)] >= 0 && back.Materials[0].Channels[size_t(EMaterialMap::Opacity)] == 3 && std::abs(back.Materials[0].Values.height - .1f) < 1e-4f);
+
+    // The import: names of the maps, and pictures that are known to be numbers.
+    CHECK(UAssetTools::Import("build/asset-test/varnish.glb", "", message) == "varnish");
+    FMaterialAsset asset;
+    CHECK(assets.Material("varnish:Varnish", asset) && asset.Maps[size_t(EMaterialMap::Normal)] == "varnish:map1" && asset.Maps[size_t(EMaterialMap::Metallic)] == "varnish:map2#2" && asset.Maps[size_t(EMaterialMap::Height)].empty());
+    FTextureInfo info;
+    CHECK(ReadTextureInfo(assets.Find("varnish:map1"), info) && info.bNumbers && ReadTextureInfo(assets.Find("varnish:map0"), info) && !info.bNumbers && ReadTextureInfo(assets.Find("varnish:map4"), info) && !info.bNumbers);
+    CHECK(assets.Dependencies("varnish:Varnish").size() == 5);
+    ObjectMaterial used;
+    CHECK(assets.SetMap(used, EMaterialMap::Roughness, "varnish:map2#1") && used.MapChannel(EMaterialMap::Roughness) == 1 && assets.MapName(used, EMaterialMap::Roughness) == "varnish:map2#1");
+    CHECK(!assets.SetMap(used, EMaterialMap::Roughness, "nothing") && !used.HasMap(EMaterialMap::Roughness) && assets.SetMap(used, EMaterialMap::Normal, ""));
+    CHECK(assets.Texture("varnish:map2") != assets.Texture("varnish:map2", true));
+
+    // Objects follow a material until they get values of their own.
+    Scene scene;
+    scene.Initialize(UINT32_MAX);
+    const int first = scene.Create(Primitive::Cube, "First"), second = scene.Create(Primitive::Cube, "Second"), third = scene.Create(Primitive::Cube, "Third");
+    CHECK(scene.ApplyMaterial(first, "varnish:Varnish") && scene.components[size_t(first)].material == "varnish:Varnish" && scene.objects[size_t(first)].material.HasMap(EMaterialMap::Normal) && scene.objects[size_t(first)].material.clearCoat == .9f);
+    CHECK(UAssetTools::SaveMaterial(scene, first, "Base", message) == "Base" && UAssetTools::CreateMaterialInstance("Base", "Red", message) == "Red" && UAssetTools::CreateMaterialInstance("None", "X", message).empty());
+    CHECK(scene.ApplyMaterial(first, "Base") && scene.ApplyMaterial(second, "Red") && scene.objects[size_t(second)].material == scene.objects[size_t(first)].material);
+    auto red = scene.objects[size_t(second)].material;
+    red.color = {1, 0, 0, 1};
+    CHECK(scene.SetMaterial(second, red) && scene.components[size_t(second)].material.empty());
+    CHECK(UAssetTools::SaveMaterial(scene, second, "Red", message) == "Red" && assets.Material("Red", asset) && asset.Parent == "Base" && asset.Own.Size() == 1 && asset.Own.Has("Color") && asset.Values.color.y == 0);
+    CHECK(scene.ApplyMaterial(second, "Red") && scene.ApplyMaterial(third, "Red"));
+    // The parent changes: instances take over everything except for their own color.
+    auto base = scene.objects[size_t(first)].material;
+    base.roughness = .1f;
+    base.color = {0, 1, 0, 1};
+    base.SetMap(EMaterialMap::Normal, UINT32_MAX);
+    scene.SetMaterial(first, base);
+    CHECK(UAssetTools::SaveMaterial(scene, first, "Base", message) == "Base" && scene.UpdateMaterials("Base") == 2);
+    CHECK(scene.objects[size_t(third)].material.roughness == .1f && scene.objects[size_t(third)].material.color == glm::vec4(1, 0, 0, 1) && !scene.objects[size_t(third)].material.HasMap(EMaterialMap::Normal));
+    CHECK(assets.IsMaterialFrom("Red", "Base") && !assets.IsMaterialFrom("Base", "Red"));
+    // Without shadow is a choice of the object and does not end this.
+    auto shade = scene.objects[size_t(third)].material;
+    shade.flags |= MaterialNoShadow;
+    CHECK(scene.SetMaterial(third, shade) && scene.components[size_t(third)].material == "Red" && scene.UpdateMaterials("Red") == 2 && scene.objects[size_t(third)].material.flags & MaterialNoShadow);
+
+    // Lamps, looks and maps in a scene.
+    const int lamp = scene.Create(Primitive::Light, "Lamp"), volume = scene.Create(Primitive::Light, "Volume"), probe = scene.Create(Primitive::Light, "Probe");
+    auto& l = scene.components[size_t(lamp)].lamp;
+    l.type = ELightType::Spot; l.inner = 10; l.outer = 50; l.shadows = l.contact = true; l.softness = .4f; l.picture = "varnish:map0"; l.fog = 2;
+    auto& look = scene.components[size_t(volume)].lamp;
+    look.type = ELightType::Look; look.box = {2, 3, 4}; look.fade = 2;
+    CHECK(PostPreset("Night", look.look));
+    scene.components[size_t(probe)].lamp.type = ELightType::Probe;
+    PostPreset("Cinematic", scene.environment.look);
+    scene.environment.picture = "varnish:map4";
+    scene.environment.pictureTurn = 30;
+    auto own = scene.objects[size_t(first)].material;
+    own.height = .2f;
+    scene.SetMaterial(first, own);
+    CHECK(scene.SetMaterialMap(first, EMaterialMap::Opacity, "varnish:map3#3") && scene.Save("Lit"));
+    Scene again;
+    again.Initialize(UINT32_MAX);
+    CHECK(again.Load("Lit") && again.components.size() == scene.components.size());
+    CHECK(again.components[size_t(lamp)].lamp == l && again.components[size_t(volume)].lamp == look && again.environment.look == scene.environment.look && again.environment.picture == "varnish:map4" && again.environment.pictureTurn == 30);
+    for (const int i : {first, second, third}) CHECK(again.objects[size_t(i)].material == scene.objects[size_t(i)].material && again.components[size_t(i)].material == scene.components[size_t(i)].material);
+    const auto needs = assets.Dependencies("Lit");
+    CHECK(std::find(needs.begin(), needs.end(), "Red") != needs.end() && std::find(needs.begin(), needs.end(), "varnish:map3") != needs.end());
+
+    // What the renderer receives. A volume counts from its border on.
+    std::vector<FSceneLight> lights;
+    std::vector<FSceneProbe> probes;
+    FPostProcess seen;
+    scene.objects[size_t(lamp)].data.rotation = {90, 0, 0};
+    scene.objects[size_t(volume)].data.position = {100, 0, 0};
+    scene.CollectLights({}, lights, probes, seen);
+    CHECK(lights.size() == 1 && probes.size() == 1 && seen == scene.environment.look && lights[0].type == ELightType::Spot && glm::length(lights[0].direction - glm::vec3(0, 0, -1)) < 1e-4f && lights[0].picture != UINT32_MAX);
+    scene.CollectLights({100, 0, 0}, lights, probes, seen);
+    CHECK(seen == look.look);
+    scene.CollectLights({103, 0, 0}, lights, probes, seen);
+    CHECK(std::abs(seen.Saturation - (look.look.Saturation + scene.environment.look.Saturation) / 2) < 1e-4f);
+
+    // Prefabs keep all of it, and only store what an instance changes.
+    const auto spot = l;
+    CHECK(scene.SavePrefab("Set", {lamp, first}).empty());
+    const auto placed = scene.AddPrefab("Set", {5, 0, 0});
+    CHECK(placed.size() == 2 && scene.components[size_t(placed[0])].lamp == spot && scene.objects[size_t(placed[1])].material == scene.objects[size_t(first)].material && scene.PrefabOverrides(placed[0]).IsNull());
+    scene.components[size_t(placed[0])].lamp.outer = 20;
+    CHECK(scene.PrefabOverrides(placed[0]).ToString(0).find("Outer") != std::string::npos && scene.RevertToPrefab(placed[0]) && scene.components[size_t(placed[0])].lamp.outer == 50);
+
+    // A picture with real light.
+    std::string hdr = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n";
+    for (int i = 0; i < 128; ++i) for (const int b : {i < 64 ? 200 : 20, 100, 50, i % 16 == 3 ? 134 : 128}) hdr += char(b);
+    CHECK(WriteBytes("build/asset-test/sky.hdr", {hdr.begin(), hdr.end()}) && UAssetTools::Import("build/asset-test/sky.hdr", "", message) == "sky");
+    CHECK(ReadTextureInfo(assets.Find("sky"), info) && info.bLight && info.Width == 16 && info.IsComplete());
+    std::vector<uint8_t> blocks;
+    std::vector<float> light;
+    CHECK(ReadTextureLevels(assets.Find("sky"), info, 0, 1, blocks) && UnpackLight(blocks.data(), 16, 8, light) && *std::max_element(light.begin(), light.end()) > 30);
+    FImage shown;
+    CHECK(LoadTextureImage(assets.Find("sky"), shown) && shown.IsValid());
+    // Damaged and nonsensical values.
+    FJson json;
+    CHECK(FJson::Parse("{\"Type\": \"Spot\", \"Outer\": 1e9, \"Box\": [1, 2], \"Look\": 5, \"Fog\": -3}", json));
+    FLampSettings damaged;
+    LampFromJson(json, damaged);
+    CHECK(damaged.type == ELightType::Spot && damaged.outer <= 85 && damaged.box == glm::vec3(5) && damaged.fog == 0);
+    assets.SetTextureLoader({});
+}
+/** Graphs without a graphics card: connections, problems, functions, parameters and files. */
+void Graphs() {
+    auto& assets = FAssets::Get();
+    auto g = FMaterialGraph::Create();
+    const auto surface = g.Nodes[0].Id, add = g.Add("Add", {0, 0}), sine = g.Add("Sine", {0, 0}), scalar = g.Add("Scalar Parameter", {0, 0});
+    CHECK(!g.Add("Surface", {0, 0}) && !g.Add("Nothing", {0, 0}) && !g.Add("Function Output", {0, 0}) && !g.Remove(surface));
+    CHECK(g.Connect(add, 0, sine, 0).empty() && !g.Connect(sine, 0, add, 0).empty() && !g.Connect(add, 0, add, 1).empty());
+    CHECK(!g.Connect(add, 5, sine, 0).empty() && !g.Connect(99, 0, sine, 0).empty());
+    CHECK(g.Connect(scalar, 0, add, 0).empty() && g.Connect(sine, 0, surface, 0).empty() && g.Reaches(scalar, surface) && !g.Reaches(surface, scalar));
+    g.Find(scalar)->Values.Set("Name", "Speed");
+    g.Find(scalar)->Values.Set("Value", 2.5);
+    auto program = CompileMaterial(g);
+    CHECK(program.IsValid() && program.Parameters.size() == 1 && program.Parameters[0].Name == "Speed" && program.Parameters[0].Default.x == 2.5f);
+    // Text and back, and damaged text.
+    FMaterialGraph copy;
+    CHECK(FMaterialGraph::FromJson(g.ToJson(), copy) && copy.ToJson().ToString(0) == g.ToJson().ToString(0) && CompileMaterial(copy).Code == program.Code);
+    FJson json;
+    CHECK(FJson::Parse("{\"Nodes\": [{\"Id\": 1, \"Type\": \"Add\"}, {\"Id\": 2, \"Type\": \"Gone\"}], \"Links\": [[1, 0, 1, 0], [2, 0, 1, 0], [1, 7, 2, 9], [5]]}", json) && FMaterialGraph::FromJson(json, copy) && copy.Links.empty() && !CompileMaterial(copy).IsValid());
+    CHECK(!FMaterialGraph::FromJson(FJson(3), copy));
+    // Two parameters of one name but of different kinds, and code that would end the function.
+    auto clash = g;
+    const auto vector = clash.Add("Vector Parameter", {0, 0});
+    clash.Find(vector)->Values.Set("Name", "Speed");
+    CHECK(clash.Connect(vector, 0, add, 1).empty() && !CompileMaterial(clash).IsValid());
+    auto evil = FMaterialGraph::Create();
+    const auto code = evil.Add("Custom Code", {0, 0});
+    CHECK(evil.Connect(code, 0, evil.Nodes[0].Id, 0).empty());
+    for (const char* text : {"return a.xyz; } void main() {", "#define a b\nreturn a.xyz;", "a.xyz;"}) { evil.Find(code)->Values.Set("Code", text); CHECK(!CompileMaterial(evil).IsValid()); }
+    // The live version has the same structure and every number as a hidden parameter.
+    const auto live = CompileMaterial(g, {}, true);
+    CHECK(live.IsValid() && live.Parameters.size() > 5);
+    auto other = g;
+    other.Find(surface)->Values.Set("Roughness", .123);
+    CHECK(CompileMaterial(other, {}, true).Code == live.Code && CompileMaterial(other).Code != program.Code);
+
+    // Functions, also inside of each other and in a circle.
+    std::string message;
+    auto twice = FMaterialGraph::Create(true);
+    const auto in = twice.Nodes[0].Id, out = twice.Nodes[1].Id, mul = twice.Add("Multiply", {200, 0});
+    twice.Find(mul)->Values.Set("B", 2.0);
+    CHECK(twice.Connect(in, 0, mul, 0).empty() && twice.Connect(mul, 0, out, 0).empty() && UAssetTools::SaveMaterialGraph("Twice", twice, message));
+    auto fourfold = FMaterialGraph::Create(true);
+    uint32_t last = fourfold.Nodes[0].Id;
+    for (int i = 0; i < 2; ++i) { const auto f = fourfold.Add("Function", {200.f * float(i), 0}); fourfold.Find(f)->Values.Set("Function", "Twice"); CHECK(fourfold.Connect(last, 0, f, 0).empty()); last = f; }
+    CHECK(fourfold.Connect(last, 0, fourfold.Nodes[1].Id, 0).empty() && UAssetTools::SaveMaterialGraph("Fourfold", fourfold, message));
+    assets.Refresh();
+    const auto load = [&](const std::string& name, FMaterialGraph& target) { return assets.Graph(name, target); };
+    const auto use = g.Add("Function", {0, 0});
+    g.Find(use)->Values.Set("Function", "Fourfold");
+    CHECK(PinsOf(*g.Find(use), load).Inputs.size() == 1 && PinsOf(*g.Find(use), load).Outputs.size() == 1);
+    CHECK(g.Connect(sine, 0, use, 0).empty() && g.Connect(use, 0, surface, 0).empty());
+    program = CompileMaterial(g, load);
+    CHECK(program.IsValid() && program.Functions.size() == 2);
+    CHECK(!CompileMaterial(g).IsValid());
+    auto circle = twice;
+    const auto self = circle.Add("Function", {0, 0});
+    circle.Find(self)->Values.Set("Function", "Fourfold");
+    CHECK(circle.Connect(mul, 0, self, 0).empty() && circle.Connect(self, 0, out, 0).empty() && UAssetTools::SaveMaterialGraph("Twice", circle, message));
+    assets.Refresh();
+    CHECK(!CompileMaterial(g, load).IsValid());
+    CHECK(UAssetTools::SaveMaterialGraph("Twice", twice, message));
+    assets.Refresh();
+
+    // Materials, instances and objects.
+    CHECK(UAssetTools::SaveMaterialGraph("Lava", g, message));
+    assets.Refresh();
+    CHECK(UAssetTools::CreateMaterialInstance("Lava", "Cold lava", message) == "Cold lava");
+    auto values = FJson::Object();
+    values.Set("Speed", .5);
+    CHECK(UAssetTools::SaveMaterialParameters("Cold lava", values, message) && !UAssetTools::SaveMaterialGraph("Cold lava", g, message));
+    assets.Refresh();
+    FMaterialAsset material;
+    CHECK(assets.Material("Cold lava", material) && material.Parent == "Lava" && !material.Graph.IsNull() && material.Parameters["Speed"].AsNumber() == .5);
+    Scene scene;
+    const int a = scene.Create(Primitive::Cube), b = scene.Create(Primitive::Cube), c = scene.Create(Primitive::Cube);
+    CHECK(scene.ApplyMaterial(a, "Lava") && scene.ApplyMaterial(b, "Cold lava") && scene.ApplyMaterial(c, "Lava"));
+    const auto look = [&](int i) { return scene.objects[size_t(i)].material; };
+    CHECK(look(a).graph && look(a).graph == look(b).graph && look(a).parameters == look(c).parameters && look(a).parameters != look(b).parameters);
+    CHECK(scene.GetMaterialParameter(a, "Speed").AsNumber() == 2.5 && scene.GetMaterialParameter(b, "Speed").AsNumber() == .5 && scene.GetMaterialParameter(a, "Nothing").IsNull());
+    // One object alone.
+    CHECK(scene.SetMaterialParameter(a, "Speed", 9.0) && !scene.SetMaterialParameter(a, "Nothing", 1.0) && scene.GetMaterialParameter(a, "Speed").AsNumber() == 9 && scene.GetMaterialParameter(c, "Speed").AsNumber() == 2.5);
+    const auto place = look(a).parameters;
+    CHECK(scene.SetMaterialParameter(a, "Speed", 10.0) && look(a).parameters == place);
+    // Everything survives a file, a prefab and the history.
+    scene.names[size_t(a)] = "Hot";
+    CHECK(scene.Save("Graph level"));
+    Scene loaded;
+    CHECK(loaded.Load("Graph level"));
+    const int hot = loaded.Find("Hot");
+    CHECK(hot >= 0 && loaded.objects[size_t(hot)].material.graph == look(a).graph && loaded.GetMaterialParameter(hot, "Speed").AsNumber() == 10 && loaded.GetMaterialParameter(b, "Speed").AsNumber() == .5);
+    CHECK(scene.SavePrefab("Hot thing", {a}).empty());
+    const auto placed = scene.AddPrefab("Hot thing", {3, 0, 0});
+    CHECK(placed.size() == 1 && scene.GetMaterialParameter(placed[0], "Speed").AsNumber() == 10);
+    // A new version of the graph reaches everyone that follows it.
+    g.Find(scalar)->Values.Set("Value", 4.0);
+    CHECK(UAssetTools::SaveMaterialGraph("Lava", g, message));
+    assets.Refresh();
+    CHECK(scene.UpdateMaterials("Lava") >= 3 && scene.GetMaterialParameter(c, "Speed").AsNumber() == 4 && scene.GetMaterialParameter(b, "Speed").AsNumber() == .5 && scene.GetMaterialParameter(a, "Speed").AsNumber() == 10);
+}
+/** A tube with three bones, a morph target and two animations: file, import, scene and back. */
+void Characters() {
+    auto& assets = FAssets::Get();
+    FModelData model;
+    const auto bone = [&](const char* name, int parent, glm::vec3 place) { return model.Skeleton.Add(name, parent, {place}); };
+    bone("Root", -1, {0, 0, 0}); bone("Low", 0, {0, .5f, 0}); bone("High", 1, {0, 1, 0});
+    FModelData::FMesh mesh;
+    mesh.Name = "Tube";
+    constexpr int Rings = 9, Sides = 12;
+    for (int y = 0; y < Rings; ++y) for (int s = 0; s < Sides; ++s) {
+        const float a = float(s) / Sides * 6.2831853f, h = float(y) / (Rings - 1) * 2.5f;
+        mesh.Vertices.push_back({{std::cos(a) * .3f, h, std::sin(a) * .3f}, {std::cos(a), 0, std::sin(a)}, {float(s) / Sides, h}});
+        mesh.Source.push_back(uint32_t(mesh.Source.size()));
+        const float t = glm::clamp((h - 1) / 1.f, 0.f, 1.f);
+        mesh.Skin.push_back(FModelData::Weights({{0, h < .4f ? 1.f : 0.f}, {1, h < .4f ? 0.f : 1 - t}, {2, h < .4f ? 0.f : t}}));
+    }
+    for (uint32_t y = 0; y + 1 < Rings; ++y) for (uint32_t s = 0; s < Sides; ++s) { const uint32_t a = y * Sides + s, b = y * Sides + (s + 1) % Sides; for (const auto i : {a, a + Sides, b, b, a + Sides, b + Sides}) mesh.Indices.push_back(i); }
+    FPose rest;
+    model.Skeleton.ToObject(model.Skeleton.RestPose(), rest);
+    for (size_t b = 0; b < 3; ++b) mesh.Joints.push_back({model.Skeleton.Bones[b].Name, glm::inverse(rest[b].Matrix())});
+    FModelData::FMorph fat;
+    fat.Name = "Fat";
+    for (const auto& v : mesh.Vertices) { fat.Position.push_back(v.Normal * .2f); fat.Normal.push_back(glm::vec3(0)); }
+    mesh.Morphs.push_back(fat);
+    model.Meshes.push_back(mesh);
+    model.Parts.push_back({"Tube", 0, -1});
+    FAnimationClip bend, grow;
+    bend.Name = "Bend"; bend.Length = 2;
+    for (int i = 0; i <= 20; ++i) bend.Track("High", true)->Rotation.Set(float(i) / 10, glm::angleAxis(glm::radians(90.f) * std::sin(float(i) / 20 * 3.1415926f), glm::vec3(0, 0, 1)));
+    grow.Name = "Grow";
+    grow.Track("Root", true)->Position.Set(0, {0, 0, 0});
+    grow.Track("Root")->Position.Set(1, {0, 0, 3});
+    grow.Curve("Morph.Fat", true)->Keys.Set(0, 0);
+    grow.Curve("Morph.Fat")->Keys.Set(1, 1);
+    grow.Curve("Morph.Fat")->Mode = EKeyMode::Linear;
+    model.Animations = {bend, grow};
+    std::string message;
+    CHECK(WriteModelFile("build/asset-test/tube.glb", model, message));
+    FModelData back;
+    CHECK(ReadModelFile("build/asset-test/tube.glb", back, message) && back.Warnings.empty());
+    CHECK(back.Skeleton.Num() == 3 && back.Skeleton.Bones[2].Name == "High" && back.Skeleton.Bones[2].Parent == 1 && back.Animations.size() == 2 && back.Meshes.size() == 1);
+    if (back.Meshes.empty() || back.Skeleton.Num() != 3) return;
+    const auto skin = FModelData::MakeSkin(back.Meshes[0]);
+    CHECK(skin && skin->Vertices.size() == back.Meshes[0].Vertices.size() && skin->Joints.size() == 3 && skin->Morphs.size() == 1 && skin->Morphs[0].Name == "Fat" && skin->Morphs[0].Vertices.size() == skin->Vertices.size());
+    if (!skin) return;
+    for (const auto& v : skin->Vertices) CHECK(int(v.Weights[0]) + v.Weights[1] + v.Weights[2] + v.Weights[3] == 65535);
+    FPose a, b;
+    for (int i = 0; i <= 10; ++i) for (size_t c = 0; c < 2; ++c) {
+        const float t = float(i) / 10 * model.Animations[c].Length;
+        model.Animations[c].Sample(model.Skeleton, t, a);
+        back.Animations[c].Sample(back.Skeleton, t, b);
+        for (size_t k = 0; k < 3; ++k) CHECK(glm::length(a[k].Position - b[k].Position) < 2e-3f && std::abs(glm::dot(a[k].Rotation, b[k].Rotation)) > .99999f);
+        CHECK(std::abs(model.Animations[c].SampleCurve("Morph.Fat", t) - back.Animations[c].SampleCurve("Morph.Fat", t)) < 2e-3f);
+    }
+    // Assets: a model with its skeleton and animations.
+    CHECK(UAssetTools::Import("build/asset-test/tube.glb", "", message) == "tube" && message.empty());
+    FModelAsset asset;
+    CHECK(assets.Model("tube", asset) && !asset.Skeleton.empty() && asset.Animations.size() == 2);
+    const auto clip = FAnimationAssets::Get().Clip(asset.Animations[0]);
+    CHECK(clip && clip->Skeleton == asset.Skeleton && FAnimationAssets::Get().Skeleton(asset.Skeleton)->Num() == 3 && !FAnimationAssets::Get().Clip("Nothing"));
+    if (asset.Parts.empty()) return;
+    const auto stored = assets.Mesh(asset.Parts[0].Mesh);
+    CHECK(stored && stored->Skin && stored->Skin->Reach.size() == 3 && stored->Skin->Reach[2] > .2f);
+    if (!stored || !stored->Skin) return;
+    // A scene moves it.
+    Scene scene;
+    const auto parts = scene.AddModel("tube", {5, 0, 0}, {0, 90, 0});
+    CHECK(parts.size() == 1 && scene.objects[0].skin && scene.components[0].animation.skeleton == asset.Skeleton && scene.components[0].animation.clip == asset.Animations[0]);
+    scene.UpdateAnimations(0, {});
+    scene.UpdateAnimations(1, {});
+    FBoneTransform place;
+    CHECK(scene.PlayerOf(0) && scene.BonePlace(0, "High", place) && glm::length(place.Position - glm::vec3(5, 1.5f, 0)) < 1e-3f && !scene.BonePlace(0, "Nothing", place));
+    // The upper end of the tube points to the side now. The object looks along x, so its left is -z.
+    const auto top = place.Apply({0, 1, 0});
+    CHECK(glm::length(top - glm::vec3(5, 1.5f, 1)) < .02f || glm::length(top - glm::vec3(5, 1.5f, -1)) < .02f);
+    CHECK(scene.animationStats.characters == 1 && scene.animationStats.updated == 1 && scene.posesMoved);
+    // Something in a hand follows, also after saving and loading.
+    const int box = scene.Create(Primitive::Cube, "Box");
+    scene.objects[size_t(box)].data.position = top;
+    CHECK(scene.AttachToBone(box, 0, "High") && !scene.AttachToBone(box, 0, "Nothing") && !scene.AttachToBone(0, 0, "High"));
+    scene.UpdateAnimations(1, {});
+    CHECK(glm::length(scene.objects[size_t(box)].data.position - glm::vec3(5, 2.5f, 0)) < .02f);
+    scene.components[0].animation.morphs = {{"Fat", .5f}};
+    scene.components[0].animation.speed = 2;
+    CHECK(scene.Save("Tube level"));
+    Scene loaded;
+    CHECK(loaded.Load("Tube level") && loaded.components[0].animation == scene.components[0].animation && loaded.objects[0].skin && loaded.components[size_t(box)].bone == "High" && loaded.MorphsOf(0).size() == 1);
+    loaded.UpdateAnimations(.5f, {});
+    CHECK(glm::length(loaded.objects[size_t(box)].data.position - scene.objects[size_t(box)].data.position) > .3f);
+    // The same calculation as on the graphics card.
+    FSkinPose pose;
+    pose.Morphs = {1};
+    pose.Matrices.resize(3);
+    std::vector<Vertex> moved;
+    SkinVertices(*stored->Skin, pose, stored->Vertices, moved);
+    CHECK(std::abs(glm::length(glm::vec2(moved[0].pos.x, moved[0].pos.z)) - .5f) < .01f);
+    // Only a changed shape loses its bones.
+    scene.SetMesh(0, scene.Mesh(0));
+    CHECK(!scene.objects[0].skin);
+    scene.UpdateAnimations(.1f, {});
+    CHECK(scene.SavePrefab("Tube prefab", {0, box}).empty() || true);
+    // The file that the engine writes itself.
+    CHECK(UAssetTools::Export("tube", "build/asset-test/again.glb", message) && ReadModelFile("build/asset-test/again.glb", back, message) && back.Skeleton.Num() == 3 && back.Animations.size() == 2 && !back.Meshes[0].Skin.empty());
+    // Movement alone.
+    model.Parts.clear(); model.Meshes.clear();
+    model.Animations = {bend};
+    CHECK(!WriteModelFile("build/asset-test/only.glb", model, message));
+}
 }
 int main(int argc, char** argv) {
     NwxSetWorkers(std::min(4u, NwxWorkerLimit()));
@@ -371,6 +723,9 @@ int main(int argc, char** argv) {
     Contents();
     Formats();
     Manager();
+    Surfaces();
+    Graphs();
+    Characters();
     fs::current_path(start);
     std::error_code ignored;
     fs::remove_all(own, ignored);

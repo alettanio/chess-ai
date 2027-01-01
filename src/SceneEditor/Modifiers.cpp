@@ -19,8 +19,8 @@ using Values = FModifierValues;
 uint64_t Key(uint32_t a, uint32_t b) { return uint64_t(std::min(a, b)) << 32 | std::max(a, b); }
 glm::vec3 Unit(glm::vec3 v, glm::vec3 fallback = glm::vec3(0)) { const float length = glm::length(v); return length > 1e-20f ? v / length : fallback; }
 std::vector<EditCorner> CornersOf(const EditMesh& m, uint32_t face) { const auto begin = m.corners.begin() + m.faces[face].first; return {begin, begin + m.faces[face].count}; }
-std::string TooMany(const std::string& what) { return what + " needs more than " + std::to_string(MaxMeshVertices) + " vertices"; }
-bool Fits(const EditMesh& mesh) { return mesh.corners.size() < MaxMeshVertices || RenderVertices(mesh) <= MaxMeshVertices; }
+std::string TooMany(const std::string& what) { return what + " needs more than " + std::to_string(MaxModifiedVertices) + " vertices"; }
+bool Fits(const EditMesh& mesh) { return mesh.corners.size() < MaxModifiedVertices || RenderVertices(mesh) <= MaxModifiedVertices; }
 
 /** Empty mesh with the vertices of another one. Faces are added again by the modifier. */
 EditMesh Shell(const EditMesh& from, bool withVertices = true) {
@@ -100,7 +100,7 @@ bool Array(EditMesh& mesh, const Values& v, std::string& message) {
     if (v.Is("Relative")) offset += (high - low) * v.Vector("Relative");
     if (v.Is("Constant")) offset += v.Vector("Constant");
     int count = v.Integer("Count");
-    const auto room = MaxMeshVertices / std::max<size_t>(1, std::max(mesh.vertices.size(), RenderVertices(mesh)));
+    const auto room = MaxModifiedVertices / std::max<size_t>(1, std::max(mesh.vertices.size(), RenderVertices(mesh)));
     if (size_t(count) > room) {
         message = TooMany(std::to_string(count) + " copies") + ". " + std::to_string(room) + " are shown";
         count = int(room);
@@ -272,7 +272,7 @@ bool Subdivision(EditMesh& mesh, const Values& v, std::string& message) {
     if (v.Is("Smooth")) mesh.SetSmooth(true);
     for (int level = 0; level < levels; ++level) {
         const auto tooMany = [&] { message = TooMany("Level " + std::to_string(level + 1)) + ". Level " + std::to_string(level) + " is shown"; return true; };
-        if (mesh.vertices.size() + mesh.edges.size() + mesh.faces.size() > MaxMeshVertices) return tooMany();
+        if (mesh.vertices.size() + mesh.edges.size() + mesh.faces.size() > MaxModifiedVertices) return tooMany();
         auto next = Divide(mesh, v.Integer("Method") == 1, v.Is("KeepCorners"));
         if (!Fits(next)) return tooMany();
         mesh = std::move(next);
@@ -409,7 +409,7 @@ bool Screw(EditMesh& mesh, const Values& v, std::string& message) {
     const bool ring = std::abs(std::abs(angle) - 360.f) < .01f && std::abs(height) < 1e-6f;
     if (ring) steps = std::max(3, steps);
     const size_t needed = profile.size() * 4 * size_t(steps);
-    if (needed > MaxMeshVertices * 4) { message = TooMany("The body"); return false; }
+    if (needed > MaxModifiedVertices * 4) { message = TooMany("The body"); return false; }
     glm::vec3 direction(0);
     direction[axis] = 1;
     auto out = Shell(mesh);
@@ -482,7 +482,7 @@ bool Decimate(EditMesh& mesh, const Values& v, std::string& message) {
     const bool both = mesh.twoSided;
     mesh.twoSided = false;
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     if (!mesh.ToTriangles(vertices, indices)) { message = TooMany("The mesh"); return false; }
     glm::vec3 low, high;
     mesh.Bounds(low, high);
@@ -763,8 +763,8 @@ bool ModifierOptionUsed(const FModifierType& type, const FModifier& modifier, co
 // ---- Run -------------------------------------------------------------------
 size_t RenderVertices(const EditMesh& mesh) {
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
-    return mesh.ToTriangles(vertices, indices) ? vertices.size() : std::max(mesh.corners.size(), MaxMeshVertices + 1);
+    std::vector<uint32_t> indices;
+    return mesh.ToTriangles(vertices, indices) ? vertices.size() : std::max(mesh.corners.size(), MaxModifiedVertices + 1);
 }
 std::shared_ptr<const EditMesh> RunModifiers(std::shared_ptr<const EditMesh> base, const std::vector<FModifier>& modifiers, bool editing, FModifierCache& cache) {
     if (cache.base != base || cache.table != tableRevision) { cache.stages.clear(); cache.base = base; cache.table = tableRevision; }

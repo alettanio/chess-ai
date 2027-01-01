@@ -1,0 +1,53 @@
+#version 450
+// Moves the vertices of one object with its bones and morph targets.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Vertices { uint vertices[]; };          // position, normal, texture place
+layout(set = 0, binding = 1, std430) readonly buffer Fixed { uint fixed_[]; };      // four words per vertex; morph targets behind them
+layout(set = 0, binding = 2, std430) readonly buffer Bones { vec4 rows[]; };        // three per bone, then the morph weights
+layout(push_constant) uniform Values { uint source, target, count, weights, morphs, bones, morphWeights, joints; };
+
+vec3 unpackNormal(uint n) { return vec3(n & 1023u, n >> 10 & 1023u, n >> 20 & 1023u) / 1023.0 * 2.0 - 1.0; }
+uint packNormal(vec3 n, uint old) { uvec3 q = uvec3(clamp(n * 0.5 + 0.5, 0.0, 1.0) * 1023.0 + 0.5); return q.x | q.y << 10 | q.z << 20 | (old & 0xC0000000u); }
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= count) return;
+    uint from = (source + i) * 5u, to = (target + i) * 5u;
+    vec3 position = uintBitsToFloat(uvec3(vertices[from], vertices[from + 1u], vertices[from + 2u]));
+    uint packed_ = vertices[from + 3u];
+    vec3 normal = unpackNormal(packed_);
+    if (morphs != 0xFFFFFFFFu) {
+        // The first count + 1 words say where the changes of every vertex begin.
+        uint first = fixed_[morphs + i], last = fixed_[morphs + i + 1u];
+        for (uint k = first; k < last; ++k) {
+            uint at = morphs + k * 7u;
+            uint which = fixed_[at];
+            float amount = rows[morphWeights + which / 4u][which % 4u];
+            if (amount == 0.0) continue;
+            position += amount * uintBitsToFloat(uvec3(fixed_[at + 1u], fixed_[at + 2u], fixed_[at + 3u]));
+            normal += amount * uintBitsToFloat(uvec3(fixed_[at + 4u], fixed_[at + 5u], fixed_[at + 6u]));
+        }
+    }
+    if (joints > 0u) {
+        uint w = weights + i * 4u;
+        uvec4 joint = uvec4(fixed_[w] & 0xFFFFu, fixed_[w] >> 16, fixed_[w + 1u] & 0xFFFFu, fixed_[w + 1u] >> 16);
+        vec4 amount = vec4(fixed_[w + 2u] & 0xFFFFu, fixed_[w + 2u] >> 16, fixed_[w + 3u] & 0xFFFFu, fixed_[w + 3u] >> 16) / 65535.0;
+        vec4 x = vec4(0.0), y = vec4(0.0), z = vec4(0.0);
+        for (int k = 0; k < 4; ++k) {
+            if (amount[k] == 0.0) continue;
+            uint row = bones + min(joint[k], joints - 1u) * 3u;
+            x += amount[k] * rows[row]; y += amount[k] * rows[row + 1u]; z += amount[k] * rows[row + 2u];
+        }
+        vec4 p = vec4(position, 1.0);
+        position = vec3(dot(x, p), dot(y, p), dot(z, p));
+        // The cofactors keep normals upright on bones with uneven scales.
+        vec3 a = x.xyz, b = y.xyz, c = z.xyz;
+        normal = vec3(dot(cross(b, c), normal), dot(cross(c, a), normal), dot(cross(a, b), normal));
+    }
+    float size = dot(normal, normal);
+    normal = size > 1e-12 ? normal * inversesqrt(size) : vec3(0.0, 1.0, 0.0);
+    uvec3 bits = floatBitsToUint(position);
+    vertices[to] = bits.x; vertices[to + 1u] = bits.y; vertices[to + 2u] = bits.z;
+    vertices[to + 3u] = packNormal(normal, packed_);
+    vertices[to + 4u] = vertices[from + 4u];
+}

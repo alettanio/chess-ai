@@ -119,6 +119,7 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
         std::vector<std::string> arguments = objects;
         arguments.insert(arguments.end(), {"-o", target->Output(), "-L" + (project.libraryFolder.empty() ? "." : project.libraryFolder)});
         for (const auto& path : project.libraryPaths) arguments.push_back("-L" + path);
+        for (const auto& path : target->libraryPaths) arguments.push_back("-L" + path);
         if (target->kind == Kind::SharedLibrary) {
             arguments.push_back("-shared");
             link.library = target->ImportLibrary();
@@ -137,7 +138,21 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
             arguments.push_back("-l" + (*it)->name);
             link.inputs.push_back((*it)->ImportLibrary());
         }
-        for (const auto& library : target->libraries) arguments.push_back("-l" + library);
+        for (const auto& library : target->libraries) {
+            if (tool::fs::path(library).is_absolute()) {
+                arguments.push_back(library);
+                link.inputs.push_back(library);
+                continue;
+            }
+            arguments.push_back("-l" + library);
+            // Relink when a project replaces an archive without changing its name.
+            for (const auto& dir : target->libraryPaths)
+                for (const auto& name : {"lib" + library + ".dll.a", "lib" + library + ".a", library + ".lib",
+                                         library + ".dll", "lib" + library + ".dll"}) {
+                    const auto file = tool::fs::path(dir) / name;
+                    if (tool::fs::is_regular_file(file)) link.inputs.push_back(tool::Slashes(file));
+                }
+        }
         arguments.insert(arguments.end(), project.linkerFlags.begin(), project.linkerFlags.end());
         arguments.insert(arguments.end(), profile.linkerFlags.begin(), profile.linkerFlags.end());
         arguments.insert(arguments.end(), target->linkerFlags.begin(), target->linkerFlags.end());
@@ -151,8 +166,8 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
             const auto shorten = [&](std::string& text) { if (const auto at = text.find(project.gameFolder + "/"); at != std::string::npos) text.erase(at, project.gameFolder.size() + 1); };
             shorten(response);
             for (auto& argument : arguments) {
-                shorten(argument);
                 if (!argument.compare(0, 2, "-L")) argument = "-L" + tool::Slashes(tool::fs::absolute(argument.substr(2)));
+                shorten(argument);
             }
         }
         for (const auto& argument : arguments) {
@@ -171,6 +186,7 @@ std::vector<Action> Planner::Plan(const std::vector<const Target*>& targets, con
 std::string Planner::CompileCommands(const std::vector<Action>& actions) const {
     std::ostringstream out;
     const auto root = tool::Slashes(tool::fs::current_path());
+    const auto compiler = FindProgram(project.compiler);
     out << "[";
     bool first = true;
     for (const auto& action : actions) {
@@ -178,7 +194,19 @@ std::string Planner::CompileCommands(const std::vector<Action>& actions) const {
         out << (first ? "\n" : ",\n") << "  {\"directory\": " << tool::Quote(root) << ", \"file\": " << tool::Quote(action.inputs[0])
             << ", \"output\": " << tool::Quote(action.outputs[0]) << ", \"arguments\": [";
         first = false;
-        for (size_t i = 0; i < action.command.size(); ++i) out << (i ? ", " : "") << tool::Quote(action.command[i]);
+        // The game workspace can be outside the engine and opened before any build.
+        // IntelliSense needs the real header, not the temporary GCC precompiled wrapper.
+        const auto& header = project.Find(action.target).precompiledHeader;
+        for (size_t i = 0; i < action.command.size(); ++i) {
+            std::string arg = action.command[i];
+            if (!i && !compiler.empty()) arg = compiler;
+            else if (arg.rfind("-I", 0) == 0 && arg.size() > 2)
+                arg = "-I" + tool::Slashes(tool::fs::absolute(arg.substr(2)));
+            else if (i && action.command[i - 1] == "-include" && !header.empty() &&
+                     action.inputs.size() > 1 && arg + ".gch" == action.inputs[1])
+                arg = tool::Slashes(tool::fs::absolute(header));
+            out << (i ? ", " : "") << tool::Quote(arg);
+        }
         out << "]}";
     }
     out << "\n]\n";

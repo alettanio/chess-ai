@@ -222,6 +222,66 @@ void Touching() {
     CHECK(!hero->IsFalling() && Near(hero->GetActorLocation().Y, start.Y, .05f));
     world.EndPlay();
 }
+void PlayerCamera() {
+    Scene scene;
+    scene.Initialize(UINT32_MAX);
+    scene.BeginPlay();
+    UWorld world(scene, nullptr);
+    world.BeginPlay({});
+    FActorSpawnParameters body;
+    body.Shape = EPrimitive::Capsule;
+    auto* hero = world.SpawnActor<ACharacter>({4, 3, 5}, {}, body);
+    FActorSpawnParameters lens;
+    lens.Shape = EPrimitive::Camera;
+    lens.Name = "PlayerCamera";
+    auto* camera = world.SpawnActor<ACharacter>({4, 3.3f, 5}, {15, 60, 0}, lens);
+    camera->AttachToActor(hero);
+    CHECK(world.SetViewTarget(camera->GetName()));
+    CHECK(!world.IsMouseLocked());
+    const auto control = hero->GetControlRotation();
+    FInputSettings::SetKeyValue(EKeys::MouseX, 40);
+    FInputSettings::SetKeyValue(EKeys::MouseY, 20);
+    NwxPollEvents();
+    CHECK(hero->GetControlRotation() == control);
+    Run(world, .1f);
+    CHECK(world.HasViewTarget() && scene.preview == scene.Find("PlayerCamera"));
+    CHECK(world.GetCameraLocation().Equals(hero->GetActorLocation() + FVector(0, .3f, 0), .001f));
+    CHECK(world.GetCameraRotation().Vector().Equals(FRotator(15, 60, 0).Vector(), .001f));
+    const auto view = glm::inverse(scene.View());
+    CHECK(FVector(glm::vec3(view[3])).Equals(world.GetCameraLocation(), .001f));
+    CHECK(FVector(-glm::vec3(view[2])).Equals(world.GetCameraRotation().Vector(), .001f));
+    world.SetViewTarget(nullptr);
+    Run(world, .05f);
+    CHECK(!world.HasViewTarget() && world.UsesCamera());
+    world.EndPlay();
+}
+void EditorCamera() {
+    Scene scene;
+    scene.Initialize(UINT32_MAX);
+    scene.Add(Primitive::Camera, UINT32_MAX);
+    scene.preview = scene.active;
+    scene.BeginPlay();
+    UWorld world(scene, nullptr);
+    world.UseEditorView();
+    world.BeginPlay({});
+    CHECK(scene.preview == -1);
+    auto* lens = world.FindActor("Camera");
+    CHECK(lens != nullptr);
+    world.SetViewTarget(lens);
+    world.SetMouseLocked(true);
+    CHECK(world.HasViewTarget() && !world.IsMouseLocked() && scene.preview == -1);
+    const auto position = world.GetCameraLocation();
+    scene.camera.Orbit(80, 20);
+    scene.camera.Pan(30, 0, 720);
+    scene.camera.Zoom(2);
+    const auto editor = scene.View();
+    Run(world, .1f);
+    CHECK(world.GetCameraLocation().Equals(position) && scene.View() == editor);
+    world.SetCameraLocationAndRotation({4, 5, 6}, {0, 90, 0});
+    CHECK(world.GetCameraLocation().Equals({4, 5, 6}, .001f));
+    CHECK(!world.UsesCamera() && scene.View() == editor);
+    world.EndPlay();
+}
 void Errors() {
     CHECK(BPP::Gameplay::RunGuarded([] {}).empty());
     CHECK(BPP::Gameplay::RunGuarded([] { throw std::runtime_error("why"); }) == "exception: why");
@@ -420,6 +480,8 @@ int main() {
     Touching();
     Errors();
     Keys();
+    PlayerCamera();
+    EditorCamera();
     Saving();
     Looks();
     std::cout << "Gameplay: " << s_Checks - s_Failed << " of " << s_Checks << " checks passed\n";

@@ -25,6 +25,9 @@ const std::vector<FEditorType>& EditorTypes() {
         {"Properties", "Properties", "details", "DetailsPanel", 240, 110, "Details of the active object"},
         {"Content", "Content Browser", "drawer", "ContentPanel", 200, 110, "Files of the project"},
         {"Text", "Text Editor", "code", "TextPanel", 220, 110, "Scripts and other text files"},
+        {"Material", "Material Editor", "material", "MaterialPanel", 260, 160, "Materials made of connected nodes"},
+        {"Graph", "Graph Editor", "modifier", "GraphPanel", 260, 160, "Behavior trees and other assets made of nodes"},
+        {"Animation", "Animation Editor", "play", "AnimationPanel", 260, 160, "Time line, curves, state machines and blend spaces of characters"},
         {"Console", "Console", "console", "ConsolePanel", 200, 90, "Messages and commands"},
         {"Statistics", "Statistics", "chart", "StatisticsPanel", 200, 90, "Frame times of the processor and the graphics card"}};
     return types;

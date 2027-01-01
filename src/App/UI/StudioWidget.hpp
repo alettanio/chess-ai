@@ -20,7 +20,9 @@ public:
      * "Shortcut_Scene_Save" is a text that shows the key of the command Scene.Save.
      * "Tool_Scene_Save" is a button that is enabled, highlighted and explained by that command.
      */
-    void RefreshCommands();
+    virtual void RefreshCommands();
+    /** @brief Call a function written as text, for example "StudioUI.SaveScene" or "AreaManager.ChooseEditor(Console)". A page that contains the widget is asked first. */
+    bool CallFunction(const std::string& text);
 
     static void SetShown(BPP::Widget* widget, bool shown);
     static void SetActive(BPP::Button* button, bool active);
@@ -32,6 +34,9 @@ class StudioMenu : public StudioWidget {
 public:
     BppProperty(BindWidget)
     BPP::Border* Panel = nullptr;
+    /** Limits the height in small windows. The list scrolls then. */
+    BppProperty(BindWidgetOptional)
+    BPP::SizeBox* ListSize = nullptr;
     /** @brief Move the menu to a point and keep it inside the window. */
     void PlaceAt(FVector2D position);
 };
@@ -46,6 +51,8 @@ public:
     virtual void Close();
     /** @brief False keeps the window on the screen. Escape does nothing then. */
     virtual bool CanClose() const { return true; }
+    /** @brief Smaller windows of the program get a smaller frame. */
+    void FitWindow();
 
     /** Escape closes the window even while one of its controls has the keyboard. */
     BPP::FReply OnKeyDown(const BPP::FKeyEvent& event) override;
@@ -56,5 +63,5 @@ public:
     static constexpr float TitleHeight = 44;
 private:
     bool moving = false;
-    FVector2D grab;
+    FVector2D grab, wanted;
 };

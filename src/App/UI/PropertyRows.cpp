@@ -1,4 +1,5 @@
 #include "App/UI/PropertyRows.hpp"
+#include "Core/Text.hpp"
 #include <algorithm>
 #include <cmath>
 using namespace BPP;
@@ -152,6 +153,22 @@ void VectorRow::OnRefresh() {
 void VectorRow::NumberChanged(float value, int32_t axis) { if (axis >= 0 && axis < 3) Apply(axis, BppValue(value)); }
 void VectorRow::ToggleChanged(bool checked, int32_t axis) { if (axis >= 0 && axis < 3) Apply(axis, BppValue(checked)); }
 
+FPropertyField FPropertyField::Setting(const char* name) {
+    const auto* setting = StudioWidget::Studio().settings.Find(name);
+    if (!setting) return FPropertyField::Make(FPropertyField::EKind::Heading, name);
+    const auto kind = setting->Type == FSetting::EType::Toggle ? FPropertyField::EKind::Toggle : setting->Type == FSetting::EType::Number ? FPropertyField::EKind::Number : FPropertyField::EKind::Choice;
+    auto field = FPropertyField::Make(kind, setting->Label, setting->Description);
+    field.Range(setting->Min, setting->Max, setting->Step, setting->Digits);
+    field.Options = setting->Options;
+    field.Undo = false;
+    const std::string key = name;
+    field.Get = [key](int) { const auto* s = StudioWidget::Studio().settings.Find(key); return s ? BppValue(s->Get()) : BppValue(); };
+    field.Set = [key](int, const BppValue& value) { if (const auto* s = StudioWidget::Studio().settings.Find(key)) { s->Apply(value.AsFloat()); StudioWidget::Studio().SettingsChanged(); } };
+    field.IsDefault = [key] { const auto* s = StudioWidget::Studio().settings.Find(key); return !s || s->IsDefault(); };
+    field.Reset = [key] { if (const auto* s = StudioWidget::Studio().settings.Find(key)) { s->Apply(s->Default); StudioWidget::Studio().SettingsChanged(); } };
+    return field;
+}
+
 // ---- List ------------------------------------------------------------------
 void FPropertyList::Clear() {
     if (box) box->ClearChildren();
@@ -167,6 +184,7 @@ void FPropertyList::Build(VerticalBox* container, const std::vector<FPropertyFie
             auto title = CreateWidget<PropertyHeading>();
             if (!title || !title->MissingWidgets.empty()) continue;
             title->Title->Text = field.Label;
+            entry.shown = field.Shown;
             entry.widget = std::move(title);
         } else {
             std::unique_ptr<PropertyBase> row;
@@ -181,12 +199,16 @@ void FPropertyList::Build(VerticalBox* container, const std::vector<FPropertyFie
     }
 }
 void FPropertyList::Refresh(float width) {
+    for (auto& entry : rows) if (!entry.row) StudioWidget::SetShown(entry.widget.get(), Filter.empty() && (!entry.shown || entry.shown()));
     for (auto& entry : rows) if (entry.row) {
         const auto& field = entry.row->Field();
-        StudioWidget::SetShown(entry.row, !field.Shown || field.Shown());
+        StudioWidget::SetShown(entry.row, (!field.Shown || field.Shown()) && (Filter.empty() || Lower(field.Label).find(Filter) != std::string::npos));
         entry.row->SetWidth(width);
         entry.row->OnRefresh();
     }
+}
+bool FPropertyList::Matches(const std::string& text) const {
+    return text.empty() || std::any_of(rows.begin(), rows.end(), [&](const FRow& entry) { return entry.row && Lower(entry.row->Field().Label).find(text) != std::string::npos; });
 }
 PropertyBase* FPropertyList::Find(const std::string& label) const {
     for (const auto& entry : rows) if (entry.row && entry.row->Field().Label == label) return entry.row;

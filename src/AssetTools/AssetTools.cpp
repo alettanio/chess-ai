@@ -1,4 +1,5 @@
 #include "AssetTools/AssetTools.hpp"
+#include "Animation/AnimationAssets.hpp"
 #include "Core/Project.hpp"
 #include "Core/Text.hpp"
 #include "Core/Core.h"
@@ -37,26 +38,13 @@ struct FNames {
 std::string PackageFile(const std::string& name) { return FProject::Get().Content(name) + AssetExtension; }
 uint32_t PackNormal(glm::vec3 n) { const auto part = [](float v) { return uint32_t(std::clamp(std::lround((v * .5f + .5f) * 1023), 0l, 1023l)); }; return part(n.x) | part(n.y) << 10 | part(n.z) << 20 | 3u << 30; }
 glm::vec3 UnpackNormal(uint32_t n) { const auto v = glm::vec3(float(n & 1023), float(n >> 10 & 1023), float(n >> 20 & 1023)) / 1023.f * 2.f - 1.f; return glm::length(v) > 1e-4f ? glm::normalize(v) : glm::vec3(0, 1, 0); }
-/** Objects have 16 bit indices, so large meshes are divided. Neighbouring triangles stay together. */
-std::vector<FMeshAsset> Divide(const FModelData::FMesh& mesh) {
-    std::vector<FMeshAsset> parts;
-    std::vector<uint32_t> known(mesh.Vertices.size(), UINT32_MAX), owner(mesh.Vertices.size(), UINT32_MAX);
-    for (size_t t = 0; t + 2 < mesh.Indices.size(); t += 3) {
-        if (parts.empty() || parts.back().Vertices.size() + 3 > 65535) parts.emplace_back();
-        auto& part = parts.back();
-        const auto number = uint32_t(parts.size() - 1);
-        for (size_t k = 0; k < 3; ++k) {
-            const auto i = mesh.Indices[t + k];
-            if (owner[i] != number) {
-                const auto& v = mesh.Vertices[i];
-                owner[i] = number;
-                known[i] = uint32_t(part.Vertices.size());
-                part.Vertices.push_back({v.Position, PackNormal(v.Normal), PackHalf2x16Bits(v.UV)});
-            }
-            part.Indices.push_back(uint16_t(known[i]));
-        }
-    }
-    return parts;
+FMeshAsset ToAsset(const FModelData::FMesh& mesh) {
+    FMeshAsset asset;
+    asset.Vertices.reserve(mesh.Vertices.size());
+    for (const auto& v : mesh.Vertices) asset.Vertices.push_back({v.Position, PackNormal(v.Normal), PackHalf2x16Bits(v.UV)});
+    asset.Indices = mesh.Indices;
+    asset.Skin = FModelData::MakeSkin(mesh);
+    return asset;
 }
 std::vector<int> Meshes(const SceneEditor::Scene& scene, std::vector<int> objects) {
     if (objects.empty()) for (int i = 0; i < int(scene.objects.size()); ++i) if (!scene.components[size_t(i)].hidden) objects.push_back(i);
@@ -79,33 +67,54 @@ bool UAssetTools::Pack(const FModelData& model, FPackageWriter& package, const s
     FNames names;
     names.used.insert(name);
     std::vector<std::string> pictures, materials;
-    std::vector<std::vector<std::string>> meshes;
+    std::vector<std::string> meshes;
     // The model has to be the first asset, so everything else is prepared before it.
     FPackageWriter parts;
+    // Pictures with numbers are averaged in another way than colors.
+    std::vector<ETextureUse> uses(model.Pictures.size(), ETextureUse::Color);
+    for (const auto& material : model.Materials) for (size_t map = 0; map < MaterialMapCount; ++map)
+        if (const int p = material.Maps[map]; p >= 0 && EMaterialMap(map) != EMaterialMap::Emissive && p != material.Picture) uses[size_t(p)] = EMaterialMap(map) == EMaterialMap::Normal ? ETextureUse::Normal : ETextureUse::Numbers;
     for (const auto& picture : model.Pictures) {
         FImage image;
         std::string error;
         const auto part = names.Take(picture.Name, "Texture");
-        const bool good = DecodeImage(picture.File.data(), picture.File.size(), image, &error) && AddTexture(parts, part, image);
+        const bool good = DecodeImage(picture.File.data(), picture.File.size(), image, &error) && AddTexture(parts, part, image, true, uses[pictures.size()]);
         if (!good) message += (message.empty() ? "" : "\n") + ("The picture " + picture.Name + " cannot be used: " + error);
         pictures.push_back(good ? ":" + part : std::string());
     }
     for (const auto& material : model.Materials) {
         const auto part = names.Take(material.Name, "Material");
-        AddMaterial(parts, part, {material.Values, material.Picture >= 0 ? pictures[size_t(material.Picture)] : std::string()});
+        FMaterialAsset out;
+        out.Values = material.Values;
+        if (material.Picture >= 0) out.Texture = pictures[size_t(material.Picture)];
+        for (size_t map = 0; map < MaterialMapCount; ++map) if (const int p = material.Maps[map]; p >= 0 && !pictures[size_t(p)].empty()) out.Maps[map] = pictures[size_t(p)] + (material.Channels[map] ? "#" + std::to_string(material.Channels[map]) : "");
+        AddMaterial(parts, part, out);
         materials.push_back(":" + part);
     }
     for (const auto& mesh : model.Meshes) {
-        auto& list = meshes.emplace_back();
-        for (const auto& piece : Divide(mesh)) {
-            const auto part = names.Take(mesh.Name, "Mesh");
-            if (AddMesh(parts, part, piece)) list.push_back(":" + part);
-        }
+        const auto part = names.Take(mesh.Name, "Mesh");
+        meshes.push_back(AddMesh(parts, part, ToAsset(mesh)) ? ":" + part : std::string());
     }
     FModelAsset asset;
-    for (const auto& part : model.Parts) for (const auto& mesh : meshes[size_t(part.Mesh)])
+    for (const auto& part : model.Parts) if (const auto& mesh = meshes[size_t(part.Mesh)]; !mesh.empty())
         asset.Parts.push_back({Clean(part.Name, "Part"), mesh, part.Material >= 0 ? materials[size_t(part.Material)] : std::string(), part.Position, part.Rotation, part.Scale});
-    if (!AddModel(package, name, asset)) { message = "The model has no triangles"; return false; }
+    std::string skeleton;
+    if (!model.Skeleton.Bones.empty()) {
+        const auto part = names.Take(name + " skeleton", "Skeleton");
+        skeleton = ":" + part;
+        AddJson(parts, EAssetType::Skeleton, part, "Skeleton", model.Skeleton.ToJson());
+        asset.Skeleton = skeleton;
+    }
+    // A file with movement alone becomes an animation, whose first clip has the name of the file.
+    const bool movement = asset.Parts.empty() && !model.Animations.empty();
+    for (size_t i = 0; i < model.Animations.size(); ++i) {
+        auto clip = model.Animations[i];
+        clip.Skeleton = skeleton;
+        const auto part = movement && !i ? name : names.Take(clip.Name, "Animation");
+        AddAnimation(movement && !i ? package : parts, part, clip);
+        asset.Animations.push_back(":" + part);
+    }
+    if (!movement && !AddModel(package, name, asset)) { message = "The model has no triangles"; return false; }
     package.Append(parts);
     return true;
 }
@@ -119,6 +128,10 @@ std::string UAssetTools::Import(const std::string& file, const std::string& fold
         FModelData model;
         if (!ReadModelFile(file, model, message) || !Pack(model, package, stem, message)) return {};
         for (const auto& warning : model.Warnings) message += (message.empty() ? "" : "\n") + warning;
+    } else if (extension == ".hdr") {
+        FLightImage image;
+        std::string error;
+        if (!LoadLightFile(file, image, &error) || !AddLightTexture(package, stem, image)) { message = "This picture is damaged: " + error; return {}; }
     } else if (OneOf(extension, Pictures)) {
         FImage image;
         std::string error;
@@ -147,6 +160,16 @@ bool UAssetTools::Unpack(const std::string& name, FModelData& model, std::string
             out.Name = part.Name;
             for (const auto& v : data->Vertices) out.Vertices.push_back({v.pos, UnpackNormal(v.Normal), UnpackHalf2x16Bits(v.uv)});
             out.Indices.assign(data->Indices.begin(), data->Indices.end());
+            if (data->Skin) {
+                for (size_t i = 0; i < data->Vertices.size(); ++i) out.Source.push_back(uint32_t(i));
+                out.Skin = data->Skin->Vertices;
+                out.Joints = data->Skin->Joints;
+                for (const auto& m : data->Skin->Morphs) {
+                    FModelData::FMorph morph{m.Name, std::vector<glm::vec3>(data->Vertices.size(), glm::vec3(0)), std::vector<glm::vec3>(data->Vertices.size(), glm::vec3(0))};
+                    for (size_t i = 0; i < m.Vertices.size(); ++i) { morph.Position[m.Vertices[i]] = m.Position[i]; morph.Normal[m.Vertices[i]] = m.Normal[i]; }
+                    out.Morphs.push_back(std::move(morph));
+                }
+            }
             model.Meshes.push_back(std::move(out));
         }
         int material = -1;
@@ -159,11 +182,21 @@ bool UAssetTools::Unpack(const std::string& name, FModelData& model, std::string
                 FModelData::FMaterial out{at == std::string::npos ? part.Material : part.Material.substr(at + 1), data.Values, -1};
                 FImage image;
                 if (!data.Texture.empty() && LoadTextureImage(assets.Find(data.Texture, EAssetType::Texture), image)) out.Picture = AddPicture(model, data.Texture.substr(data.Texture.rfind(':') + 1), EncodePng(image));
+                for (size_t map = 0; map < MaterialMapCount; ++map) if (!data.Maps[map].empty()) {
+                    const auto mark = data.Maps[map].rfind('#');
+                    const auto texture = data.Maps[map].substr(0, mark);
+                    FImage picture;
+                    if (LoadTextureImage(assets.Find(texture, EAssetType::Texture), picture)) out.SetMap(EMaterialMap(map), AddPicture(model, texture.substr(texture.rfind(':') + 1), EncodePng(picture)), mark == std::string::npos ? 0 : std::atoi(data.Maps[map].c_str() + mark + 1));
+                }
                 model.Materials.push_back(std::move(out));
             }
             material = entry->second;
         }
         model.Parts.push_back({part.Name, mesh->second, material, part.Position, part.Rotation, part.Scale});
+    }
+    if (!asset.Skeleton.empty()) if (const auto skeleton = FAnimationAssets::Get().Skeleton(asset.Skeleton)) {
+        model.Skeleton = *skeleton;
+        for (const auto& name : asset.Animations) if (const auto clip = FAnimationAssets::Get().Clip(name)) { model.Animations.push_back(*clip); model.Animations.back().Name = name.substr(name.rfind(':') + 1); }
     }
     return true;
 }
@@ -210,7 +243,12 @@ FModelData UAssetTools::FromScene(const SceneEditor::Scene& scene, const std::ve
         if (!texture.empty() && LoadTextureImage(assets.Find(texture, EAssetType::Texture), image)) material.Picture = AddPicture(model, fs::u8path(texture.substr(texture.rfind(':') + 1)).stem().u8string(), EncodePng(image));
         // Without a texture the renderer uses a middle gray.
         else material.Values.color = glm::vec4(glm::vec3(object.material.color) * .5f, object.material.color.w);
-        for (size_t m = 0; m < model.Materials.size() && part.Material < 0; ++m) if (model.Materials[m].Values == material.Values && model.Materials[m].Picture == material.Picture) part.Material = int(m);
+        for (size_t map = 0; map < MaterialMapCount; ++map) {
+            const auto name = assets.TextureName(object.material.MapTexture(EMaterialMap(map)));
+            FImage picture;
+            if (!name.empty() && LoadTextureImage(assets.Find(name, EAssetType::Texture), picture)) material.SetMap(EMaterialMap(map), AddPicture(model, fs::u8path(name.substr(name.rfind(':') + 1)).stem().u8string(), EncodePng(picture)), int(object.material.MapChannel(EMaterialMap(map))));
+        }
+        for (size_t m = 0; m < model.Materials.size() && part.Material < 0; ++m) if (const auto& other = model.Materials[m]; other.Values == material.Values && other.Picture == material.Picture && other.Maps == material.Maps && other.Channels == material.Channels) part.Material = int(m);
         if (part.Material < 0) { part.Material = int(model.Materials.size()); model.Materials.push_back(std::move(material)); }
         model.Parts.push_back(std::move(part));
     }
@@ -247,9 +285,88 @@ std::string UAssetTools::SaveMaterial(const SceneEditor::Scene& scene, int objec
     const auto& o = scene.objects[size_t(object)];
     FPackageWriter package;
     const auto stem = Clean(fs::u8path(name).filename().u8string(), "Material");
-    AddMaterial(package, stem, {o.material, o.data.texturePair == UINT32_MAX ? std::string() : FAssets::Get().TextureName(o.data.texturePair & 0xFFFF)});
+    auto& assets = FAssets::Get();
     const auto target = (fs::u8path(name).parent_path() / fs::u8path(stem)).generic_u8string();
+    FMaterialAsset material;
+    material.Values = o.material;
+    material.Values.flags &= ~uint32_t(MaterialNoShadow | MaterialReceivesNoShadow);
+    if (o.data.texturePair != UINT32_MAX) material.Texture = assets.TextureName(o.data.texturePair & 0xFFFF);
+    for (size_t map = 0; map < MaterialMapCount; ++map) material.Maps[map] = assets.MapName(o.material, EMaterialMap(map));
+    // Nodes stay nodes, with the parameters that the object changed.
+    if (const auto& component = scene.components[size_t(object)]; o.material.graph && !component.material.empty()) if (FMaterialAsset source; assets.Material(component.material, source)) {
+        material.Graph = source.Graph;
+        material.Parameters = source.Parameters;
+        for (const auto& [key, value] : component.parameters.Items()) material.Parameters.Set(key, value);
+    }
+    // An instance stays one and only stores what differs from its parent.
+    FMaterialAsset old, parent;
+    if (!assets.Find(target, EAssetType::Material).empty() && assets.Material(target, old) && !old.Parent.empty() && assets.Material(old.Parent, parent)) {
+        material.Parent = old.Parent;
+        material.Own = MaterialDifference(parent, material);
+        material.Graph = {};
+        material.Parameters = FJson::Object();
+    }
+    AddMaterial(package, stem, material);
     if (!FAssets::Get().Save(PackageFile(target), package)) { message = "The asset could not be written to Content"; return {}; }
+    return target;
+}
+
+bool UAssetTools::SaveMaterialGraph(const std::string& name, const FMaterialGraph& graph, std::string& message) {
+    message.clear();
+    auto& assets = FAssets::Get();
+    const auto stem = Clean(fs::u8path(name).filename().u8string(), "Material");
+    const auto target = (fs::u8path(name).parent_path() / fs::u8path(stem)).generic_u8string();
+    FMaterialAsset material;
+    if (!assets.Find(target, EAssetType::Material).empty() && !assets.Material(target, material)) { message = "The old material cannot be read"; return false; }
+    if (!material.Parent.empty()) { message = target + " is an instance and has no nodes of its own"; return false; }
+    material.Graph = graph.ToJson();
+    // Values of parameters that no longer exist are not kept.
+    const auto program = CompileMaterial(graph, [&](const std::string& function, FMaterialGraph& other) { return assets.Graph(function, other); });
+    auto parameters = FJson::Object();
+    for (const auto& p : program.Parameters) if (p.Shown && material.Parameters.Has(p.Name)) parameters.Set(p.Name, material.Parameters[p.Name.c_str()]);
+    material.Parameters = std::move(parameters);
+    material.Values.graph = material.Values.parameters = 0;
+    FPackageWriter package;
+    AddMaterial(package, stem, material);
+    if (!assets.Save(PackageFile(target), package)) { message = "The asset could not be written to Content"; return false; }
+    return true;
+}
+bool UAssetTools::SaveMaterialParameters(const std::string& name, const FJson& parameters, std::string& message) {
+    message.clear();
+    auto& assets = FAssets::Get();
+    FMaterialAsset material;
+    if (!assets.Material(name, material)) { message = "There is no material " + name; return false; }
+    if (material.Parent.empty()) material.Parameters = parameters;
+    else {
+        FMaterialAsset parent;
+        if (!assets.Material(material.Parent, parent)) { message = "Its parent " + material.Parent + " is missing"; return false; }
+        material.Parameters = parent.Parameters;
+        for (const auto& [key, value] : parameters.Items()) material.Parameters.Set(key, value);
+        material.Own = MaterialDifference(parent, material);
+        material.Graph = {};
+        material.Parameters = FJson::Object();
+    }
+    FPackageWriter package;
+    AddMaterial(package, fs::u8path(name).filename().u8string(), material);
+    if (!assets.Save(PackageFile(name), package)) { message = "The asset could not be written to Content"; return false; }
+    return true;
+}
+
+std::string UAssetTools::CreateMaterialInstance(const std::string& parent, const std::string& name, std::string& message) {
+    message.clear();
+    auto& assets = FAssets::Get();
+    FMaterialAsset material;
+    const auto path = assets.Find(parent, EAssetType::Material);
+    if (path.empty() || !assets.Material(parent, material)) { message = "There is no material " + parent; return {}; }
+    material.Parent = FAssets::NameOf(path);
+    material.Own = FJson::Object();
+    material.Graph = {};
+    material.Parameters = FJson::Object();
+    FPackageWriter package;
+    const auto stem = Clean(fs::u8path(name).filename().u8string(), "Material");
+    const auto target = (fs::u8path(name).parent_path() / fs::u8path(stem)).generic_u8string();
+    AddMaterial(package, stem, material);
+    if (!assets.Save(PackageFile(target), package)) { message = "The asset could not be written to Content"; return {}; }
     return target;
 }
 

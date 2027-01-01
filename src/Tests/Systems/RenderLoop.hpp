@@ -131,7 +131,7 @@ private:
         UniformBufferObject ubo = look;
         ubo.view = camera.View();
         ubo.proj = camera.Projection(width / height);
-        ubo.sceneInfo = {lights, -1, 0, 0};
+        ubo.sceneInfo = {lights, -1, 0, look.sceneInfo.w};
         for (int i = 0; i < lights; ++i) {
             ubo.lightPositionRange[i] = {i * 4 - 14, 8, -i * 6, 80};
             ubo.lightColorPower[i] = {1, 1 - i * .05f, .7f + i * .04f, .5f};

@@ -33,14 +33,19 @@ static std::string InsertIncludes(const std::string& source, const std::string& 
 std::vector<uint32_t> Shejdercompile(
     const std::string& text,
     shaderc_shader_kind kind,
-    const std::string& filename
+    const std::string& filename,
+    const std::string& defines,
+    std::string* error
 ) {
     // Shared files are inserted first, so a change of them changes the key of the cache as well.
-    const std::string source = InsertIncludes(text, filename.substr(0, filename.find_last_of("/\\") + 1));
+    std::string source = InsertIncludes(text, filename.substr(0, filename.find_last_of("/\\") + 1));
+    if (!defines.empty()) source.insert(source.find('\n') + 1, defines);
     // The source and the stage decide the result, so an unchanged shader is read from disk.
     const uint64_t key = BPP::Cache::Hash(source, BPP::Cache::Hash("vulkan1.2-performance-" + std::to_string(int(kind))));
     std::string cacheName = filename;
     for (auto& c : cacheName) if (c == '/' || c == '\\' || c == ':') c = '_';
+    // Every variant of a shader has a file of its own.
+    for (const char c : defines) if (std::isalnum(static_cast<unsigned char>(c))) cacheName += c;
     cacheName += ".spv";
     if (std::vector<char> cached; BPP::Cache::Load(cacheName, key, cached) && !cached.empty() && cached.size() % 4 == 0) {
         std::vector<uint32_t> words(cached.size() / 4);
@@ -64,6 +69,8 @@ std::vector<uint32_t> Shejdercompile(
     );
 
     if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
+        // Someone who asks for the message shows it to the person who wrote the code.
+        if (error) { *error = result.GetErrorMessage(); return {}; }
         LOG_ERR("Shader compilation failed for " + filename + ":\n" + result.GetErrorMessage());
     }
 

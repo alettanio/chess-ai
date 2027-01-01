@@ -127,11 +127,15 @@ private:
     mutable std::shared_ptr<Depth> depth;
 
     bool Publish(const FMesh& next);
+    /** @brief The selected vertex that was nearest to the mouse when the tool started, and what is under the mouse now. */
+    bool SnapPair(glm::vec2 mouse, glm::vec3& from, glm::vec3& to);
     void Remember(FMesh old, std::shared_ptr<Part> part = nullptr);
     bool AddPart(Part& part);
     void Reset();
     void Weights();
     void PreviewCut();
+    /** @brief Edge for a loop cut. Inside of a face its nearest edge counts, so the mouse needs not hit a line. */
+    uint32_t PickCut(glm::vec2 mouse) const;
     const Depth& Visible() const;
     glm::mat4 Matrix(float pull) const;
 };

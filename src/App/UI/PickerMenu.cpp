@@ -14,7 +14,12 @@ void PickerMenu::Setup(const std::string& title, std::vector<FPickerItem> list, 
     BuildRows();
 }
 void PickerMenu::BuildRows() {
-    const auto wanted = Lower(SearchBox->Text);
+    // Every word has to appear somewhere, so "edge delete" finds "Delete edges".
+    std::vector<std::string> words;
+    for (size_t at = 0, end; at < SearchBox->Text.size(); at = end + 1) {
+        end = std::min(SearchBox->Text.find(' ', at), SearchBox->Text.size());
+        if (end > at) words.push_back(Lower(SearchBox->Text.substr(at, end - at)));
+    }
     rows.clear();
     List->Items.clear();
     List->ItemIcons.clear();
@@ -23,7 +28,8 @@ void PickerMenu::BuildRows() {
     const std::string* category = nullptr;
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
-        if (Lower(item.Label + " " + item.Category).find(wanted) == std::string::npos) continue;
+        const auto text = Lower(item.Label + " " + item.Category + " " + item.Value);
+        if (!std::all_of(words.begin(), words.end(), [&](const auto& word) { return text.find(word) != std::string::npos; })) continue;
         if (!item.Category.empty() && (!category || *category != item.Category)) {
             category = &item.Category;
             auto title = item.Category;

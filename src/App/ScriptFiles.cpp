@@ -1,5 +1,8 @@
 #include "App/ScriptFiles.hpp"
 #include "Core/Project.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
+#include "PWidget/WidgetClass.hpp"
 #include <windows.h>
 #include <fstream>
 #include <regex>
@@ -71,6 +74,110 @@ void CreateWidget(const fs::path& dir,const std::string& name){
         "    /** Every frame while it is visible. */\n    void NativeTick(float seconds) override;\n};\n");
     try{create(c,"#include \""+name+".hpp\"\n\nvoid "+name+"::NativeConstruct() {\n}\n\nvoid "+name+"::NativeTick(float seconds) {\n}\n");}
     catch(...){DeleteFileW(h.c_str());throw;}
+}
+// Only Content Browser's UserWidget template opts into generated members.
+// Keep hand-written methods, comments and BindWidget declarations intact.
+void UpdateHudBindings(const BPP::FHudDocument& document) {
+    if (!FProject::Get().IsOpen()) return;
+    const auto folder=fs::u8path(FProject::Get().Source("UI"));
+    if (!Writable(folder)) return;
+    const std::string begin="    // <BPP HUD variables>",end="    // </BPP HUD variables>";
+    for(const auto& entry:document.Classes) {
+        validate(entry.ClassName);
+        const auto header=folder/(entry.ClassName+".hpp");
+        if(!fs::exists(header)) continue;
+        const auto original=read(header);
+        auto code=original;
+        const auto newline=code.find('\n');
+        const std::string nl=newline!=code.npos && newline>0 && code[newline-1]=='\r'?"\r\n":"\n";
+        const auto marker=code.find(begin);
+        auto at=marker;
+        if(marker!=code.npos){
+            const auto stop=code.find(end,marker);
+            if(stop==code.npos) throw std::runtime_error("Incomplete HUD variable block in "+entry.ClassName);
+            code.erase(marker,stop+end.size()-marker);
+        }else{
+            if(code.find("of HudEditor. BPP::CreateWidget<")==code.npos) continue;
+            const auto start=code.find("class "+entry.ClassName+" : public BPP::UserWidget");
+            if(start==code.npos)continue;
+            const auto access=code.find("public:",start);
+            if(access==code.npos || access>=code.find("};",start))continue;
+            at=code.find('\n',access);
+            if(at==code.npos || code.find_first_not_of(" \t\r",access+7)!=at)continue;
+            ++at;
+        }
+        const auto manual=std::regex_replace(code,std::regex(R"(//[^\n]*|/\*[\s\S]*?\*/)"),"");
+        std::string block;
+        for(const auto& r:document.PageRecords(entry.RootId)) {
+            if(!r.bIsVariable || r.WidgetId==entry.RootId || r.Name.empty())continue;
+            const auto* type=BPP::FindWidgetClass(r.TypeMarker);
+            if(!type)continue;
+            try {validate(r.Name);} catch(const std::runtime_error&){throw std::runtime_error("Invalid HUD variable name: "+r.Name);}
+            if(std::regex_search(manual,std::regex("\\*\\s*"+r.Name+"\\s*[;={]")))continue;
+            if(r.Name==entry.ClassName || r.Name=="NativeConstruct" || r.Name=="NativeTick" || r.Name=="NativeOnInitialized")
+                throw std::runtime_error("Choose a different variable name: "+r.Name);
+            block+="    BppProperty(BindWidgetOptional)"+nl+"    BPP::"+type->Name+"* "+r.Name+" = nullptr;"+nl;
+        }
+        if(block.empty() && marker==code.npos)continue;
+        code.insert(at,begin+nl+block+end+(marker==code.npos?nl:""));
+        if(code==original)continue;
+        const auto temp=folder/(entry.ClassName+"."+std::to_string(GetCurrentProcessId())+".hudtmp");
+        create(temp,code);
+        if(read(header)!=original || !ReplaceFileW(header.c_str(),temp.c_str(),nullptr,0,nullptr,nullptr)){
+            DeleteFileW(temp.c_str());
+            throw std::runtime_error("Cannot update "+entry.ClassName+".hpp");
+        }
+    }
+}
+
+void CreateHud(const std::string& name) {
+    validate(name);
+    auto& project = FProject::Get();
+    if (!project.IsOpen()) throw std::runtime_error("Open a project first");
+    const auto folder = fs::u8path(project.Source("UI"));
+    const auto file = BPP::ProjectHudFile();
+    const auto content = fs::u8path(file).parent_path();
+    for (const auto& dir : {folder, content}) {
+        if (!Writable(dir.parent_path())) throw std::runtime_error("Invalid project folder");
+        fs::create_directory(dir);
+        if (!Writable(dir)) throw std::runtime_error("Invalid UI folder");
+    }
+    BPP::FHudDocument doc;
+    const auto package = BPP::ProjectHudPackage();
+    if (fs::exists(fs::u8path(package))) {
+        BPP::FPackageReader reader;
+        if (!reader.Open(package) || !BPP::HudRecord(reader)) throw std::runtime_error("ProjectHUD asset name already taken");
+    }
+    const auto source = fs::exists(fs::u8path(file)) ? file : package;
+    if (fs::exists(fs::u8path(source))) {
+        if (BPP::LoadHudDocument(source, doc) != BPP::HResult::SUCES) throw std::runtime_error("Cannot read project HUD");
+        BPP::LoadHudNames(file, doc);
+    }
+    if (doc.FindClass(name) || BPP::FindWidgetClass(name) || BPP::FWidgetLibrary::Get().FindClass(name))
+        throw std::runtime_error("This class already exists");
+    uint32_t id = 2;
+    for (const auto& r : doc.Records) id = (std::max)(id, r.WidgetId + 1);
+    BPP::FHudSaveRecord root;
+    root.WidgetId = id;
+    root.TypeMarker = BPP::FindWidgetClass(std::string("UserWidget"))->Marker;
+    root.VisibilityState = BPP::Visibility::SelfHitTestInvisible;
+    root.AnchorMax = {1,1};
+    root.Offsets = {0,0,0,0};
+    auto canvas = root;
+    canvas.WidgetId = id + 1;
+    canvas.ParentId = id;
+    canvas.TypeMarker = BPP::FindWidgetClass(std::string("CanvasPanel"))->Marker;
+    doc.Classes.push_back({id,name,name,"UserWidget"});
+    doc.Records.push_back(root);
+    doc.Records.push_back(canvas);
+    CreateWidget(folder,name);
+    if (!BPP::SaveHudDocument(file,doc)) {
+        if (!fs::exists(fs::u8path(file)) || BPP::LoadHudDocument(file,doc) != BPP::HResult::SUCES || !doc.FindClass(name)) {
+            DeleteFileW((folder/(name+".cpp")).c_str());
+            DeleteFileW((folder/(name+".hpp")).c_str());
+        }
+        throw std::runtime_error("Cannot save project HUD or asset package");
+    }
 }
 void CreateClass(const fs::path& dir,const std::string& name,EKind kind){
     if(kind==EKind::Window){CreateWidget(dir,name);return;}

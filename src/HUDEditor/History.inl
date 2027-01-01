@@ -82,8 +82,12 @@ void History(bool redo){
 void SwitchPage(unsigned target){
     HandleLeftUp(0,0);
     CommitInlineEdit();Track();CloseMenu();
+    if(DocumentId()){auto& old=View();old.visited=true;old.zoom=camZoom;old.panX=camPanX;old.panY=camPanY;}
     page=target;revealTab=true;Select(0,false);treeScroll=0;propScrollY=0;
     Track();hudDirty=true;
+    // Tabs have different sizes, so each one is shown as it was left.
+    if(const auto& next=std::as_const(*this).View();next.visited){camZoom=next.zoom;camPanX=next.panX;camPanY=next.panY;ComputeAllNodeRects();}
+    else{ComputeAllNodeRects();ZoomToFit();}
     statusMessage=page<pages.size()?"class "+pages[page].ClassName+" : "+pages[page].ParentClass:"";
 }
 /** @brief IDs only have to be unique. Pages, names and functions never depend on their value. */

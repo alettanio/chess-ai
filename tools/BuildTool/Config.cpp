@@ -1,5 +1,6 @@
 #include "BuildTool/Config.hpp"
 #include "Common/Files.hpp"
+#include "Core/Json.hpp"
 #include <functional>
 #include <set>
 
@@ -149,7 +150,7 @@ std::vector<std::string> ResolveSources(const Section& section, const std::strin
     return {found.begin(), found.end()};
 }
 Target ReadTarget(const Section& section) {
-    section.AllowOnly({"Type", "Sources", "Depends", "Requires", "Defines", "PublicDefines", "Includes", "Libraries", "CompilerFlags",
+    section.AllowOnly({"Type", "Alias", "Sources", "Depends", "Requires", "Defines", "PublicDefines", "Includes", "Libraries", "CompilerFlags",
         "LinkerFlags", "Reflect", "Scripts", "StaticRuntime", "Windowed", "OptimizeAlways", "FreshDirectory", "NeedsGpu", "RunArguments", "Category", "OutputFolder", "PrecompiledHeader"});
     Target target;
     target.name = section.name;
@@ -164,6 +165,7 @@ Target ReadTarget(const Section& section) {
     target.sources = ResolveSources(section, target.folder);
     target.depends = section.List("Depends");
     target.requires_ = section.List("Requires");
+    target.aliases = section.List("Alias");
     target.defines = section.List("Defines");
     target.publicDefines = section.List("PublicDefines");
     target.includes = section.List("Includes");
@@ -232,6 +234,12 @@ Project LoadProject(const std::string& file) {
                 target.libraryFolder = project.libraryFolder;
                 project.targets[target.name] = std::move(target);
             }
+    // A module may be known under a second name, for example Physics for Physichs.
+    for (const auto& [name, target] : project.targets) for (const auto& alias : target.aliases) {
+        if (project.targets.count(alias) || project.aliases.count(alias)) Fail(target.file, 1, "The name " + alias + " is used twice");
+        project.aliases[alias] = name;
+    }
+    for (auto& [name, target] : project.targets) for (auto* list : {&target.depends, &target.requires_}) for (auto& other : *list) if (const auto real = project.aliases.find(other); real != project.aliases.end()) other = real->second;
     for (const auto& [name, target] : project.targets) {
         for (const auto& other : target.depends) {
             if (!project.targets.count(other)) Fail(target.file, 1, name + " depends on unknown target " + other);
@@ -242,8 +250,18 @@ Project LoadProject(const std::string& file) {
     return project;
 }
 void UseGameProject(Project& project, const std::string& given) {
-    auto path = tool::fs::absolute(given);
-    if (path.extension() == ".bppproject") path = path.parent_path();
+    auto file = tool::fs::absolute(given).lexically_normal();
+    if (tool::fs::is_directory(file)) {
+        const auto files = tool::ListFiles(file, {".bppproject"}, false);
+        if (files.size() != 1) Fail(given, 1, "Expected exactly one .bppproject file. Specify the project file explicitly");
+        file = files.front();
+    }
+    const auto path = file.parent_path();
+    const auto descriptor = tool::Slashes(file);
+    FJson root;
+    std::string json, reason;
+    if (file.extension() != ".bppproject" || !tool::ReadText(file, json)) Fail(descriptor, 1, "Cannot read .bppproject");
+    if (!FJson::Parse(json, root, &reason) || !root.IsObject()) Fail(descriptor, 1, "Invalid project JSON: " + reason);
     const auto folder = tool::Slashes(path.lexically_normal());
     if (!tool::fs::is_directory(folder + "/Source")) throw std::runtime_error("error: " + given + " is no game project");
     const auto found = project.targets.find("Game");
@@ -259,6 +277,50 @@ void UseGameProject(Project& project, const std::string& given) {
     game.sources = std::move(sources);
     game.reflect = {folder + "/Source"};
     game.sourceIncludes = {folder + "/Source"};
+    const auto values = [&](const char* key) {
+        std::vector<std::string> result;
+        if (!root.Has(key)) return result;
+        const auto& list = root[key];
+        if (!list.IsArray()) Fail(descriptor, 1, std::string(key) + " must be an array of strings");
+        for (const auto& item : list.Items()) {
+            const auto& text = item.second.AsString();
+            if (tool::Trim(text).empty() || text.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+                Fail(descriptor, 1, std::string(key) + " requires non-empty strings");
+            result.push_back(Expand(text, descriptor, 1));
+        }
+        return result;
+    };
+    const auto absolute = [&](const std::string& value) {
+        return tool::Slashes((path / tool::fs::u8path(value)).lexically_normal());
+    };
+    for (const auto& dir : values("Includes")) game.sourceIncludes.push_back(absolute(dir));
+    for (const auto& dir : values("LibraryPaths")) game.libraryPaths.push_back(absolute(dir));
+    for (const auto& name : values("Libraries")) {
+        const auto lib = tool::fs::u8path(name);
+        const auto ext = tool::Lower(lib.extension().string());
+        if (lib.has_parent_path() || ext == ".a" || ext == ".lib" || ext == ".dll") {
+            auto resolved = absolute(name);
+            if (!lib.has_parent_path() && !tool::fs::is_regular_file(resolved)) {
+                for (const auto& dir : game.libraryPaths) {
+                    const auto candidate = tool::fs::path(dir) / lib;
+                    if (tool::fs::is_regular_file(candidate)) { resolved = tool::Slashes(candidate); break; }
+                }
+            }
+            if (!tool::fs::is_regular_file(resolved)) Fail(descriptor, 1, "Libraries: cannot find " + name);
+            game.libraries.push_back(resolved);
+        } else game.libraries.push_back(name);
+    }
+    for (const auto& name : values("Depends")) {
+        const auto real = project.aliases.find(name);
+        const auto it = project.targets.find(real == project.aliases.end() ? name : real->second);
+        if (it == project.targets.end()) Fail(descriptor, 1, "Depends: unknown engine module " + name);
+        const auto& dependency = it->second;
+        if (dependency.kind != Kind::SharedLibrary || dependency.name == game.name)
+            Fail(descriptor, 1, "Depends: expected an engine library, got " + name);
+        if (std::find(game.depends.begin(), game.depends.end(), dependency.name) == game.depends.end())
+            game.depends.push_back(dependency.name);
+    }
+    project.Closure({game.name});
     game.outputFolder = folder + "/Binaries";
     game.libraryFolder = game.intermediateFolder = folder + "/Intermediate";
     project.gameFolder = folder;

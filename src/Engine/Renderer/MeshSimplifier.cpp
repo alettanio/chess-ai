@@ -87,7 +87,7 @@ glm::dvec3 UnpackNormal(uint32_t packed) { return glm::dvec3(packed & 1023, pack
 
 class Simplifier {
 public:
-    Simplifier(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FSeriesOptions& options) : average(options.method == ELodMethod::AveragePosition), weighted(options.areaWeighted) {
+    Simplifier(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FSeriesOptions& options) : average(options.method == ELodMethod::AveragePosition), weighted(options.areaWeighted) {
         glm::vec3 low(std::numeric_limits<float>::max()), high(-std::numeric_limits<float>::max());
         for (const auto& v : vertices) { low = glm::min(low, v.pos); high = glm::max(high, v.pos); }
         center = glm::dvec3(low + high) * .5;
@@ -142,7 +142,7 @@ public:
                     if (textureWeight > 0) v.uv = PackHalf2x16Bits(glm::vec2(glm::dvec2(wedge.values[3], wedge.values[4]) / textureWeight + textureOrigin));
                     mesh.vertices.push_back(v);
                 }
-                mesh.indices.push_back(uint16_t(ids[w]));
+                mesh.indices.push_back(uint32_t(ids[w]));
             }
         }
         mesh.error = float(std::sqrt(average ? AttributeError() : worst) * extent);
@@ -188,7 +188,7 @@ private:
     }
 
     /** Join equal vertices, and collect those that differ only in normal or UV at one position. */
-    void Weld(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+    void Weld(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
         const size_t count = vertices.size();
         std::vector<glm::ivec3> cells(count);
         std::vector<uint32_t> order(count);
@@ -645,7 +645,7 @@ private:
 class SurfaceGrid {
 public:
     /** @param finest Largest number of cells along one side. Fewer are better for points far away from the surface. */
-    SurfaceGrid(const std::vector<Vertex>& v, const std::vector<uint16_t>& i, int finest = 48) : vertices(v), indices(i), low(1e30f) {
+    SurfaceGrid(const std::vector<Vertex>& v, const std::vector<uint32_t>& i, int finest = 48) : vertices(v), indices(i), low(1e30f) {
         glm::vec3 high(-1e30f);
         for (const auto k : indices) { low = glm::min(low, vertices[k].pos); high = glm::max(high, vertices[k].pos); }
         const glm::vec3 size = glm::max(high - low, glm::vec3(1e-6f));
@@ -717,13 +717,13 @@ private:
         return std::min({edge(a, b), edge(b, c), edge(c, a)});
     }
     const std::vector<Vertex>& vertices;
-    const std::vector<uint16_t>& indices;
+    const std::vector<uint32_t>& indices;
     glm::vec3 low;
     float cell = 1;
     glm::ivec3 dims{1};
     std::vector<uint32_t> first, entries;
 };
-float LargestDistance(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const SurfaceGrid& grid, size_t samples) {
+float LargestDistance(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const SurfaceGrid& grid, size_t samples) {
     const size_t triangles = indices.size() / 3, step = std::max<size_t>(1, (triangles * 2) / std::max<size_t>(1, samples));
     float worst = 0;
     for (size_t i = 0; i < triangles * 2; i += step) {
@@ -734,7 +734,7 @@ float LargestDistance(const std::vector<Vertex>& vertices, const std::vector<uin
     return worst;
 }
 /** The same with points on a grid inside of every triangle. Few large triangles would otherwise hide their middle. */
-float SpreadDistance(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const SurfaceGrid& grid, size_t samples) {
+float SpreadDistance(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const SurfaceGrid& grid, size_t samples) {
     const size_t triangles = indices.size() / 3;
     const int steps = triangles * 2 >= samples ? 0 : std::clamp(int(std::sqrt(2. * double(samples) / double(triangles))), 2, 64);
     // A rough answer first. Most of the other points are then known to be closer.
@@ -760,7 +760,7 @@ struct FBuilders { std::shared_mutex lock; std::map<std::string, FBuilder> list;
 FBuilders& Builders() { static FBuilders builders; return builders; }
 }
 
-float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FSimpleMesh& simple, size_t samples) {
+float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FSimpleMesh& simple, size_t samples) {
     if (indices.size() < 3 || simple.indices.size() < 3) return 0;
     // A simple mesh leaves large gaps to the original.
     const int cells = std::clamp(int(2 * std::sqrt(float(simple.indices.size()) / 3)), 2, 48);
@@ -789,7 +789,7 @@ uint32_t LodBuilderRevision(const std::string& name) {
     const auto found = all.list.find(name);
     return found == all.list.end() ? 0 : found->second.revision;
 }
-bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetCount, FSimpleMesh& result) {
+bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetCount, FSimpleMesh& result) {
     auto& all = Builders();
     std::shared_lock guard(all.lock);
     const auto found = all.list.find(name);
@@ -798,7 +798,7 @@ bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices,
     catch (const std::exception& e) { LOG_ERR("The method " + name + " for levels of detail failed: " + e.what()); return false; }
     // A wrong index would read foreign memory on the graphics card.
     const size_t count = result.vertices.size();
-    bool valid = result.indices.size() % 3 == 0 && count <= 65536 && (result.parents.empty() || result.parents.size() == vertices.size());
+    bool valid = result.indices.size() % 3 == 0 && (result.parents.empty() || result.parents.size() == vertices.size());
     for (const auto i : result.indices) valid &= i < count;
     for (const auto i : result.parents) valid &= i < count || i == UINT32_MAX;
     for (const auto& v : result.vertices) valid &= std::isfinite(v.pos.x + v.pos.y + v.pos.z);
@@ -806,12 +806,12 @@ bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices,
     return valid;
 }
 
-float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<Vertex>& other, const std::vector<uint16_t>& otherIndices, size_t samples) {
+float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<Vertex>& other, const std::vector<uint32_t>& otherIndices, size_t samples) {
     if (indices.size() < 3 || otherIndices.size() < 3) return 0;
     return LargestDistance(vertices, indices, SurfaceGrid(other, otherIndices), samples);
 }
 
-std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<size_t>& targets, float maxError, const FSeriesOptions& options) {
+std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<size_t>& targets, float maxError, const FSeriesOptions& options) {
     std::vector<FSimpleMesh> series;
     if (indices.size() < 3 || targets.empty()) return series;
     Simplifier simplifier(vertices, indices, options);

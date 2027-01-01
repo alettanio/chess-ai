@@ -2,6 +2,7 @@
 #include "Engine/Api.hpp"
 #include "Engine/Objects/Objects.hpp"
 #include "Engine/Renderer/LodSettings.hpp"
+#include <type_traits>
 #include <functional>
 #include <vector>
 
@@ -9,7 +10,7 @@ namespace BPP::Mesh {
 /** A simplified mesh with vertices of its own. */
 struct FSimpleMesh {
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     float error = 0;            ///< Largest distance from the original in local units. Bent normals and moved UVs count as well.
     /**
      * The vertex that every vertex of the original became, or UINT32_MAX if its surroundings disappeared. Smooth transitions
@@ -38,20 +39,20 @@ struct FSeriesOptions {
  * @param maxError Stop before the quadric error exceeds this distance in local units.
  * @return One mesh per target. Fewer, when the shape does not allow more.
  */
-BPP_ENGINE std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices,
+BPP_ENGINE std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
                                                    const std::vector<size_t>& targets, float maxError, const FSeriesOptions& options = {});
 /** @brief Largest distance from points of one surface to another one. At most the given number of points is measured. */
-BPP_ENGINE float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices,
-                                 const std::vector<Vertex>& other, const std::vector<uint16_t>& otherIndices, size_t samples = 4096);
+BPP_ENGINE float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
+                                 const std::vector<Vertex>& other, const std::vector<uint32_t>& otherIndices, size_t samples = 4096);
 /** @brief Largest distance between two surfaces in both directions, from points spread over all triangles. 5 percent are added for places between them. */
-BPP_ENGINE float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FSimpleMesh& simple, size_t samples = 8192);
+BPP_ENGINE float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FSimpleMesh& simple, size_t samples = 8192);
 
 // ---- Own methods -----------------------------------------------------------
 /**
  * @brief Reduction written in the game. It gets the full mesh and the number of vertices that the level should have.
  * An empty result ends the list of levels. The error is measured by the engine, a larger value in the result is kept.
  */
-using FLodBuilder = std::function<FSimpleMesh(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetCount)>;
+using FLodBuilder = std::function<FSimpleMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetCount)>;
 /**
  * @brief Add or replace a method. Objects use it with ELodMethod::Custom and this name in FLodSettings::builder:
  *
@@ -65,9 +66,16 @@ using FLodBuilder = std::function<FSimpleMesh(const std::vector<Vertex>& vertice
  * empty function removes the method, and its objects use Collapse. The call waits until the old function has returned.
  */
 BPP_ENGINE void SetLodBuilder(const std::string& name, FLodBuilder builder);
+/** @brief The same for functions of older games, which knew only 16 bit indices. Meshes with more vertices are left to the engine. */
+template<class F, std::enable_if_t<std::conjunction_v<std::negation<std::is_invocable<F&, const std::vector<Vertex>&, const std::vector<uint32_t>&, size_t>>, std::is_invocable_r<FSimpleMesh, F&, const std::vector<Vertex>&, const std::vector<uint16_t>&, size_t>>, int> = 0>
+void SetLodBuilder(const std::string& name, F old) {
+    SetLodBuilder(name, FLodBuilder([old = std::move(old)](const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t target) mutable {
+        return vertices.size() > 65536 ? FSimpleMesh{} : old(vertices, std::vector<uint16_t>(indices.begin(), indices.end()), target);
+    }));
+}
 BPP_ENGINE std::vector<std::string> LodBuilders();
 /** @brief Run a method of the game. False if there is none, or if its result is damaged. */
-BPP_ENGINE bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetCount, FSimpleMesh& result);
+BPP_ENGINE bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetCount, FSimpleMesh& result);
 /** @brief Changes with every new function. 0 for an unknown name, and without a name the state of all of them. */
 BPP_ENGINE uint32_t LodBuilderRevision(const std::string& name = {});
 }

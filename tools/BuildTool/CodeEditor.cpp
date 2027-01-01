@@ -22,6 +22,10 @@ std::string List(const std::vector<std::string>& items) {
 struct Snippet { const char *name, *prefix, *help; std::vector<std::string> body; };
 std::string Snippets() {
     const std::vector<Snippet> all = {
+        {"BPP keyboard or mouse key", "ekeys", "EKeys uses a capital K. Choose a keyboard or mouse button.", {"EKeys::${1:SpaceBar}"}},
+        {"BPP world", "bpworld", "Access the game world", {"GetWorld()->$0"}},
+        {"BPP view target", "bpview", "Look through a camera actor", {"GetWorld()->SetViewTarget(${1:this});"}},
+        {"BPP actor location", "bplocation", "Read the actor position", {"GetActorLocation()"}},
         {"BPP actor header", "bpactor", "Class that runs on an object", {"#pragma once", "#include \"Gameplay/Game.hpp\"", "", "BppClass()", "class ${1:${TM_FILENAME_BASE}} : public AActor {", "public:",
             "    /** Units per second. */", "    BppProperty(Min=0, Max=50)", "    float ${2:Speed} = 5;", "", "protected:", "    void BeginPlay() override;", "    void Tick(float DeltaTime) override;", "    void SetupInput(FInputComponent& Input) override;", "$0};", ""}},
         {"BPP actor source", "bpactorcpp", "Functions of an actor", {"#include \"${TM_FILENAME_BASE}.hpp\"", "", "void ${TM_FILENAME_BASE}::BeginPlay() {", "    $0", "}", "", "void ${TM_FILENAME_BASE}::Tick(float DeltaTime) {", "}", "", "void ${TM_FILENAME_BASE}::SetupInput(FInputComponent& Input) {", "}", ""}},
@@ -48,7 +52,12 @@ void WriteEditorFiles(const Project& project, const std::string& profile) {
     const bool game = !project.gameFolder.empty();
     const std::string engine = game ? tool::Slashes(tool::fs::current_path()) : "${workspaceFolder}", folder = game ? project.gameFolder + "/.vscode/" : ".vscode/";
     std::vector<std::string> includes, defines = project.defines;
-    if (game) includes.push_back("${workspaceFolder}/Source");
+    if (game) {
+        const auto& target = project.Find("Game");
+        includes = target.sourceIncludes;
+        for (const auto* dependency : project.Closure(target.depends))
+            defines.insert(defines.end(), dependency->publicDefines.begin(), dependency->publicDefines.end());
+    }
     for (const auto& path : project.includes) includes.push_back(tool::fs::path(path).is_absolute() ? path : engine + "/" + path);
     if (!game) includes.push_back(engine + "/tools");
     if (const auto it = project.profiles.find(profile); it != project.profiles.end()) defines.insert(defines.end(), it->second.defines.begin(), it->second.defines.end());
@@ -61,6 +70,7 @@ void WriteEditorFiles(const Project& project, const std::string& profile) {
         "{\n  \"C_Cpp.intelliSenseEngine\": \"default\",\n  \"C_Cpp.autocomplete\": \"default\",\n  \"C_Cpp.autocompleteAddParentheses\": true,\n  \"C_Cpp.errorSquiggles\": \"enabled\",\n"
         "  \"C_Cpp.inlayHints.parameterNames.enabled\": true,\n  \"C_Cpp.files.exclude\": { \"build/**\": true, \"Binaries/**\": true, \"Intermediate/**\": true },\n"
         "  \"editor.quickSuggestions\": { \"other\": \"on\", \"comments\": \"off\", \"strings\": \"off\" },\n  \"editor.suggest.snippetsPreventQuickSuggestions\": false,\n"
+        "  \"[cpp]\": { \"editor.suggestOnTriggerCharacters\": true, \"editor.parameterHints.enabled\": true, \"editor.quickSuggestions\": { \"other\": \"on\" } },\n"
         "  \"files.associations\": { \"*.inl\": \"cpp\", \"*.build\": \"ini\", \"*.project\": \"ini\" },\n"
         "  \"search.exclude\": { \"build/**\": true, \"Binaries/**\": true, \"Intermediate/**\": true, \"third_party/**\": true, \"compile_commands.json\": true }\n}\n");
     const auto matcher = "\"problemMatcher\": \"$gcc\"";

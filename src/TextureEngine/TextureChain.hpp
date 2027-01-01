@@ -21,6 +21,8 @@ struct FTextureInfo {
     uint32_t Width = 0, Height = 0;
     uint32_t Version = 0;
     bool bTranslucent = false;  ///< Some pixels are not opaque. Unknown in version 1, where it is true.
+    bool bNumbers = false;      ///< Made from numbers such as normals, so smaller levels are averaged as they are.
+    bool bLight = false;        ///< Light without an upper limit in BC6H blocks, for example the surroundings of a scene.
     std::vector<FTextureLevel> Levels;
     bool IsComplete() const { return !Levels.empty() && Levels.back().Width == 1 && Levels.back().Height == 1; }
 };
@@ -45,10 +47,14 @@ BPP_TEXTURE_API std::vector<uint8_t> HalveImage(const uint8_t* rgba, uint32_t wi
  * @param parallel False in background tasks.
  * @return Contents of a version 2 file, empty on failure.
  */
-BPP_TEXTURE_API std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true);
+BPP_TEXTURE_API std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true, ETextureUse use = ETextureUse::Color);
+/** @brief The same for light: three floating point numbers per pixel. */
+BPP_TEXTURE_API std::vector<uint8_t> BuildLightFile(const float* rgb, uint32_t width, uint32_t height, bool parallel = true);
 /** @brief Create the missing levels of a version 1 file. The result has the format of BuildTextureFile. */
 BPP_TEXTURE_API std::vector<uint8_t> CompleteTextureFile(const void* data, size_t bytes, bool parallel = true);
 /** @brief Add the levels of a version 2 file, made by BuildTextureFile or CompleteTextureFile, to a package. */
 BPP_TEXTURE_API bool AddTextureFile(BPP::FPackageWriter& package, const std::string& name, const void* data, size_t bytes);
+/** @brief Unpack BC6H blocks to three numbers per pixel. Only blocks of BuildLightFile. */
+BPP_TEXTURE_API bool UnpackLight(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<float>& rgb);
 /** @brief Unpack BC7 blocks to RGBA pixels. */
 BPP_TEXTURE_API bool UnpackTexture(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<uint8_t>& rgba);

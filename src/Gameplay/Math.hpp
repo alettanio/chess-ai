@@ -3,6 +3,7 @@
  * Math types with the names of Unreal Engine. The axes are those of the engine: X right, Y up, -Z forward.
  * One unit is one meter, angles are degrees.
  */
+#include "Core/Types.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -169,4 +170,21 @@ struct FMath {
     /** @brief Random direction with length 1. */
     static FVector VRand() { FVector v; do v = {RandRange(-1.f, 1.f), RandRange(-1.f, 1.f), RandRange(-1.f, 1.f)}; while (v.SizeSquared() > 1 || v.SizeSquared() < 1e-4f); return v.GetSafeNormal(); }
     static FVector RandPointInBox(const FVector& center, const FVector& extent) { return center + FVector(RandRange(-extent.X, extent.X), RandRange(-extent.Y, extent.Y), RandRange(-extent.Z, extent.Z)); }
+};
+
+// ---- As properties: lists of numbers ---------------------------------------
+template<> struct TBppJson<FVector> {
+    static FJson To(const FVector& v) { auto json = FJson::Array(); for (int i = 0; i < 3; ++i) json.Add(double(v[i])); return json; }
+    static bool From(const FJson& json, FVector& v) { if (json.Size() != 3) return false; for (int i = 0; i < 3; ++i) v[i] = float(json[size_t(i)].AsNumber()); return true; }
+    static const BppTypeNode& Node() { static const BppTypeNode node{EBppKind::Vector}; return node; }
+};
+template<> struct TBppJson<FRotator> {
+    static FJson To(const FRotator& r) { return TBppJson<FVector>::To({r.Pitch, r.Yaw, r.Roll}); }
+    static bool From(const FJson& json, FRotator& r) { FVector v; if (!TBppJson<FVector>::From(json, v)) return false; r = {v.X, v.Y, v.Z}; return true; }
+    static const BppTypeNode& Node() { static const BppTypeNode node{EBppKind::Rotator}; return node; }
+};
+template<> struct TBppJson<FTransform> {
+    static FJson To(const FTransform& t) { auto json = FJson::Object(); json.Set("Location", TBppJson<FVector>::To(t.Location)); json.Set("Rotation", TBppJson<FRotator>::To(t.Rotation)); json.Set("Scale", TBppJson<FVector>::To(t.Scale3D)); return json; }
+    static bool From(const FJson& json, FTransform& t) { TBppJson<FVector>::From(json["Location"], t.Location); TBppJson<FRotator>::From(json["Rotation"], t.Rotation); TBppJson<FVector>::From(json["Scale"], t.Scale3D); return json.IsObject(); }
+    static const BppTypeNode& Node() { static const BppTypeNode node{EBppKind::Transform}; return node; }
 };

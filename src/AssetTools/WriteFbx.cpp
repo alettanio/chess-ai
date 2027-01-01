@@ -1,6 +1,7 @@
 // Binary FBX 7.4. The pictures are inside of the file. The structure is the one that Blender writes, so it is widely understood.
 #include "AssetTools/ModelData.hpp"
 #include <algorithm>
+#include <tuple>
 #include <map>
 
 namespace {
@@ -96,7 +97,10 @@ bool WriteFbx(const std::string& path, const FModelData& model) {
     std::vector<int64_t> geometry, material, texture, video;
     for (size_t i = 0; i < model.Meshes.size(); ++i) geometry.push_back(next++);
     for (size_t i = 0; i < model.Materials.size(); ++i) material.push_back(next++);
-    for (size_t i = 0; i < model.Materials.size(); ++i) texture.push_back(model.Materials[i].Picture >= 0 ? next++ : 0);
+    // The color of a material first, then its maps.
+    constexpr size_t Kinds = 1 + MaterialMapCount;
+    const auto pictureOf = [&](size_t i) { const auto& m = model.Materials[i / Kinds]; return i % Kinds ? m.Maps[i % Kinds - 1] : m.Picture; };
+    for (size_t i = 0; i < model.Materials.size() * Kinds; ++i) texture.push_back(pictureOf(i) >= 0 ? next++ : 0);
     for (size_t i = 0; i < model.Pictures.size(); ++i) video.push_back(next++);
     const auto textures = int32_t(std::count_if(texture.begin(), texture.end(), [](int64_t id) { return id != 0; }));
     {
@@ -201,11 +205,20 @@ bool WriteFbx(const std::string& path, const FModelData& model) {
         list.Number("TransparencyFactor", 1 - v.color.w);
         list.Number("Opacity", v.color.w);
         for (const auto& [name, value] : {std::pair<const char*, float>{"BppRoughness", v.roughness}, {"BppMetallic", v.metallic}, {"BppEmission", v.emission}}) list.P(name, "Number", "", "AU").D(value);
+        const ObjectMaterial usual;
+        for (const auto& [name, value, normal] : {std::tuple<const char*, float, float>{"BppAlphaCut", v.alphaCut, usual.alphaCut}, {"BppNormalStrength", v.normalStrength, usual.normalStrength}, {"BppOcclusionStrength", v.occlusionStrength, usual.occlusionStrength},
+                 {"BppHeight", v.height, usual.height}, {"BppSpecular", v.specular, usual.specular}, {"BppClearCoat", v.clearCoat, 0.f}, {"BppClearCoatRoughness", v.clearCoatRoughness, usual.clearCoatRoughness},
+                 {"BppGlowRed", v.glow.x, 1.f}, {"BppGlowGreen", v.glow.y, 1.f}, {"BppGlowBlue", v.glow.z, 1.f}}) if (value != normal) list.P(name, "Number", "", "AU").D(value);
+        if (const auto flags = v.flags & ~uint32_t(MaterialNoShadow | MaterialReceivesNoShadow)) list.P("BppFlags", "int", "Integer", "U").I(int32_t(flags));
+        for (size_t map = 0; map < MaterialMapCount; ++map) if (m.Channels[map]) list.P((std::string("BppMap") + MaterialMapName(EMaterialMap(map)) + "Channel").c_str(), "int", "Integer", "U").I(m.Channels[map]);
         list.P("BppTint", "int", "Integer", "U").I(1);
-        if (m.Picture < 0) continue;
-        const auto& picture = model.Pictures[size_t(m.Picture)];
+        for (size_t kind = 0; kind < Kinds; ++kind) {
+        const int number = pictureOf(i * Kinds + kind);
+        if (number < 0) continue;
+        const auto id = texture[i * Kinds + kind];
+        const auto& picture = model.Pictures[size_t(number)];
         const auto file = picture.Name + PictureExtension(picture.File);
-        auto& t = objects.Add("Texture").L(texture[i]).S(Named(picture.Name, "Texture")).S("");
+        auto& t = objects.Add("Texture").L(id).S(Named(picture.Name, "Texture")).S("");
         t.Add("Type").S("TextureVideoClip");
         t.Add("Version").I(202);
         t.Add("TextureName").S(Named(picture.Name, "Texture"));
@@ -219,8 +232,11 @@ bool WriteFbx(const std::string& path, const FModelData& model) {
         const glm::vec2 repeat(std::abs(v.tiling.x) > 1e-6f ? v.tiling.x : 1.f, std::abs(v.tiling.y) > 1e-6f ? v.tiling.y : 1.f);
         options.P("Translation", "Vector", "", "A").D(-v.offset.x / repeat.x).D(-(1 - repeat.y - v.offset.y) / repeat.y).D(0);
         options.P("Scaling", "Vector", "", "A").D(1 / repeat.x).D(1 / repeat.y).D(1);
-        links.Add("C").S("OP").L(texture[i]).L(material[i]).S("DiffuseColor");
-        links.Add("C").S("OO").L(video[size_t(m.Picture)]).L(texture[i]);
+        // Other programs know the first two maps. The rest is for this engine.
+        const std::string place = !kind ? "DiffuseColor" : EMaterialMap(kind - 1) == EMaterialMap::Normal ? "NormalMap" : EMaterialMap(kind - 1) == EMaterialMap::Emissive ? "EmissiveColor" : std::string("BppMap") + MaterialMapName(EMaterialMap(kind - 1));
+        links.Add("C").S("OP").L(id).L(material[i]).S(place);
+        links.Add("C").S("OO").L(video[size_t(number)]).L(id);
+        }
     }
     for (size_t i = 0; i < model.Pictures.size(); ++i) {
         const auto& picture = model.Pictures[i];

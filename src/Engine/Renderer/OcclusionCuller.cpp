@@ -169,7 +169,7 @@ bool FOcclusionCuller::Decide(int mode, double milliseconds, double hiddenShare)
     return active = decision != EDecision::Waiting;
 }
 
-void FOcclusionCuller::Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects) {
+void FOcclusionCuller::Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects, uint32_t kinds) {
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     if (depthFormat != VK_FORMAT_D32_SFLOAT) aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
     const VkImageMemoryBarrier begin[]{
@@ -193,7 +193,7 @@ void FOcclusionCuller::Record(VkCommandBuffer commands, VkDescriptorSet cullingS
         reduce = {{0, 0}, {int32_t(width), int32_t(height)}};
     }
 
-    const FTest test{{int32_t(viewport.extent.width), int32_t(viewport.extent.height)}, objects, int32_t(used)};
+    const FTest test{{int32_t(viewport.extent.width), int32_t(viewport.extent.height)}, objects | kinds, int32_t(used)};
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipelineLayout, 0, 1, &cullingSet, 0, nullptr);
     vkCmdPushConstants(commands, cullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof test, &test);

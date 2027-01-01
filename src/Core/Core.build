@@ -3,4 +3,4 @@ Type = SharedLibrary
 Sources = *.cpp, Logger/*.cpp, Events/*.cpp, Systems/*.cpp, Assets/*.cpp, event.asm
 Defines = BPP_CORE_EXPORTS
 StaticRuntime = true
-Libraries = user32, kernel32, gdi32, winmm, cabinet
+Libraries = user32, kernel32, gdi32, winmm, cabinet, bcrypt

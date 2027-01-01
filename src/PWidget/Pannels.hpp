@@ -10,6 +10,7 @@
     #define PANNELS_API
 #endif
 
+#include "Core/Types.hpp"
 #include <cstdint>
 #include <vector>
 #include <functional>
@@ -1516,6 +1517,10 @@ public:
 
     /** Broadcast when mouse cursor leaves the button's bounding area. */
     FOnButtonHoverEvent OnUnhovered;
+
+    /** Fills in what the button carries when it is dragged, for example the name of a file. Without it a button cannot be dragged. */
+    std::function<bool(FDragDropOperation&)> DragPayload;
+    bool OnDragDetected(FDragDropOperation& operation) override { return DragPayload && DragPayload(operation); }
     // FSlateApplication interface
     FMulticastDelegate* FindEvent(EHudEventSlot slot) override;
     FVector2D ComputeDesiredSize() const override;
@@ -1732,6 +1737,8 @@ public:
     FSlateColor ForegroundColor{};
     FMargin Padding{};
     int32_t ZOrder=0;
+    /** Page whose layout contains this widget as an instance of another class. Null for pages on their own. */
+    UserWidget* Owner=nullptr;
     /** Page of a tool. It uses the whole window while a game runs in a part of it. */
     bool bToolPage=false;
     ~UserWidget() override;
@@ -1757,6 +1764,8 @@ public:
     // ---- Life of the widget -------------------------------------------------
     /** @brief Once, after all widgets exist and BindWidget members are set. */
     virtual void NativeOnInitialized(){}
+    /** @brief Instances inside of another page: after the values chosen in HudEditor were applied to them. */
+    virtual void NativePreConstruct(){}
     /** @brief Every time the widget becomes part of a viewport. */
     virtual void NativeConstruct(){}
     /** @brief Every frame while it is in a viewport. */
@@ -1790,4 +1799,15 @@ public:
 };
 
 } // namespace BPP
+
+/** Colors as properties: red, green, blue and opacity. */
+template<> struct TBppJson<BPP::FLinearColor> {
+    static FJson To(const BPP::FLinearColor& c) { auto json = FJson::Array(); for (const float part : {c.R, c.G, c.B, c.A}) json.Add(double(part)); return json; }
+    static bool From(const FJson& json, BPP::FLinearColor& c) {
+        if (json.Size() < 3) return false;
+        c.R = float(json[size_t(0)].AsNumber()); c.G = float(json[size_t(1)].AsNumber()); c.B = float(json[size_t(2)].AsNumber()); c.A = float(json[size_t(3)].AsNumber(1));
+        return true;
+    }
+    static const BppTypeNode& Node() { static const BppTypeNode node{EBppKind::Color}; return node; }
+};
 #include "Slate/Tree.hpp"

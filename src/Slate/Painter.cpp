@@ -28,6 +28,12 @@ bool IsFocusOutlineVisible() { return focusOutline; }
 void FPainter::Rect(FRect r, glm::vec4 color) { Gradient(r, color, color, color, color); }
 void FPainter::Gradient(FRect r, glm::vec4 a, glm::vec4 b, glm::vec4 c, glm::vec4 d) {
     if (r.Width <= 0 || r.Height <= 0 || std::max({a.a, b.a, c.a, d.a}) * opacity <= 0.001f || !Reserve(4)) return;
+    if (pixelScale != 1) {
+        // A thin line between two pixels would disappear.
+        const float x = std::round(r.X * pixelScale), y = std::round(r.Y * pixelScale);
+        const float right = std::max(x + 1, std::round((r.X + r.Width) * pixelScale)), bottom = std::max(y + 1, std::round((r.Y + r.Height) * pixelScale));
+        r = {x / pixelScale, y / pixelScale, (right - x) / pixelScale, (bottom - y) / pixelScale};
+    }
     const auto base = uint16_t(vertices.size());
     for (auto* color : {&a, &b, &c, &d}) color->a *= opacity;
     vertices.push_back({{r.X, r.Y}, flat, a});
@@ -99,6 +105,7 @@ void FPainter::RoundedRect(FRect r, float radius, glm::vec4 color) {
 }
 void FPainter::Outline(FRect r, float radius, float thickness, glm::vec4 color) {
     if (r.Width <= 0 || r.Height <= 0 || thickness <= 0) return;
+    if (pixelScale < 1) thickness = std::max(thickness, 1 / pixelScale);
     if (radius < 0.5f) {
         const float t = std::min({thickness, r.Width * 0.5f, r.Height * 0.5f});
         Rect({r.X, r.Y, r.Width, t}, color);
@@ -201,7 +208,14 @@ void FPainter::Chevron(glm::vec2 c, float size, int direction, glm::vec4 color) 
 void FPainter::Text(const std::string& value, const FSlateFontInfo& font, glm::vec2 position, glm::vec4 color) {
     if (!text || value.empty()) return;
     color.a *= opacity;
-    if (color.a > 0.001f) text(value, font, position, color, vertices, indices, userData);
+    if (color.a <= 0.001f) return;
+    if (pixelScale == 1) { text(value, font, position, color, vertices, indices, userData); return; }
+    // Letters are made for their final size, so they stay sharp.
+    const auto from = Position();
+    auto large = font;
+    large.Size *= pixelScale;
+    text(value, large, position * pixelScale, color, vertices, indices, userData);
+    Transform(from, {0, 0}, glm::vec2(1 / pixelScale));
 }
 void FPainter::TextIn(FRect r, const std::string& value, const FSlateFontInfo& font, glm::vec4 color, int justification, bool ellipsis) {
     if (value.empty() || r.Width <= 0 || r.Height <= 0) return;
@@ -216,7 +230,7 @@ void FPainter::TextIn(FRect r, const std::string& value, const FSlateFontInfo& f
     }
     const float x = justification == 1 ? r.X + (r.Width - width) * 0.5f : justification == 2 ? r.X + r.Width - width : r.X;
     const auto from = Position();
-    Text(shown, font, {std::round(x), std::round(r.Y + (r.Height - font.Size * 1.3f) * 0.5f)}, color);
+    Text(shown, font, pixelScale == 1 ? glm::vec2(std::round(x), std::round(r.Y + (r.Height - font.Size * 1.3f) * 0.5f)) : glm::vec2(x, r.Y + (r.Height - font.Size * 1.3f) * 0.5f), color);
     if (width > r.Width + 1) Clip(from, r);
 }
 

@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 #include "Core/Containers/array.hpp"
+#include "Core/Types.hpp"
 #include "Core/Value.hpp"
 
 /** @brief Key/value pairs written inside a marker, for example Category="Scene". */
@@ -56,6 +57,7 @@ struct BppParam {
 };
 
 class BppClass;
+class UObject;
 struct BppScript;
 namespace BPP { class Widget; class UserWidget; }
 
@@ -102,6 +104,15 @@ struct BppProperty {
     GetFuncPtr Getter = nullptr;
     SetFuncPtr Setter = nullptr;
     BppMeta Meta;
+    /** Full description of the type. Lists, maps and structs have parts. */
+    const BppTypeNode* Node = nullptr;
+    FJson (*JsonGetter)(const void* Instance) = nullptr;
+    bool (*JsonSetter)(void* Instance, const FJson& Value) = nullptr;
+    /** @brief Lists, maps, structs, vectors and other types that BppValue carries as JSON text. */
+    bool IsCompound() const { return Node && Node->Kind > EBppKind::Object; }
+    FJson ToJson(const void* Instance) const { return JsonGetter && Instance ? JsonGetter(Instance) : FJson(); }
+    /** @brief Like Set, with the limits of the marker. */
+    bool FromJson(void* Instance, const FJson& Value) const;
 
     BppValue Get(const void* Instance) const { return Getter && Instance ? Getter(Instance) : BppValue{}; }
     /** @brief Applies the Min and Max limits declared in the marker. */
@@ -117,6 +128,14 @@ struct BppProperty {
         Setter(Instance, Value);
         return true;
     }
+};
+
+/** @brief Reflected struct (Unreal UScriptStruct). */
+struct BppStructInfo {
+    std::string Name;
+    const std::type_info* NativeType = nullptr;
+    std::vector<BppProperty> Properties;
+    BppMeta Meta;
 };
 
 /** @brief Reflected enumeration (Unreal UEnum). */
@@ -153,6 +172,8 @@ public:
     void (*Destroy)(void*) = nullptr;
     /** New object of a class deriving from BppScript with Class and Self set. */
     BppScript* (*CreateScript)() = nullptr;
+    /** New object of any class deriving from UObject with Class and Self set. See UObject::New. */
+    UObject* (*CreateObject)() = nullptr;
     const std::type_info* NativeType = nullptr;     ///< Null for classes that exist only in a .hud file.
     // Classes deriving from UserWidget. Generated code fills these, so Core does not depend on widgets.
     BPP::UserWidget* (*CreateUserWidget)() = nullptr;
@@ -228,6 +249,19 @@ public:
     }
     const Keymapfinder<std::string, BppClass*>& GetAllClasses() const { return Classes; }
 
+    /** @brief A struct with the same name is replaced, for example by a new build of the scripts. */
+    void RegisterStruct(BppStructInfo* Info) { if (Info && !Info->Name.empty()) Structs.Insert(Info->Name, Info); }
+    const BppStructInfo* FindStruct(const std::string& StructName) const {
+        BppStructInfo* const* found = Structs.Find(StructName);
+        return found ? *found : nullptr;
+    }
+    const BppStructInfo* FindStruct(const std::type_info& Type) const {
+        for (const auto& entry : Structs) if (entry.Value->NativeType && *entry.Value->NativeType == Type) return entry.Value;
+        return nullptr;
+    }
+    /** @brief Names of all classes that derive from another one and can be created, sorted. */
+    std::vector<std::string> ChildrenOf(const std::string& BaseName) const;
+
     void RegisterEnum(BppEnumInfo* Info) { if (Info && !Info->Name.empty()) Enums.Insert(Info->Name, Info); }
     const BppEnumInfo* FindEnum(const std::string& EnumName) const {
         BppEnumInfo* const* found = Enums.Find(EnumName);
@@ -238,7 +272,13 @@ private:
     BppClassRegistry() = default;
     Keymapfinder<std::string, BppClass*> Classes;
     Keymapfinder<std::string, BppEnumInfo*> Enums;
+    Keymapfinder<std::string, BppStructInfo*> Structs;
 };
+
+/** @brief All properties of an object as JSON, or only those that differ from another object of the class. */
+BPP_CORE FJson SaveProperties(const BppClass& Class, const void* Instance, const void* Defaults = nullptr);
+/** @brief Give the properties that a JSON object names their values. Unknown names are ignored. */
+BPP_CORE void LoadProperties(const BppClass& Class, void* Instance, const FJson& Data);
 
 /** Helper structs used by macros and generated code for registration before main(). */
 struct BppClassAutoRegistrar {

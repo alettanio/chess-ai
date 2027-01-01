@@ -14,14 +14,14 @@ Libraries = user32, kernel32, gdi32, winmm
 [script-tests]
 Type = Test
 Sources = ScriptFilesTests.cpp, ../App/ScriptFiles.cpp
-Depends = Core
+Depends = Engine, PWidget, Core
 FreshDirectory = true
 Libraries = shell32
 
 [slate-gpu-tests]
 Type = Test
 Sources = SlateGpuTests.cpp
-Depends = SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+Depends = SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
 NeedsGpu = true
 Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
 
@@ -57,7 +57,7 @@ Depends = Core
 [mesh-tests]
 Type = Test
 Sources = Systems/MeshTests.cpp
-Depends = Engine, SceneEditor, Physichs, Core
+Depends = Engine, SceneEditor, Animation, Physichs, Core
 
 [slate-tests]
 Type = Test
@@ -75,13 +75,13 @@ Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
 [mesh-edit-tests]
 Type = Test
 Sources = MeshEditTests.cpp
-Depends = SceneEditor, Physichs, Engine, Core
+Depends = SceneEditor, Animation, Physichs, Engine, Core
 Libraries = user32, kernel32, gdi32, winmm
 
 [renderer-gpu-tests]
 Type = Test
 Sources = RendererGpuTests.cpp
-Depends = SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+Depends = SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
 NeedsGpu = true
 Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
 
@@ -100,7 +100,7 @@ Libraries = user32, kernel32
 [gameplay-tests]
 Type = Test
 Sources = Gameplay/GameplayTests.cpp
-Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, Slate, PWidget, Core
 Reflect = src/Tests/Gameplay
 Scripts = true
 Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
@@ -114,20 +114,20 @@ Libraries = user32, kernel32, gdi32, winmm
 [modifier-tests]
 Type = Test
 Sources = ModifierTests.cpp
-Depends = SceneEditor, Physichs, Engine, Core
+Depends = SceneEditor, Animation, Physichs, Engine, Core
 Libraries = user32, kernel32, gdi32, winmm
 
 [lod-tests]
 Type = Test
 Sources = Systems/LodTests.cpp
-Depends = SceneEditor, Physichs, Engine, Core
+Depends = SceneEditor, Animation, Physichs, Engine, Core
 FreshDirectory = true
 
 # Times with and without each option: Binaries/Tests/optimization-tests.exe --bench
 [optimization-tests]
 Type = Test
 Sources = Optimization/OptimizationTests.cpp
-Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, Slate, PWidget, Core
 Reflect = src/Tests/Optimization
 Scripts = true
 Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
@@ -135,12 +135,97 @@ Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
 [asset-tests]
 Type = Test
 Sources = Systems/AssetTests.cpp
-Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
 FreshDirectory = true
 
 [project-tests]
 Type = Test
 Sources = Systems/ProjectTests.cpp, ../App/ScriptFiles.cpp
-Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, PWidget, Core
 FreshDirectory = true
 Libraries = user32, kernel32
+
+[object-tests]
+Type = Test
+Sources = Objects/ObjectTests.cpp
+Depends = Core
+Reflect = src/Tests/Objects
+FreshDirectory = true
+
+[component-tests]
+Type = Test
+Sources = Components/*.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, Slate, PWidget, Core
+Reflect = src/Tests/Components
+Scripts = true
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[prefab-tests]
+Type = Test
+Sources = Systems/PrefabTests.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+FreshDirectory = true
+Libraries = user32, kernel32
+
+[picture-tests]
+Type = Test
+Sources = PictureTests.cpp
+Depends = SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+NeedsGpu = true
+Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm
+
+[animation-tests]
+Type = Test
+Sources = Systems/AnimationTests.cpp
+Depends = Animation, Engine, TextureEngine, Slate, PWidget, Core
+
+[shape-tests]
+Type = Test
+Sources = Systems/ShapeTests.cpp
+Depends = Physichs, Core
+
+[body-tests]
+Type = Test
+Sources = Systems/BodyTests.cpp
+Depends = SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+
+[movement-tests]
+Type = Test
+Sources = Movement/*.cpp
+Depends = Gameplay, AssetTools, SceneEditor, Animation, Physichs, Engine, Slate, PWidget, Core
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[tool-tests]
+Type = Test
+Sources = Systems/ToolTests.cpp
+Depends = SceneEditor, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+
+[navigation-tests]
+Type = Test
+Sources = Systems/NavigationTests.cpp
+Depends = AI, Core
+
+[behavior-tests]
+Type = Test
+Sources = Systems/BehaviorTests.cpp
+Depends = AI, Core
+
+[ai-tests]
+Type = Test
+Sources = AI/*.cpp
+Depends = Gameplay, AssetTools, SceneEditor, AI, Animation, Physichs, Engine, Slate, PWidget, Core
+Reflect = src/Tests/AI
+Scripts = true
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm
+
+[landscape-tests]
+Type = Test
+Sources = Systems/LandscapeTests.cpp
+Depends = SceneEditor, AI, Animation, Physichs, Engine, TextureEngine, Core
+Libraries = user32, kernel32, gdi32, winmm
+
+[world-tests]
+Type = Test
+Sources = World/*.cpp
+Depends = Gameplay, AssetTools, SceneEditor, AI, Animation, Physichs, Engine, Slate, PWidget, Core
+Libraries = glfw3, vulkan-1, user32, kernel32, gdi32, winmm

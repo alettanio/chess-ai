@@ -59,6 +59,8 @@ PANNELS_API size_t PositionAt(const std::string& line, const FSlateFontInfo& fon
 /** @brief Measures text with the metrics of the active font atlas. */
 using FTextMeasure = float(*)(const char* text, size_t length, const FSlateFontInfo& font, void* userData);
 PANNELS_API void SetTextMeasure(FTextMeasure function, void* userData);
+/** @brief Texts are measured with letters of this size, so a smaller or larger interface fits exactly. */
+PANNELS_API void SetTextScale(float scale);
 PANNELS_API float MeasureTextWidth(const char* text, size_t length, const FSlateFontInfo& font);
 inline float MeasureTextWidth(const std::string& text, const FSlateFontInfo& font) { return MeasureTextWidth(text.data(), text.size(), font); }
 /** @brief Size of possibly multi-line text without wrapping. */

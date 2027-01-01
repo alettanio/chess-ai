@@ -1,5 +1,6 @@
 // The optional parts of UWorld: ticks that wait, ticks on other threads, pools, searches by place and options of physics.
 #include "Gameplay/WorldOptimization.hpp"
+#include "Gameplay/Components.hpp"
 #include "Core/Core.h"
 #include "Core/Systems/Profiler.hpp"
 #include "Gameplay/Guard.hpp"
@@ -30,7 +31,7 @@ constexpr float MaxWait = .25f;
 bool TickOptions() { return *CVarTickByDistance || *CVarTickBudget > 0; }
 float UWorld::PhysicsStep() { return 1.f / float(*CVarStepRate); }
 void UWorld::OnlyMainThread(const char* what) const { if (parallel) throw std::logic_error(std::string(what) + " is not allowed in ParallelTick. Do it in Tick"); }
-void UWorld::Fail(const BppScript& script, const char* what, const std::string& reason) {
+void UWorld::Fail(const UObject& script, const char* what, const std::string& reason) {
     failure = (script.Class ? script.Class->Name : std::string("Script")) + "::" + what + ": " + reason;
     LOG_ERR(failure);
     FConsole::Get().Print("Script error: " + failure);
@@ -154,6 +155,7 @@ AActor* UWorld::AcquireActor(const std::string& name, const FVector& location, c
         actor->TickDeferred = 0;
         actor->Moved();
         if (!parameters.Texture.empty()) actor->SetTexture(parameters.Texture);
+        for (const auto& component : actor->Components) if (component->bAutoActivate) component->Activate();
         Call(*actor, "SetupTimers", [&] { actor->SetupTimers(); });
         Call(*actor, "OnAcquired", [&] { actor->OnAcquired(); });
         return actor;
@@ -172,6 +174,7 @@ void UWorld::ReleaseActor(AActor* actor) {
     Call(*actor, "OnReleased", [&] { actor->OnReleased(); });
     // OnReleased may have destroyed it.
     if (actor->bPendingKill || actor->bPooled) return;
+    for (const auto& component : actor->Components) component->Deactivate();
     for (auto& timer : actor->Timers) timers.ClearTimer(timer);
     actor->Timers.clear();
     actor->Parent = nullptr;

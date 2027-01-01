@@ -32,15 +32,22 @@ public:
     virtual void ReloadInterface() = 0;
     /** @brief Lines above the scene. The game draws the shapes of its scripts. */
     virtual void UpdateOverlay();
+    /** @brief Shapes of tools, for example handles. Asked for in every frame, but only changes are sent to the card. */
+    virtual void ToolShapes(std::vector<OverlayShape>& shapes) {}
     virtual void FramePresented();
     /** @brief Ambient light, exposure, strength of the selection color, soft highlights. */
     virtual glm::vec4 Shading() const { return {look.Ambient, look.Exposure, 0, look.bSoftHighlights ? 1.f : 0.f}; }
     /** 0 is lit, 1 without light, 2 shows normals. */
     virtual int ViewMode() const { return 0; }
+    /** @brief The window is about to close. False keeps it open, for example to ask about changes. */
+    virtual bool MayClose() { return true; }
     /** @brief Called after each frame of the automatic test. False ends it. */
     virtual bool TestFrame(int number) { return number < 110; }
 protected:
     uint64_t shapeRevision = 0;
+    /** What the physics debugger shows, see EPhysicsView. 0 is off. */
+    uint32_t physicsView = 0;
+    std::vector<OverlayShape> tools, shownTools;
 private:
     std::chrono::steady_clock::time_point fpsStart = std::chrono::steady_clock::now(), presented = std::chrono::steady_clock::now();
     uint32_t frameCount = 0;

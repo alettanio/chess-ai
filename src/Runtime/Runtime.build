@@ -2,6 +2,6 @@
 [BppGame]
 Type = Program
 Sources = *.cpp
-Depends = Gameplay, AssetTools, SceneEditor, Physichs, Engine, TextureEngine, Slate, PWidget, Core
+Depends = Gameplay, AssetTools, SceneEditor, AI, Animation, Physichs, Engine, TextureEngine, Slate, PWidget, Core
 Windowed = true
 Libraries = glfw3, vulkan-1, shaderc_shared, user32, kernel32, gdi32, winmm, shell32, comctl32

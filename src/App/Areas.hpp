@@ -20,7 +20,7 @@ class StudioWidget;
 BppClass(Category="Areas")
 class AreaManager {
 public:
-    BppFunction(Category="Areas", Tooltip="Show another editor. The value is Viewport, Outliner, Properties, Content, Text, Console or Statistics")
+    BppFunction(Category="Areas", Tooltip="Show another editor. The value is Viewport, Outliner, Properties, Content, Text, Material, Graph, Animation, Console or Statistics")
     void ChooseEditor(std::string Editor);
     BppFunction(Category="Areas", Tooltip="Divide the area into a left and a right part")
     void SplitVertical();
@@ -89,6 +89,11 @@ public:
     void Save();
     /** @brief True while the scene is visible at this window position and no floating area covers it. */
     bool IsScene(FVector2D point) const;
+    /** @brief Corner of the picture inside of its area. It is 0 unless the picture has a shape of its own. */
+    /** In units of the interface, like all places of this class. */
+    FVector2D SceneShift() const { return {scene.X - whole.X, scene.Y - whole.Y}; }
+    /** @brief Room that the areas and the bars around them need. */
+    FVector2D NeededSize() const;
     bool Dragging() const { return drag != EDrag::None; }
     bool CancelDrag();
 
@@ -102,6 +107,14 @@ public:
     BPP::UserWidget* FindPage(const std::string& className) const;
     /** @brief Show a file in a visible text editor. False when there is none, or when it is no text file. */
     bool OpenText(const std::filesystem::path& path, int line = 0);
+    /** @brief Show the material editor with this asset, or with the last one when the name is empty. */
+    bool OpenMaterial(const std::string& name);
+    /** @brief Show the animation editor with this clip or graph, or with the last one when the name is empty. */
+    bool OpenAnimation(const std::string& name);
+    /** @brief Show the graph editor with this behavior tree, or with the last one when the name is empty. */
+    bool OpenGraph(const std::string& name);
+    /** @brief Show an editor with enough space for drawings. */
+    void ShowLarge(const char* editor);
     /** @brief Put the cursor into a visible console area. */
     bool FocusConsole();
     /** @brief Pages call this after they added or removed widgets. */
@@ -164,6 +177,7 @@ private:
     std::map<std::string, float> dockSizes;     ///< Last size of editors that were closed.
     FRect region;                               ///< Space for areas in window pixels.
     FRect scene;                                ///< Visible part of the scene. Empty without a viewport.
+    FRect whole;                                ///< The same with the free borders beside a picture of another shape.
 
     // Menus
     int menuArea = 0, borderFirst = 0, borderSecond = 0;

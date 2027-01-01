@@ -2,6 +2,15 @@
 #include "App/UI/StudioWidget.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
+/** @brief Asks what happens to changes before a level or the editor closes. */
+BppClass(Category="Studio")
+class UnsavedWindow : public StudioWindow {
+public:
+    BppProperty(BindWidget)
+    BPP::TextBlock* Names = nullptr;
+    void OnRefresh() override;
+};
+
 /** @brief Chooses an image of the computer and converts it to a texture. */
 BppClass(Category="Studio")
 class ImportWindow : public StudioWindow {
@@ -62,7 +71,7 @@ public:
 BppClass(Category="Studio")
 class ScriptWindow : public StudioWindow {
 public:
-    enum class EAction { Create, Rename, Delete, Folder, Level };
+    enum class EAction { Create, Rename, Delete, Folder, Level, Asset, RenameEntry, TrashEntry, Hud };
     BppProperty(BindWidget)
     BPP::TextBlock* Title = nullptr;
     BppProperty(BindWidget)

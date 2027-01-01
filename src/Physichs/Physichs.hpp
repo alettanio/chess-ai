@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #ifdef BPP_PHYSICHS_EXPORTS
 #define BPP_PHYSICHS __declspec(dllexport)
@@ -15,7 +16,8 @@ namespace BPP::Physics {
 // Kinematic bodies move with their velocity and push dynamic bodies, but ignore forces.
 enum class Motion { Disabled, Static, Dynamic, Kinematic };
 // A capsule stands along its local Y axis. half.y is half of the straight part.
-enum class Shape { Box, Sphere, Capsule };
+enum class Shape { Box, Sphere, Capsule, Cylinder, Cone, Convex, Mesh, Height, Compound };   // everything after Capsule needs Collider::data, see Shapes.hpp
+struct ShapeData;
 
 struct Body {
     Motion motion = Motion::Disabled;
@@ -31,7 +33,16 @@ struct Body {
     // Bits 1, 2 and 4 stand for X, Y and Z.
     uint8_t lockMove = 0;                  // world axes along which the body never moves by itself
     uint8_t lockTurn = 0;                  // local axes around which it never turns
+    // Two bodies touch only when each one's layer is in the other one's mask, and never when both have the same owner.
+    uint16_t layer = 1, mask = 0xFFFF;
+    uint32_t owner = 0;                    // 0 belongs to nobody
+    float staticFriction = -1;             // holds a resting body, below 0 it is the same as friction
+    glm::vec3 centerOfMass{0};             // moved from the middle of the shape, in local units
+    glm::vec3 inertia{0};                  // for a mass of 1 around the local axes, 0 is calculated from the shape
+    bool ccd = false;                      // never passes through something thin, however fast it is
 };
+
+inline bool Meets(const Body& a, const Body& b) { return (a.layer & b.mask) && (b.layer & a.mask) && (!a.owner || a.owner != b.owner); }
 
 struct Collider {
     Body* body = nullptr;
@@ -41,6 +52,7 @@ struct Collider {
     Shape shape = Shape::Box;
     float radius = .5f;                    // sphere or capsule radius (already scaled)
     uint32_t id = UINT32_MAX;              // stays the same between steps, needed by World
+    std::shared_ptr<const ShapeData> data; // hull, triangles, terrain or several shapes, see Shapes.hpp
 };
 
 struct Contact {
@@ -95,7 +107,9 @@ enum class JointType {
     Ball,       // keeps two anchors together
     Hinge,      // ball that turns only around the axis
     Fixed,      // keeps the relative position and rotation
-    Distance    // keeps the distance between anchors inside a range, as a rod, rope or spring
+    Distance,   // keeps the distance between anchors inside a range, as a rod, rope or spring
+    Slider,     // moves only along the axis. minAngle and maxAngle are the ends of the way in units
+    Cone        // ball for a shoulder or hip: the axis leaves its place by at most maxAngle and turns by at most twist
 };
 struct Joint {
     JointType type = JointType::Ball;
@@ -110,8 +124,10 @@ struct Joint {
     bool collide = false;                      // connected bodies may touch
     bool limited = false;                      // hinge angles stay between the two values below, in radians
     float minAngle = -1.5707963f, maxAngle = 1.5707963f;   // 0 is the pose in which the bodies were connected
+    float twist = .5f;                         // largest turn of a cone joint around its own axis, in radians
     uint32_t handle = 0;                       // set by World::AddJoint
     glm::vec3 linearImpulse{0}, angularImpulse{0};
+    float motorImpulse = 0;                    // of a slider in this substep
 };
 struct WorldStats {
     uint32_t bodies = 0, awake = 0, pairs = 0, contacts = 0, warmStarted = 0, treeMoves = 0, joints = 0;
@@ -137,7 +153,19 @@ public:
     void Sync(const Collider* colliders, size_t count);
     // Queries return indices into the collider array of the last Step or Sync.
     bool Raycast(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit,
-                 bool solidOnly = true, int ignore = -1) const;
+                 bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const;
+    // Everything along the way, the nearest first. Every collider is reported once.
+    size_t RaycastAll(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit* hits, size_t capacity,
+                      bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const;
+    // Move a shape and find the first collider it touches. The shape has the place of its position and rotation. One that touches
+    // something at the start reports it with the distance 0 only when it moves deeper into it.
+    bool Sweep(const Collider* colliders, const Collider& shape, glm::vec3 direction, float maxDistance, RayHit& hit,
+               bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const;
+    size_t SweepAll(const Collider* colliders, const Collider& shape, glm::vec3 direction, float maxDistance, RayHit* hits, size_t capacity,
+                    bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const;
+    // Exact test of a whole shape. The contacts say how to move it out: along the normal by depth. They may be null.
+    size_t Overlap(const Collider* colliders, const Collider& shape, uint32_t* out, size_t capacity, Contact* contacts = nullptr,
+                   bool solidOnly = false, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const;
     size_t OverlapSphere(const Collider* colliders, glm::vec3 center, float radius, uint32_t* out, size_t capacity) const;
     size_t OverlapBox(glm::vec3 low, glm::vec3 high, uint32_t* out, size_t capacity) const;  // bounding boxes only
 
@@ -150,6 +178,7 @@ public:
     const WorldStats& Stats() const;
     void Clear();
 private:
+    friend const class AabbTree& TreeOf(const World& world);
     struct Data;
     Data* data;
 };

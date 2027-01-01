@@ -18,14 +18,14 @@ bool FParticleRenderer::CreatePipeline(VkDevice device, VkPipelineCache cache, V
         stages[i].pName = "main";
     }
     const VkVertexInputBindingDescription binding{0, sizeof(FParticle), VK_VERTEX_INPUT_RATE_INSTANCE};
-    const VkVertexInputAttributeDescription attributes[]{
+    const VkVertexInputAttributeDescription inputs[]{
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(FParticle, position)}, {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(FParticle, color)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(FParticle, turn)}, {3, 0, VK_FORMAT_R32_UINT, offsetof(FParticle, texture)}, {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(FParticle, hardness)}};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     input.vertexBindingDescriptionCount = 1;
     input.pVertexBindingDescriptions = &binding;
     input.vertexAttributeDescriptionCount = 5;
-    input.pVertexAttributeDescriptions = attributes;
+    input.pVertexAttributeDescriptions = inputs;
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -50,8 +50,9 @@ bool FParticleRenderer::CreatePipeline(VkDevice device, VkPipelineCache cache, V
     blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo blending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blending.attachmentCount = 1;
-    blending.pAttachments = &blend;
+    const VkPipelineColorBlendAttachmentState outputs[2]{blend, {}};
+    blending.attachmentCount = attachments;
+    blending.pAttachments = outputs;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.stageCount = 2;
     info.pStages = stages;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core.h"
+#include "Core/Core.h"
 #include <vector>
 #include <functional>
 #include <utility>
@@ -13,17 +13,26 @@
  * @tparam BroadcastArgs Types of arguments passed dynamically when Broadcast() is called.
  */
 template<typename... BroadcastArgs>
-class BPP_CORE TMulticastDelegate
+class TMulticastDelegate
 {
 private:
     struct FDelegateEntry
     {
+        uint64_t Id = 0;
         const void* ObjectPtr = nullptr;
         std::vector<unsigned char> MethodBytes;
         std::function<void(BroadcastArgs...)> Callback;
     };
 
     std::vector<FDelegateEntry> InvocationList;
+    uint64_t LastId = 0;
+
+    uint64_t Insert(FDelegateEntry&& Entry)
+    {
+        Entry.Id = ++LastId;
+        InvocationList.push_back(std::move(Entry));
+        return LastId;
+    }
 
     template<typename MemFuncPtr>
     static std::vector<unsigned char> SerializeMethodPtr(MemFuncPtr Func)
@@ -37,10 +46,10 @@ public:
     TMulticastDelegate() = default;
 
     /**
-     * @brief Binds a free function, static function, or lambda.
+     * @brief Binds a free function, static function, or lambda. The result ends the binding with Remove.
      */
     template<typename FuncType, typename... PayloadArgs>
-    void Add(FuncType&& Func, PayloadArgs... payload)
+    uint64_t Add(FuncType&& Func, PayloadArgs... payload)
     {
         FDelegateEntry Entry;
         Entry.Callback = [Func = std::forward<FuncType>(Func), payload...](BroadcastArgs... bArgs)
@@ -48,16 +57,16 @@ public:
             Func(std::forward<BroadcastArgs>(bArgs)..., payload...);
         };
 
-        InvocationList.push_back(std::move(Entry));
+        return Insert(std::move(Entry));
     }
 
     /**
      * @brief Binds a non-const member function of an object instance.
      */
     template<typename T, typename... ParamTypes, typename... PayloadArgs>
-    void AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...), PayloadArgs... payload)
+    uint64_t AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...), PayloadArgs... payload)
     {
-        if (!UserObject || !Func) return;
+        if (!UserObject || !Func) return 0;
 
         FDelegateEntry Entry;
         Entry.ObjectPtr = static_cast<const void*>(UserObject);
@@ -67,16 +76,16 @@ public:
             (UserObject->*Func)(std::forward<BroadcastArgs>(bArgs)..., payload...);
         };
 
-        InvocationList.push_back(std::move(Entry));
+        return Insert(std::move(Entry));
     }
 
     /**
      * @brief Binds a const member function of an object instance.
      */
     template<typename T, typename... ParamTypes, typename... PayloadArgs>
-    void AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...) const, PayloadArgs... payload)
+    uint64_t AddDynamic(T* UserObject, void (T::*Func)(ParamTypes...) const, PayloadArgs... payload)
     {
-        if (!UserObject || !Func) return;
+        if (!UserObject || !Func) return 0;
 
         FDelegateEntry Entry;
         Entry.ObjectPtr = static_cast<const void*>(UserObject);
@@ -86,7 +95,7 @@ public:
             (UserObject->*Func)(std::forward<BroadcastArgs>(bArgs)..., payload...);
         };
 
-        InvocationList.push_back(std::move(Entry));
+        return Insert(std::move(Entry));
     }
 
     /**
@@ -151,6 +160,15 @@ public:
         );
     }
 
+    /** @brief Ends one binding made with Add or AddDynamic. */
+    bool Remove(uint64_t Id)
+    {
+        const auto Found = std::find_if(InvocationList.begin(), InvocationList.end(), [&](const FDelegateEntry& Entry) { return Entry.Id == Id; });
+        if (Found == InvocationList.end()) return false;
+        InvocationList.erase(Found);
+        return true;
+    }
+
     bool IsBound() const
     {
         return !InvocationList.empty();
@@ -163,16 +181,15 @@ public:
 
     /**
      * @brief Executes all bound callbacks sequentially with broadcast arguments.
+     * A callback may add and remove bindings. One that was removed meanwhile is not called any more, so its object may be gone.
      */
     void Broadcast(BroadcastArgs... args) const
     {
         auto ListCopy = InvocationList;
         for (const auto& Entry : ListCopy)
         {
-            if (Entry.Callback)
-            {
-                Entry.Callback(args...);
-            }
+            const bool Alive = std::any_of(InvocationList.begin(), InvocationList.end(), [&](const FDelegateEntry& Now) { return Now.Id == Entry.Id; });
+            if (Alive && Entry.Callback) Entry.Callback(args...);
         }
     }
 };

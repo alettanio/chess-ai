@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/Api.hpp"
+#include "Engine/Renderer/SceneLights.hpp"
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
 #include <array>
@@ -26,6 +27,8 @@ struct FShadowCascades {
 class BPP_ENGINE FShadowMaps {
 public:
     static constexpr uint32_t MaxCascades = 4;
+    /** Draw commands for every cascade and for the views of lamps that are drawn in one frame. */
+    static constexpr uint32_t CommandGroups = (MaxCascades + LampUpdates) * 2;
     static FShadowCascades Fit(const FShadowView& view);
 
     void Create(VkDevice device, VkPhysicalDevice physical, VkFormat depthFormat, VkPipelineCache cache, bool depthClamp);
@@ -48,8 +51,18 @@ public:
         std::array<VkDescriptorSet, 3> sets;    ///< Sets of the scene pipeline.
         VkBuffer vertices, indices;
         uint32_t objects;
+        bool wide;                              ///< Some levels have 32 bit indices.
         glm::vec4 eye;                          ///< Position of the camera for levels of detail at chosen distances. w is 0 when only full meshes are drawn.
+        bool masked = false;                    ///< Some materials have holes.
     };
+    /** @brief Shadow map that all lamps share. The GPU must be idle. */
+    void ResizeLamps(uint32_t size);
+    uint32_t LampSize() const { return lampSize; }
+    VkImageView LampView() const { return lampView; }
+    /** @brief Reads depth without a comparison. */
+    VkSampler DepthSampler() const { return depthSampler; }
+    /** @brief Draw some views of the shared map. The others stay. */
+    void RecordLamps(VkCommandBuffer commands, const FScene& scene, const std::vector<FLampView>& views, const std::vector<uint32_t>& list);
     /** @brief Draw the cascades of the mask. Without objects the maps are only cleared. */
     void Record(VkCommandBuffer commands, const FScene& scene, const std::array<glm::mat4, 4>& matrices, uint32_t mask);
     /** @brief The maps have no content yet. */
@@ -72,5 +85,16 @@ private:
     VkRenderPass pass = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     VkPipelineLayout sceneLayout = VK_NULL_HANDLE, cullLayout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE, cullPipeline = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE, maskedPipeline = VK_NULL_HANDLE, cullPipeline = VK_NULL_HANDLE;
+    void Cull(VkCommandBuffer commands, const FScene& scene, const glm::mat4& matrix, uint32_t slot, float texels) const;
+    void DrawSlot(VkCommandBuffer commands, const FScene& scene, uint32_t slot, uint32_t view) const;
+    static constexpr uint32_t Slots = MaxCascades + LampUpdates;
+    uint32_t lampSize = 0;
+    bool lampFresh = true;
+    VkImage lampImage = VK_NULL_HANDLE;
+    VkDeviceMemory lampMemory = VK_NULL_HANDLE;
+    VkImageView lampView = VK_NULL_HANDLE;
+    VkFramebuffer lampFramebuffer = VK_NULL_HANDLE;
+    VkRenderPass lampPass = VK_NULL_HANDLE;
+    VkSampler depthSampler = VK_NULL_HANDLE;
 };

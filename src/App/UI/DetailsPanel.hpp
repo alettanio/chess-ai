@@ -15,8 +15,8 @@ BppClass(Category="Studio")
 class DetailsPanel : public StudioWidget {
 public:
     /** Order of the setting Interface.DetailsTab. The names of the widgets are the same with "Tab" and "Page". */
-    enum class ETab { Object, Modifiers, Physics, Joints, Material, Mesh, Scripts, Light, Camera, Scene };
-    static constexpr int TabCount = int(ETab::Scene) + 1;
+    enum class ETab { Object, Modifiers, Physics, Joints, Material, Mesh, Scripts, Light, Camera, Scene, Look, Ground };
+    static constexpr int TabCount = int(ETab::Ground) + 1;
 
     BppProperty(BindWidget)
     BPP::HorizontalBox* Header = nullptr;
@@ -82,6 +82,12 @@ public:
     BPP::VerticalBox* CameraRows = nullptr;
     BppProperty(BindWidget)
     BPP::VerticalBox* SceneRows = nullptr;
+    BppProperty(BindWidget)
+    BPP::VerticalBox* LookRows = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::VerticalBox* GroundRows = nullptr;
+    BppProperty(BindWidget)
+    BPP::VerticalBox* LightRows = nullptr;
     // Material
     BppProperty(BindWidget)
     BPP::Image* TexturePicture = nullptr;
@@ -106,6 +112,11 @@ public:
     void Rename(std::string Name);
     BppFunction(Category="Details")
     void ToggleVisible();
+    BppFunction(Category="Details")
+    void SearchProperties(std::string Text);
+    /** Assets from the content browser: textures, materials, meshes, skeletons and animations are used by the selected object. */
+    bool OnDragOver(const BPP::FDragDropOperation& operation, const BPP::FPointerEvent& event) override;
+    bool OnDrop(const BPP::FDragDropOperation& operation, const BPP::FPointerEvent& event) override;
     BppFunction(Category="Details", Tooltip="Axis is 0, 1 or 2")
     void SetPosition(float Value, int32_t Axis);
     BppFunction(Category="Details", Tooltip="Axis is 0, 1 or 2")
@@ -134,6 +145,8 @@ public:
     /** @brief Tab that is visible now. It differs from the chosen one when the object does not have it. */
     ETab Shown() const { return shown; }
     size_t CardCount() const { return cards.size(); }
+    /** @brief Rows of a page without cards. */
+    FPropertyList& Rows() { return rows; }
     DetailsCard* Card(size_t index) const { return index < cards.size() ? cards[index].get() : nullptr; }
     const FPropertyList& List() const { return rows; }
     void NativeOnInitialized() override;
@@ -171,9 +184,15 @@ private:
     FFields LodFields();
     FFields CameraFields();
     FFields SceneFields();
+    FFields GroundFields();
+    FFields LandFields();
+    std::string LandStructure() const;
+    FFields LookFields();
+    FFields LightFields();
     FFields BodyFields();
     FCard ModifierCard(int index);
     FCard BodyCard();
+    FCard MatterCard();
     FCard JointCard(uint32_t handle);
     FCard ScriptCard(size_t slot);
     std::string ScriptStructure();

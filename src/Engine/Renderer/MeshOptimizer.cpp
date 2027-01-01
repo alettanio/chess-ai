@@ -70,7 +70,7 @@ uint64_t Hash(const void* data, size_t bytes, uint64_t hash) {
 }
 }
 
-void OptimizeVertexCache(std::vector<uint16_t>& indices, size_t vertexCount) {
+void OptimizeVertexCache(std::vector<uint32_t>& indices, size_t vertexCount) {
     const size_t triangles = indices.size() / 3;
     if (triangles < 2) return;
     std::vector<uint32_t> first(vertexCount + 1), remaining(vertexCount);
@@ -85,9 +85,9 @@ void OptimizeVertexCache(std::vector<uint16_t>& indices, size_t vertexCount) {
     for (size_t v = 0; v < vertexCount; ++v) score[v] = VertexScore(-1, remaining[v]);
     for (size_t t = 0; t < triangles; ++t) triangleScore[t] = score[indices[t * 3]] + score[indices[t * 3 + 1]] + score[indices[t * 3 + 2]];
 
-    std::vector<uint16_t> result;
+    std::vector<uint32_t> result;
     result.reserve(indices.size());
-    std::vector<uint16_t> cache, next;
+    std::vector<uint32_t> cache, next;
     size_t scan = 0;
     int64_t best = std::max_element(triangleScore.begin(), triangleScore.end()) - triangleScore.begin();
     while (result.size() < triangles * 3) {
@@ -129,20 +129,20 @@ void OptimizeVertexCache(std::vector<uint16_t>& indices, size_t vertexCount) {
 }
 
 /** @param second Another array in the order of the vertices, or null. */
-static void SortByFirstUse(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices, std::vector<Vertex>* second) {
+static void SortByFirstUse(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices, std::vector<Vertex>* second) {
     std::vector<uint32_t> remap(vertices.size(), UINT32_MAX);
     std::vector<Vertex> result, other;
     result.reserve(vertices.size());
     for (auto& i : indices) {
         if (remap[i] == UINT32_MAX) { remap[i] = uint32_t(result.size()); result.push_back(vertices[i]); if (second) other.push_back((*second)[i]); }
-        i = uint16_t(remap[i]);
+        i = uint32_t(remap[i]);
     }
     vertices.swap(result);
     if (second) second->swap(other);
 }
-void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices) { SortByFirstUse(vertices, indices, nullptr); }
+void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) { SortByFirstUse(vertices, indices, nullptr); }
 
-float AverageCacheMissRatio(const std::vector<uint16_t>& indices, size_t vertexCount, size_t cacheSize) {
+float AverageCacheMissRatio(const std::vector<uint32_t>& indices, size_t vertexCount, size_t cacheSize) {
     if (indices.size() < 3) return 0;
     std::vector<size_t> added(vertexCount, 0);
     size_t misses = 0;
@@ -150,9 +150,9 @@ float AverageCacheMissRatio(const std::vector<uint16_t>& indices, size_t vertexC
     return float(misses) / float(indices.size() / 3);
 }
 
-std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetIndices, float maxError, float* error) {
+std::vector<uint32_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetIndices, float maxError, float* error) {
     const uint32_t count = uint32_t(vertices.size());
-    std::vector<uint16_t> result = indices;
+    std::vector<uint32_t> result = indices;
     if (error) *error = 0;
     if (indices.size() <= targetIndices || count < 4) return result;
 
@@ -196,7 +196,7 @@ std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::v
     std::vector<char> removed(result.size() / 3);
     size_t alive = 0;
     for (uint32_t t = 0; t < removed.size(); ++t) {
-        const uint16_t* v = &result[t * 3];
+        const uint32_t* v = &result[t * 3];
         const auto cross = glm::cross(point(v[1]) - point(v[0]), point(v[2]) - point(v[0]));
         const double length = glm::length(cross);
         if (length < 1e-14) { removed[t] = 1; continue; }
@@ -232,7 +232,7 @@ std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::v
         int shared = 0;
         for (const auto t : triangles[from]) {
             if (removed[t]) continue;
-            const uint16_t* v = &result[t * 3];
+            const uint32_t* v = &result[t * 3];
             if (v[0] == to || v[1] == to || v[2] == to) { ++shared; continue; }
             glm::dvec3 before[3], after[3];
             for (int k = 0; k < 3; ++k) { before[k] = point(v[k]); after[k] = v[k] == from ? point(to) : before[k]; }
@@ -244,9 +244,9 @@ std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::v
         if (!allowed || !shared || shared > 2) continue;
         for (const auto t : triangles[from]) {
             if (removed[t]) continue;
-            uint16_t* v = &result[t * 3];
+            uint32_t* v = &result[t * 3];
             if (v[0] == to || v[1] == to || v[2] == to) { removed[t] = 1; --alive; continue; }
-            for (int k = 0; k < 3; ++k) if (v[k] == from) v[k] = uint16_t(to);
+            for (int k = 0; k < 3; ++k) if (v[k] == from) v[k] = uint32_t(to);
             triangles[to].push_back(t);
         }
         triangles[from].clear();
@@ -258,16 +258,16 @@ std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::v
         list.erase(std::remove_if(list.begin(), list.end(), [&](uint32_t t) { return removed[t]; }), list.end());
         offerAround(to);
     }
-    std::vector<uint16_t> output;
+    std::vector<uint32_t> output;
     output.reserve(alive * 3);
     for (size_t t = 0; t < removed.size(); ++t) if (!removed[t]) output.insert(output.end(), result.begin() + ptrdiff_t(t * 3), result.begin() + ptrdiff_t(t * 3 + 3));
     if (error) *error = float(std::sqrt(worst));
     return output;
 }
 
-float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
     double sum = 0, total = 0;
-    const auto uv = [&](uint16_t i) { return glm::dvec2(glm::unpackHalf2x16(uint32_t(vertices[i].uv.x) | uint32_t(vertices[i].uv.y) << 16)); };
+    const auto uv = [&](uint32_t i) { return glm::dvec2(glm::unpackHalf2x16(uint32_t(vertices[i].uv.x) | uint32_t(vertices[i].uv.y) << 16)); };
     for (size_t t = 0; t + 2 < indices.size(); t += 3) {
         const glm::dvec3 p(vertices[indices[t]].pos), e = glm::dvec3(vertices[indices[t + 1]].pos) - p, f = glm::dvec3(vertices[indices[t + 2]].pos) - p;
         const auto cross = glm::cross(e, f);
@@ -292,6 +292,29 @@ uint32_t Cooked::NumVertices(uint32_t level) const {
     return (lods[level + 1].vertexOffset - lods[level].vertexOffset) / (smooth ? 2 : 1);
 }
 
+FPackedIndices PackIndices(const Cooked& mesh) {
+    FPackedIndices packed;
+    packed.lods = mesh.lods;
+    packed.words.reserve(mesh.indices.size() + 2);
+    for (uint32_t i = 0; i < mesh.lodCount; ++i) {
+        auto& lod = packed.lods[i];
+        const auto from = mesh.indices.begin() + lod.firstIndex, to = from + lod.indexCount;
+        const bool wide = std::any_of(from, to, [](uint32_t index) { return index > 0xFFFF; });
+        if (wide) {
+            if (packed.words.size() % 2) packed.words.push_back(0);
+            lod.firstIndex = uint32_t(packed.words.size() / 2);
+            for (auto at = from; at != to; ++at) { packed.words.push_back(uint16_t(*at)); packed.words.push_back(uint16_t(*at >> 16)); }
+            lod.indexCount |= WideIndices;
+        } else {
+            lod.firstIndex = uint32_t(packed.words.size());
+            for (auto at = from; at != to; ++at) packed.words.push_back(uint16_t(*at));
+        }
+    }
+    if (packed.words.size() % 2) packed.words.push_back(0);
+    for (uint32_t i = std::max(mesh.lodCount, 1u); i < MaxMeshLods; ++i) packed.lods[i] = packed.lods[mesh.lodCount ? mesh.lodCount - 1 : 0];
+    return packed;
+}
+
 void FindBounds(Cooked& mesh) {
     if (mesh.vertices.empty()) return;
     mesh.low = mesh.high = mesh.vertices[0].pos;
@@ -303,7 +326,7 @@ void FindBounds(Cooked& mesh) {
     }
 }
 
-Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
     Cooked mesh;
     mesh.vertices = vertices;
     mesh.indices = indices;
@@ -359,15 +382,15 @@ std::vector<Vertex> PlacesInNext(const FSimpleMesh& level, const FSimpleMesh& ne
     }
     return places;
 }
-size_t DifferentVertices(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
-    std::vector<uint16_t> used = indices;
-    const auto compare = [&](uint16_t a, uint16_t b) { return std::memcmp(&vertices[a], &vertices[b], sizeof(Vertex)); };
-    std::sort(used.begin(), used.end(), [&](uint16_t a, uint16_t b) { return compare(a, b) < 0; });
-    return size_t(std::unique(used.begin(), used.end(), [&](uint16_t a, uint16_t b) { return compare(a, b) == 0; }) - used.begin());
+size_t DifferentVertices(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+    std::vector<uint32_t> used = indices;
+    const auto compare = [&](uint32_t a, uint32_t b) { return std::memcmp(&vertices[a], &vertices[b], sizeof(Vertex)); };
+    std::sort(used.begin(), used.end(), [&](uint32_t a, uint32_t b) { return compare(a, b) < 0; });
+    return size_t(std::unique(used.begin(), used.end(), [&](uint32_t a, uint32_t b) { return compare(a, b) == 0; }) - used.begin());
 }
 }
 
-Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FLodSettings& wanted) {
+Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FLodSettings& wanted) {
     constexpr size_t Smallest = 24;     // triangles of the last level
     const auto settings = CheckLodSettings(wanted);
     const uint32_t most = settings.levels ? uint32_t(settings.levels) : MaxMeshLods;
@@ -404,7 +427,8 @@ Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& in
         // Chosen numbers are kept even when the shape suffers.
         for (auto& level : SimplifySeries(vertices, indices, targets, extent * (chosen ? 1.f : .15f), options)) levels.push_back(std::move(level));
     }
-    mesh.smooth = settings.transition == ELodTransition::Smooth && levels.size() > 1;
+    // The distance to the places in the next level has 17 bits, see glide.glsl.
+    mesh.smooth = settings.transition == ELodTransition::Smooth && levels.size() > 1 && vertices.size() < (1u << 17);
     std::vector<std::vector<Vertex>> places(levels.size());
     if (mesh.smooth) for (size_t i = 0; i + 1 < levels.size(); ++i) places[i] = PlacesInNext(levels[i], levels[i + 1], i == 0);
     mesh.textureDensity = TextureDensity(vertices, indices);
@@ -423,7 +447,7 @@ Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& in
 }
 
 namespace {
-constexpr uint32_t CookVersion = 2;         // Increase it when Cook gives other results.
+constexpr uint32_t CookVersion = 3;         // Increase it when Cook gives other results.
 constexpr size_t SmallMesh = 3 * 1500;      // Indices. Smaller meshes are prepared faster than a file is read.
 constexpr uint64_t DiskCacheBytes = 256ull << 20;
 
@@ -438,7 +462,7 @@ bool Read(uint64_t key, Cooked& mesh) {
     if (!BPP::Cache::Load(FileName(key), key + CookVersion, data) || data.size() < sizeof(FileHeader)) return false;
     FileHeader h;
     std::memcpy(&h, data.data(), sizeof h);
-    if (!h.lodCount || h.lodCount > MaxMeshLods || data.size() != sizeof h + size_t(h.vertices) * sizeof(Vertex) + size_t(h.indices) * sizeof(uint16_t)) return false;
+    if (!h.lodCount || h.lodCount > MaxMeshLods || data.size() != sizeof h + size_t(h.vertices) * sizeof(Vertex) + size_t(h.indices) * sizeof(uint32_t)) return false;
     for (const auto& lod : h.lods) if (size_t(lod.firstIndex) + lod.indexCount > h.indices || lod.vertexOffset >= h.vertices) return false;
     mesh.lodCount = h.lodCount;
     mesh.smooth = h.smooth != 0;
@@ -447,7 +471,7 @@ bool Read(uint64_t key, Cooked& mesh) {
     mesh.vertices.resize(h.vertices);
     mesh.indices.resize(h.indices);
     std::memcpy(mesh.vertices.data(), data.data() + sizeof h, h.vertices * sizeof(Vertex));
-    std::memcpy(mesh.indices.data(), data.data() + sizeof h + h.vertices * sizeof(Vertex), h.indices * sizeof(uint16_t));
+    std::memcpy(mesh.indices.data(), data.data() + sizeof h + h.vertices * sizeof(Vertex), h.indices * sizeof(uint32_t));
     FindBounds(mesh);
     return true;
 }
@@ -455,7 +479,7 @@ void Write(uint64_t key, const Cooked& mesh) {
     const FileHeader h{mesh.lodCount, mesh.smooth, uint32_t(mesh.vertices.size()), uint32_t(mesh.indices.size()), mesh.textureDensity, mesh.lods};
     std::string data(reinterpret_cast<const char*>(&h), sizeof h);
     data.append(reinterpret_cast<const char*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(Vertex));
-    data.append(reinterpret_cast<const char*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint16_t));
+    data.append(reinterpret_cast<const char*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t));
     BPP::Cache::Save(FileName(key), key + CookVersion, data.data(), data.size());
     static std::once_flag once;
     std::call_once(once, [] { BPP::Cache::Trim("meshes", DiskCacheBytes); });
@@ -469,7 +493,7 @@ uint64_t AddSettings(uint64_t key, const FLodSettings& s) {
     const uint32_t numbers[]{uint32_t(s.method), uint32_t(s.transition), uint32_t(s.levels), uint32_t(s.areaWeighted), s.method == ELodMethod::Custom ? LodBuilderRevision(s.builder) : 0};
     return Hash(s.builder.data(), s.builder.size(), Hash(s.share.data(), sizeof s.share, Hash(numbers, sizeof numbers, key ^ 0x5DEECE66Dull)));
 }
-Library::FMesh ReadOrCook(uint64_t key, const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FLodSettings& settings) {
+Library::FMesh ReadOrCook(uint64_t key, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FLodSettings& settings) {
     auto mesh = std::make_shared<Cooked>();
     // The code of a game may give other results at the next start, so its meshes stay in memory only.
     const bool large = indices.size() >= SmallMesh && settings.method != ELodMethod::Custom;
@@ -482,7 +506,7 @@ Library::FMesh ReadOrCook(uint64_t key, const std::vector<Vertex>& vertices, con
 
 struct Library::FPending {
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     FLodSettings settings;
     FMesh raw, result;
     FTask task;
@@ -505,17 +529,21 @@ std::vector<Library::FMesh> Library::Prepare(const std::vector<Object>& objects,
     std::vector<size_t> missing;
     std::unordered_map<uint64_t, std::shared_ptr<FPending>> running;
     size_t bytes = 0;
-    for (size_t i = 0; i < count; ++i) bytes += objects[i].vertices.size() * sizeof(Vertex) + objects[i].indices.size() * sizeof(uint16_t);
+    const auto V = [&](size_t i) -> const std::vector<Vertex>& { return objects[i].shared ? objects[i].shared->vertices : objects[i].vertices; };
+    const auto I = [&](size_t i) -> const std::vector<uint32_t>& { return objects[i].shared ? objects[i].shared->indices : objects[i].indices; };
+    for (size_t i = 0; i < count; ++i) if (!objects[i].shared) bytes += objects[i].vertices.size() * sizeof(Vertex) + objects[i].indices.size() * sizeof(uint32_t);
     const auto identify = [&](unsigned i) {
         const auto& o = objects[i];
+        if (o.shared) { keys[i] = AddSettings(o.shared->key, settings[i]); return; }
         if (o.editing) return;
         const uint64_t sizes[2]{o.vertices.size(), o.indices.size()};
-        keys[i] = AddSettings(Hash(o.indices.data(), o.indices.size() * sizeof(uint16_t), Hash(o.vertices.data(), o.vertices.size() * sizeof(Vertex), Hash(sizes, sizeof sizes, 0xCBF29CE484222325ull))), settings[i]);
+        keys[i] = AddSettings(Hash(o.indices.data(), o.indices.size() * sizeof(uint32_t), Hash(o.vertices.data(), o.vertices.size() * sizeof(Vertex), Hash(sizes, sizeof sizes, 0xCBF29CE484222325ull))), settings[i]);
     };
     if (bytes > 1 << 20) NwxFor(unsigned(count), identify);
     else for (size_t i = 0; i < count; ++i) identify(unsigned(i));
     for (size_t i = 0; i < count; ++i) {
         const auto& o = objects[i];
+        if (o.shared && o.shared->cooked) { result[i] = o.shared->cooked; continue; }
         if (o.editing) { result[i] = std::make_shared<const Cooked>(CookRaw(o.vertices, o.indices)); continue; }
         const auto [entry, isNew] = used.try_emplace(keys[i]);
         if (!isNew) continue;
@@ -526,20 +554,20 @@ std::vector<Library::FMesh> Library::Prepare(const std::vector<Object>& objects,
             entry->second = known->second->result;
             continue;
         }
-        if (wait || o.indices.size() < SmallMesh) { missing.push_back(i); continue; }
+        if (wait || I(i).size() < SmallMesh) { missing.push_back(i); continue; }
         auto work = std::make_shared<FPending>();
-        work->vertices = o.vertices;
-        work->indices = o.indices;
+        work->vertices = V(i);
+        work->indices = I(i);
         work->settings = settings[i];
-        auto raw = CookRaw(o.vertices, o.indices);
-        raw.textureDensity = TextureDensity(o.vertices, o.indices);
+        auto raw = CookRaw(V(i), I(i));
+        raw.textureDensity = TextureDensity(V(i), I(i));
         entry->second = work->raw = std::make_shared<const Cooked>(std::move(raw));
         // The task owns its data, so a mesh that is no longer needed can be forgotten without waiting.
         work->task = FTaskGraph::Run("Mesh levels", [work, key = keys[i]] { work->result = ReadOrCook(key, work->vertices, work->indices, work->settings); });
         running[keys[i]] = std::move(work);
     }
     std::vector<FMesh> cooked(missing.size());
-    const auto cook = [&](unsigned i) { const auto& o = objects[missing[i]]; cooked[i] = ReadOrCook(keys[missing[i]], o.vertices, o.indices, settings[missing[i]]); };
+    const auto cook = [&](unsigned i) { cooked[i] = ReadOrCook(keys[missing[i]], V(missing[i]), I(missing[i]), settings[missing[i]]); };
     if (missing.size() > 1) NwxFor(unsigned(missing.size()), cook);
     else if (!missing.empty()) cook(0);
     for (size_t i = 0; i < missing.size(); ++i) used[keys[missing[i]]] = cooked[i];

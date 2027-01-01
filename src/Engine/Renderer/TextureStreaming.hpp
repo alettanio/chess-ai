@@ -42,8 +42,12 @@ class BPP_ENGINE FTextureStreamer {
 public:
     void Create(VkDevice device, ImageHeap& heap, FFrameUploader& uploader, uint32_t frames);
     void Destroy();
-    /** @brief Load a file, or use it again. Returns the index of the texture, INVALID_IMAGE on failure. */
-    uint32 Load(const std::string& path);
+    /**
+     * @brief Load a file, or use it again. Returns the index of the texture, INVALID_IMAGE on failure.
+     * @param numbers The picture contains numbers and not colors, for example normals or roughness. Colors are stored as the eye sees
+     * them and become light when they are read. One file can be loaded in both ways.
+     */
+    uint32 Load(const std::string& path, bool numbers = false);
     /** @brief Give up one use of a texture. True if the image belongs to this class. */
     bool Release(uint32 id, uint64_t frameCounter);
 

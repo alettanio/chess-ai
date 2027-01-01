@@ -179,6 +179,14 @@ void FIconAtlas::BeginPaint() {
 
 // ---- Painter ---------------------------------------------------------------
 void FPainter::Icon(FRect r, const std::string& name, glm::vec4 color) {
+    if (pixelScale != 1) {
+        const auto from = Position();
+        const float scale = std::exchange(pixelScale, 1.f);
+        Icon({r.X * scale, r.Y * scale, r.Width * scale, r.Height * scale}, name, color);
+        pixelScale = scale;
+        Transform(from, {0, 0}, glm::vec2(1 / scale));
+        return;
+    }
     const int size = int(std::min(r.Width, r.Height) + .5f);
     if (name.empty() || size <= 0 || color.a * opacity <= .001f) return;
     const float x = std::round(r.X + (r.Width - float(size)) * .5f), y = std::round(r.Y + (r.Height - float(size)) * .5f);

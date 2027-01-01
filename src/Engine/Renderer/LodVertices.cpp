@@ -42,7 +42,7 @@ void FLodVertices::Bind(VkBuffer vertices) {
 
 bool BppEngine::updateLodSettings(const std::vector<Object>& objects) {
     auto& b = objbuffers;
-    if (objects.size() != b.lodSettings.size()) return false;
+    if (objects.size() + extras.size() + (previewIndex != UINT32_MAX) != b.lodSettings.size()) return false;
     for (size_t i = 0; i < objects.size(); ++i) {
         const auto& next = objects[i].lod;
         auto& known = b.lodSettings[i];
@@ -50,6 +50,7 @@ bool BppEngine::updateLodSettings(const std::vector<Object>& objects) {
         if (!next.SameMesh(known)) return false;
         known = next;
         b.bounds[i].lod = BPP::Mesh::MakeLodTable(*b.meshes[i], BPP::Mesh::ResolveLodSettings(next), &b.lods[i * MaxMeshLods]);
+        if (objects[i].skin && next.distance[0] <= 0) SkinLevels(&b.lods[i * MaxMeshLods], b.meshes[i]->lodCount, b.meshes[i]->low, b.meshes[i]->high);
         b.lodsPending.fill(true);
         b.objectsPending.fill(true);
     }
@@ -62,6 +63,7 @@ void BppEngine::refreshLods() {
     b.lodGlobals.bias = now.bias;
     b.lodGlobals.maxDrawDistance = now.maxDrawDistance;
     for (size_t i = 0; i < b.lodSettings.size(); ++i) b.bounds[i].lod = BPP::Mesh::MakeLodTable(*b.meshes[i], BPP::Mesh::ResolveLodSettings(b.lodSettings[i]), &b.lods[i * MaxMeshLods]);
+    for (const auto& d : skinning.draws) if (d.object < b.meshes.size() && b.lodSettings[d.object].distance[0] <= 0) SkinLevels(&b.lods[size_t(d.object) * MaxMeshLods], b.meshes[d.object]->lodCount, b.meshes[d.object]->low, b.meshes[d.object]->high);
     b.lodsPending.fill(true);
     b.objectsPending.fill(true);
 }

@@ -1,0 +1,6 @@
+# Navigation, crowds and behavior trees. Nothing here knows scenes or actors, see Gameplay/AI.hpp for those.
+[AI]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = Core
+Defines = BPP_AI_EXPORTS

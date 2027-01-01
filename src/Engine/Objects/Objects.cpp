@@ -138,8 +138,13 @@ void ObjectBuffers::reserveStaging(VkDevice device,VkPhysicalDevice physical,VkD
     reserveBuffer(device,physical,bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,staging,stagingMemory,stagingCapacity,&stagingMap);
 }
 
-void ObjectBuffers::Flush(VkDevice device,VkPhysicalDevice physical,uint32_t frame){
+void ObjectBuffers::Flush(VkDevice device,VkPhysicalDevice physical,uint32_t frame,bool movement){
     if(frame>=FrameSlots)return;
+    if(movement&&objectMap&&!objectData.empty()){
+        if(previous.size()!=objectData.size())previous=objectData;
+        std::memcpy(static_cast<char*>(objectMap)+objectStride*frame+previousOffset,previous.data(),sizeof(ObjectData)*previous.size());
+        previous=objectData;
+    }
     if(objectsPending[frame]&&objectMap&&!objectData.empty()){
         auto* region=static_cast<char*>(objectMap)+objectStride*frame;
         std::memcpy(region+objectDataOffset,objectData.data(),sizeof(ObjectData)*objectData.size());
@@ -207,11 +212,6 @@ void Object::AddCube(glm::vec3 position, float size) {
         throw std::invalid_argument("Cube size must be positive");
     }
 
-    const size_t baseVertex = vertices.size();
-    if (baseVertex > static_cast<size_t>(std::numeric_limits<uint16_t>::max() - 23)) {
-        throw std::overflow_error("16-bit vertex index limit exceeded");
-    }
-
     // Each face needs independent UVs: sharing 8 corners makes several faces
     // sample only a line of the texture. Keep the existing winding order.
     const std::array<glm::vec3, 8> corners{{
@@ -225,12 +225,12 @@ void Object::AddCube(glm::vec3 position, float size) {
     vertices.reserve(vertices.size()+24);
     indices.reserve(indices.size()+36);
     for (const auto& face : faces) {
-        const uint16_t start = static_cast<uint16_t>(vertices.size());
+        const auto start = static_cast<uint32_t>(vertices.size());
         const glm::vec3 normal = glm::normalize(glm::cross(corners[face[1]]-corners[face[0]],corners[face[2]]-corners[face[0]]));
         const auto pack=[](float v){return uint32_t(std::clamp((v*.5f+.5f)*1023.f,0.f,1023.f));};
         const uint32_t packed = pack(normal.x)|(pack(normal.y)<<10)|(pack(normal.z)<<20)|(3u<<30);
         for (size_t i=0; i<4; ++i) vertices.push_back({corners[face[i]], packed, PackHalf2x16Bits(uv[i])});
-        for (const uint16_t i : {0,1,2,0,2,3}) indices.push_back(static_cast<uint16_t>(start+i));
+        for (const uint32_t i : {0u,1u,2u,0u,2u,3u}) indices.push_back(start+i);
     }
     // Keep the CPU-side offsets in sync with the actual vectors. createbuffers()
     // uses these values when it packs multiple objects into one GPU buffer.
@@ -245,6 +245,26 @@ void Object::AddCube(glm::vec3 position, float size) {
     data.position = position;
     data.scale = glm::vec3(1.0f);
     data.radius = size * 1.73205080757f;
+}
+
+std::shared_ptr<const FSharedMesh> MakeSharedMesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices) {
+    auto mesh = std::make_shared<FSharedMesh>();
+    uint64_t hash = 0xCBF29CE484222325ull;
+    const auto mix = [&](const void* data, size_t bytes) { const auto* p = static_cast<const uint8_t*>(data); for (size_t i = 0; i + 8 <= bytes; i += 8) { uint64_t v; std::memcpy(&v, p + i, 8); hash = (hash ^ v) * 0x9E3779B97F4A7C15ull; hash ^= hash >> 29; } for (size_t i = bytes & ~size_t(7); i < bytes; ++i) hash = (hash ^ p[i]) * 1099511628211ull; };
+    const uint64_t sizes[2]{vertices.size(), indices.size()};
+    mix(sizes, sizeof sizes);
+    mix(vertices.data(), vertices.size() * sizeof(Vertex));
+    mix(indices.data(), indices.size() * sizeof(uint32_t));
+    mesh->vertices = std::move(vertices);
+    mesh->indices = std::move(indices);
+    mesh->key = hash;
+    return mesh;
+}
+void FInstance::SetTurn(const glm::quat& q) {
+    const auto n = glm::normalize(q);
+    const auto pack = [](float v) { return uint32_t(uint16_t(int16_t(std::lround(glm::clamp(v, -1.f, 1.f) * 32767)))); };
+    turn[0] = pack(n.x) | pack(n.y) << 16;
+    turn[1] = pack(n.z) | pack(n.w) << 16;
 }
 
 void createbuffers(
@@ -290,18 +310,29 @@ void createbuffers(
             const auto known=arena.meshes.find(mesh);
             if(known!=arena.meshes.end())entry->second=known->second;
             else{
-                entry->second={meshes[i],vertex,index};
+                auto packed=std::make_shared<BPP::Mesh::FPackedIndices>(BPP::Mesh::PackIndices(*mesh));
+                const auto words=uint32_t(packed->words.size());
+                entry->second={meshes[i],vertex,index,std::move(packed),words};
                 uploads.push_back(mesh);
                 vertex+=uint32_t(mesh->vertices.size());
-                index+=uint32_t(mesh->indices.size());
+                index+=words;
             }
             worldVertexCount+=uint32_t(mesh->vertices.size());
             worldIndexCount+=uint32_t(mesh->indices.size());
         }
         return std::make_pair(vertex,index);
     };
+    // Objects with bones have vertices of their own behind all meshes. A compute shader fills them for every picture.
+    uint32_t skinned=0;
+    for(uint32_t i=0;i<objectscount;++i)if(objects[i].skin)skinned+=uint32_t(meshes[i]->vertices.size());
+    // Instances follow them. Each one is as large as two vertices and begins at an even one.
+    uint32_t copies=0;
+    for(uint32_t i=0;i<objectscount;++i)if(objects[i].instances)copies+=uint32_t(objects[i].instances->instances.size());
+    const uint32_t bones=skinned;
+    if(copies)skinned+=copies*2+1;
+    engine.skinning.Begin();
     auto end=place(false);
-    const bool fits=sizeof(Vertex)*VkDeviceSize(end.first)<=b.vertexCapacity&&sizeof(uint16_t)*VkDeviceSize(end.second)<=b.indexCapacity;
+    const bool fits=sizeof(Vertex)*VkDeviceSize(end.first+skinned)<=b.vertexCapacity&&sizeof(uint16_t)*VkDeviceSize(end.second)<=b.indexCapacity;
     // Too many holes: everything is packed again.
     if(!fits||end.first>2*worldVertexCount+65536)end=place(true);
     const auto start=std::make_pair(arena.vertices,arena.indices);
@@ -311,47 +342,78 @@ void createbuffers(
     lods.clear();b.lodSettings.clear();b.meshes=meshes;
     b.lodGlobals=BPP::Mesh::LodGlobals();
     lods.reserve(size_t(objectscount)*MaxMeshLods);
-    b.places.clear();b.materials.clear();b.textureDensity.clear();b.bounds.clear();b.fullTriangles=0;
+    b.places.clear();b.materials.clear();b.textureDensity.clear();b.bounds.clear();b.fullTriangles=0;b.wideIndices=false;
+    uint32_t region=end.first;
+    const uint32_t firstCopy=(end.first+bones+1)/2;
+    uint32_t nextCopy=firstCopy;
+    b.groups.assign(objectscount,{0,0});
     for (uint32_t i = 0; i < objectscount; ++i) {
         Object& object = objects[i];
         const auto* mesh=meshes[i].get();
         const auto& at=arena.meshes[mesh];
+        const uint32_t vertices=object.skin?region:at.vertex;
+        if(object.skin){
+            engine.skinning.Add(device,pshydevice,{i,at.vertex,region,uint32_t(mesh->vertices.size()),0,UINT32_MAX,object.skin,{}},meshes[i],object.vertices);
+            region+=uint32_t(mesh->vertices.size());
+        }
         object.infocommand.indexCount = mesh->lods[0].indexCount;
         object.infocommand.instanceCount = 1;
-        object.infocommand.vertexOffset = at.vertex;
+        object.infocommand.vertexOffset = vertices;
         object.infocommand.firstIndex = at.index;
-        for(auto lod:mesh->lods){lod.firstIndex+=at.index;lod.vertexOffset+=at.vertex;lods.push_back(lod);}
-        b.places.push_back({at.vertex,at.index,uint32_t(mesh->vertices.size()),uint32_t(mesh->indices.size()),object.editing});
+        for(auto lod:at.packed->lods){
+            const bool wide=lod.indexCount&WideIndices;
+            b.wideIndices|=wide;
+            lod.firstIndex+=wide?at.index/2:at.index;lod.vertexOffset+=vertices;lods.push_back(lod);
+        }
+        b.places.push_back({vertices,at.index,uint32_t(mesh->vertices.size()),at.words,object.editing});
         b.textureDensity.push_back(mesh->textureDensity);
         b.lodSettings.push_back(object.lod);
         const auto rule=BPP::Mesh::MakeLodTable(*mesh,BPP::Mesh::ResolveLodSettings(object.lod),&lods[size_t(i)*MaxMeshLods]);
+        // Own distances of the person stay as they are.
+        if(object.skin&&object.lod.distance[0]<=0)SkinLevels(&lods[size_t(i)*MaxMeshLods],mesh->lodCount,mesh->low,mesh->high);
         b.bounds.push_back({mesh->low,mesh->turnsToCamera?1u:0u,mesh->high,rule});
-        b.fullTriangles+=mesh->lods[0].indexCount/3;
+        uint32_t number=1;
+        if(object.instances){
+            number=uint32_t(object.instances->instances.size());
+            b.groups[i]={nextCopy,number};
+            nextCopy+=number;
+            b.bounds.back()={object.instances->low,number<<1,object.instances->high,rule};
+        }
+        b.fullTriangles+=uint64_t(mesh->lods[0].indexCount/3)*number;
         dataToUpload.push_back(object.data);
         b.materials.push_back(object.material);
     }
 
     const VkDeviceSize vb=sizeof(Vertex)*VkDeviceSize(end.first-start.first);
     const VkDeviceSize ib=sizeof(uint16_t)*VkDeviceSize(end.second-start.second);
-    if(vb||ib){
-        b.reserveStaging(device,pshydevice,vb+ib);
-        reserveBuffer(device,pshydevice,sizeof(Vertex)*VkDeviceSize(end.first),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|
+    if(vb||ib||skinned){
+        if(vb||ib)b.reserveStaging(device,pshydevice,vb+ib);
+        reserveBuffer(device,pshydevice,sizeof(Vertex)*VkDeviceSize(end.first+skinned),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
             b.vertexBuffers[0],b.vertexBuffersMemory[0],b.vertexCapacity);
         reserveBuffer(device,pshydevice,sizeof(uint16_t)*VkDeviceSize(end.second),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             b.indexBuffers[0],b.indexBuffersMemory[0],b.indexCapacity);
         auto* dst=static_cast<char*>(b.stagingMap);
         for(const auto* mesh:uploads){
-            const auto& at=arena.meshes[mesh];
+            auto& at=arena.meshes[mesh];
             if(!mesh->vertices.empty())std::memcpy(dst+sizeof(Vertex)*(at.vertex-start.first),mesh->vertices.data(),sizeof(Vertex)*mesh->vertices.size());
-            if(!mesh->indices.empty())std::memcpy(dst+vb+sizeof(uint16_t)*(at.index-start.second),mesh->indices.data(),sizeof(uint16_t)*mesh->indices.size());
+            if(at.words)std::memcpy(dst+vb+sizeof(uint16_t)*(at.index-start.second),at.packed->words.data(),sizeof(uint16_t)*at.words);
+            at.packed->words={};
         }
-        engine.submitGeometry(vb,ib,sizeof(Vertex)*VkDeviceSize(start.first),sizeof(uint16_t)*VkDeviceSize(start.second));
+        if(vb||ib)engine.submitGeometry(vb,ib,sizeof(Vertex)*VkDeviceSize(start.first),sizeof(uint16_t)*VkDeviceSize(start.second));
+        if(copies){
+            b.reserveStaging(device,pshydevice,sizeof(FInstance)*VkDeviceSize(copies));
+            auto* to=static_cast<FInstance*>(b.stagingMap);
+            for(uint32_t i=0;i<objectscount;++i)if(objects[i].instances){const auto& all=objects[i].instances->instances;std::memcpy(static_cast<void*>(to),all.data(),sizeof(FInstance)*all.size());to+=all.size();}
+            engine.submitGeometry(sizeof(FInstance)*VkDeviceSize(copies),0,sizeof(FInstance)*VkDeviceSize(firstCopy),0);
+        }
     }
+    engine.skinning.Upload(device,pshydevice);
     uploadHudBuffers(engine, hud, screenSize);
 
     engine.markTranslucent(dataToUpload);
     objbuffers.objectData=dataToUpload;
+    for(size_t i=0;i<objectscount;++i)objbuffers.MarkInstances(i);
     objbuffers.objectsPending.fill(false);
     objbuffers.lodsPending.fill(false);
     if (objectscount == 0) {
@@ -370,20 +432,22 @@ void createbuffers(
     objbuffers.boundsOffset = align(dataSize);
     objbuffers.materialOffset = align(objbuffers.boundsOffset + sizeof(ObjectBounds) * objectscount);
     objbuffers.lodOffset = align(objbuffers.materialOffset + sizeof(ObjectMaterial) * objectscount);
-    objbuffers.objectStride = align(objbuffers.lodOffset + sizeof(MeshLod) * lods.size());
+    objbuffers.previousOffset = align(objbuffers.lodOffset + sizeof(MeshLod) * lods.size());
+    objbuffers.objectStride = align(objbuffers.previousOffset + sizeof(ObjectData) * objectscount);
+    objbuffers.previous.clear();
     VkDeviceSize bufferSize = objbuffers.objectStride * ObjectBuffers::FrameSlots;
     // Most cards have some memory that is fast for the GPU and visible to the CPU.
     reserveBuffer(device,pshydevice,bufferSize,VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         b.ObjectDataBuffer,b.ObjectDataBufferMemory,b.objectCapacity,&b.objectMap,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     auto* data=static_cast<char*>(b.objectMap);
     for(uint32_t frame=0;frame<ObjectBuffers::FrameSlots;++frame){
-        std::memcpy(data+b.objectStride*frame,dataToUpload.data(),static_cast<size_t>(dataSize));
+        std::memcpy(data+b.objectStride*frame,b.objectData.data(),static_cast<size_t>(dataSize));
         std::memcpy(data+b.objectStride*frame+b.boundsOffset,b.bounds.data(),sizeof(ObjectBounds)*b.bounds.size());
         std::memcpy(data+b.objectStride*frame+b.materialOffset,b.materials.data(),sizeof(ObjectMaterial)*b.materials.size());
         std::memcpy(data+b.objectStride*frame+b.lodOffset,lods.data(),sizeof(MeshLod)*lods.size());
     }
 
-    b.stateOffset=align(sizeof(DrawIndexedIndirectCommand)*3*VkDeviceSize(objectscount));
+    b.stateOffset=align(sizeof(DrawIndexedIndirectCommand)*ObjectBuffers::Groups*VkDeviceSize(objectscount));
     reserveBuffer(device,pshydevice,b.stateOffset+sizeof(uint32_t)*VkDeviceSize(objectscount),
         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         b.drawBuffer,b.drawMemory,b.drawCapacity);

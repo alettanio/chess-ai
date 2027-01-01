@@ -1,7 +1,14 @@
 // Descriptions of the rows and cards in the Details panel, and the commands of its lists.
 #include "App/UI/DetailsPanel.hpp"
+#include "App/UI/CompoundFields.hpp"
 #include "App/UI/Icons.hpp"
 #include "App/UI/PickerMenu.hpp"
+#include "App/Areas.hpp"
+#include "Core/Project.hpp"
+#include "Engine/Assets/Assets.hpp"
+#include "Engine/Materials/MaterialLibrary.hpp"
+#include "SceneEditor/Bodies.hpp"
+#include "SceneEditor/Navigation.hpp"
 #include "SceneEditor/Modifiers.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -34,6 +41,9 @@ struct FTarget {
 };
 FTarget Active() { return {TheScene().components[size_t(TheScene().active)].uid}; }
 void Wake(const Component* component) { auto& scene = TheScene(); if (component) scene.Wake(int(component - scene.components.data())); }
+int FirstBit(uint16_t bits) { for (int k = 0; k < 16; ++k) if (bits >> k & 1) return k; return 0; }
+void SaveNavigation() { if (!FNavigationConfig::Get().Save(FProject::Get().Config("Navigation.json"))) Editor().Notify("Config/Navigation.json could not be written", BPP::Slate::ENotification::Error); Editor().dirty = true; }
+void SaveProfiles() { if (!FCollisionProfiles::Get().Save(FProject::Get().Config("Physics.json"))) Editor().Notify("Config/Physics.json could not be written", BPP::Slate::ENotification::Error); }
 /** Row for one member of a component. */
 template<class F> Field Value(Kind kind, const char* label, const char* tip, FTarget target, F access) {
     auto field = Field::Make(kind, label, tip);
@@ -51,21 +61,7 @@ template<class F> Field Value(Kind kind, const char* label, const char* tip, FTa
     return field;
 }
 /** Row for an option of the settings window. */
-Field Setting(const char* name) {
-    const auto* setting = Editor().settings.Find(name);
-    if (!setting) return Field::Make(Kind::Heading, name);
-    const auto kind = setting->Type == FSetting::EType::Toggle ? Kind::Toggle : setting->Type == FSetting::EType::Number ? Kind::Number : Kind::Choice;
-    auto field = Field::Make(kind, setting->Label, setting->Description);
-    field.Range(setting->Min, setting->Max, setting->Step, setting->Digits);
-    field.Options = setting->Options;
-    field.Undo = false;
-    const std::string key = name;
-    field.Get = [key](int) { const auto* s = Editor().settings.Find(key); return s ? BppValue(s->Get()) : BppValue(); };
-    field.Set = [key](int, const BppValue& value) { if (const auto* s = Editor().settings.Find(key)) { s->Apply(value.AsFloat()); Editor().SettingsChanged(); } };
-    field.IsDefault = [key] { const auto* s = Editor().settings.Find(key); return !s || s->IsDefault(); };
-    field.Reset = [key] { if (const auto* s = Editor().settings.Find(key)) { s->Apply(s->Default); Editor().SettingsChanged(); } };
-    return field;
-}
+Field Setting(const char* name) { return Field::Setting(name); }
 Field Command(const char* label, const char* tip, const char* text, void (StudioUI::*run)()) {
     return Field::Button(label, tip, [text] { return std::string(text); }, [run] { (Editor().*run)(); });
 }
@@ -95,7 +91,118 @@ DetailsPanel::FFields DetailsPanel::ObjectFields() {
             at = end + 1;
         }
     };
-    return {tags};
+    auto folder = Field::Make(Kind::Text, "Folder", "Place in the list of objects, for example Lamps/Street");
+    folder.Get = [target](int) { const auto* c = target.Get(); return BppValue(c ? c->folder : std::string()); };
+    folder.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) { c->folder = v.AsString(); while (!c->folder.empty() && c->folder.back() == '/') c->folder.pop_back(); while (!c->folder.empty() && (c->folder[0] == '/' || c->folder[0] == '#')) c->folder.erase(0, 1); } };
+    auto locked = Field::Make(Kind::Toggle, "Locked", "Cannot be chosen or moved in the viewport. The list still selects it");
+    locked.Get = [target](int) { const auto* c = target.Get(); return BppValue(c && c->locked); };
+    locked.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) c->locked = v.AsBool(); };
+    FFields fields{tags, folder, locked};
+    // ---- Parent
+    fields.push_back(Field::Button("Parent", "The object moves together with its parent", [target] {
+        const int parent = TheScene().ParentOf(target.Index());
+        return parent < 0 ? std::string("None") : TheScene().names[size_t(parent)];
+    }, [target] {
+        std::vector<FPickerItem> items{{"None", "", Icon::Close, "", "Moves on its own"}};
+        const auto tree = TheScene().TreeOf(target.Index());
+        for (size_t i = 0; i < TheScene().names.size(); ++i) if (std::find(tree.begin(), tree.end(), int(i)) == tree.end()) items.push_back({TheScene().names[i], TheScene().names[i], Icon::Cube, "Objects", {}});
+        Editor().OpenPicker("Parent", std::move(items), [target](const std::string& name) { if (target.Index() < 0) return; TheScene().Checkpoint(); TheScene().SetParent(target.Index(), name.empty() ? -1 : TheScene().Find(name)); Editor().dirty = true; });
+    }));
+    // ---- Bones
+    const auto bones = [target] { const auto* c = target.Get(); return c && !c->animation.skeleton.empty(); };
+    const auto assets = [target, bones](const char* label, const char* tip, EAssetType type, std::string FAnimationSettings::* member) {
+        return Field::Button(label, tip, [target, member] { const auto* c = target.Get(); return c && !(c->animation.*member).empty() ? c->animation.*member : std::string("None"); }, [=] {
+            std::vector<FPickerItem> items{{"None", "", Icon::Close, "", {}}};
+            for (const auto& item : FAssets::Get().List(type, true)) items.push_back({item.Name, item.Name, Icon::Play, AssetTypeName(type), item.File});
+            Editor().OpenPicker(label, std::move(items), [target, member](const std::string& chosen) { if (target.Index() < 0) return; Editor().BeginChange(); target.Get()->animation.*member = chosen; Editor().dirty = true; });
+        }).When(bones);
+    };
+    fields.push_back(Field::Heading("Animation").When(bones));
+    fields.push_back(assets("Graph", "Animation graph with state machines. None plays the clip", EAssetType::AnimationGraph, &FAnimationSettings::graph));
+    fields.push_back(assets("Clip", "Played when there is no graph. Clips of other characters fit as well", EAssetType::Animation, &FAnimationSettings::clip));
+    {
+        auto speed = Field::Make(Kind::Number, "Speed", "Of the clip");
+        speed.Range(-10, 10, .05, 2);
+        speed.Get = [target](int) { const auto* c = target.Get(); return BppValue(c ? c->animation.speed : 1.f); };
+        speed.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) c->animation.speed = float(v.AsFloat()); };
+        speed.Default(glm::vec3(1)).When(bones);
+        fields.push_back(std::move(speed));
+        const auto option = [target, bones](const char* label, const char* tip, bool FAnimationSettings::* member, bool usual) {
+            auto f = Field::Make(Kind::Toggle, label, tip);
+            f.Get = [=](int) { const auto* c = target.Get(); return BppValue(c && c->animation.*member); };
+            f.Set = [=](int, const BppValue& v) { if (auto* c = target.Get()) c->animation.*member = v.AsBool(); };
+            f.Default(glm::vec3(usual ? 1.f : 0.f)).When(bones);
+            return f;
+        };
+        fields.push_back(option("Moves", "Off stops the character", &FAnimationSettings::playing, true));
+        fields.push_back(option("Repeat", "The clip begins again", &FAnimationSettings::loop, true));
+        fields.push_back(option("Root motion", "Clips that contain a way move the object during a game", &FAnimationSettings::rootMotion, true));
+        fields.push_back(option("Always exact", "Also calculate every frame when it is far away or outside of the picture", &FAnimationSettings::everywhere, false));
+        fields.push_back(Field::Button("Editor", "Open the animation editor", [] { return std::string("Edit animation"); }, [target] { if (const auto* c = target.Get()) Editor().Areas().OpenAnimation(!c->animation.graph.empty() ? c->animation.graph : c->animation.clip); }).When(bones));
+    }
+    for (const auto& name : TheScene().MorphsOf(target.Index())) {
+        auto f = Field::Make(Kind::Number, name, "Morph target. It is added to the animation");
+        f.Range(-1, 1, .01, 2);
+        f.Get = [target, name](int) { const auto* c = target.Get(); if (c) for (const auto& m : c->animation.morphs) if (m.first == name) return BppValue(m.second); return BppValue(0.f); };
+        f.Set = [target, name](int, const BppValue& v) { auto* c = target.Get(); if (!c) return; auto& all = c->animation.morphs; all.erase(std::remove_if(all.begin(), all.end(), [&](const auto& m) { return m.first == name; }), all.end()); if (v.AsFloat() != 0) all.emplace_back(name, float(v.AsFloat())); };
+        fields.push_back(std::move(f.Default(glm::vec3(0))));
+    }
+    // Something in a hand
+    const auto carried = [target] { const int i = target.Index(), parent = i < 0 ? -1 : TheScene().ParentOf(i); return parent >= 0 && TheScene().AnimatedBy(parent) >= 0 && !TheScene().objects[size_t(i)].skin; };
+    fields.push_back(Field::Button("Bone", "The object follows this bone of its parent, for example a sword in a hand", [target] { const auto* c = target.Get(); return c && !c->bone.empty() ? c->bone : std::string("None"); }, [target] {
+        std::vector<FPickerItem> items{{"None", "", Icon::Close, "", {}}};
+        const int parent = TheScene().ParentOf(target.Index());
+        const auto* player = TheScene().PlayerOf(parent);
+        if (player && player->Skeleton()) for (const auto& b : player->Skeleton()->Bones) items.push_back({b.Name, b.Name, Icon::List, "Bones", {}});
+        Editor().OpenPicker("Bone", std::move(items), [target](const std::string& bone) { const int i = target.Index(); if (i < 0) return; Editor().BeginChange(); TheScene().AttachToBone(i, TheScene().ParentOf(i), bone); Editor().dirty = true; });
+    }).When(carried));
+    // ---- Navigation
+    {
+        const auto role = [target](std::initializer_list<ENavRole> roles) { return [target, all = std::vector<ENavRole>(roles)] { const auto* c = target.Get(); return c && std::find(all.begin(), all.end(), c->navigation.role) != all.end(); }; };
+        fields.push_back(Field::Heading("Navigation"));
+        auto what = Field::Make(Kind::Choice, "Role", "Part of the object in the ground for characters without a player. Automatic takes Static colliders");
+        what.Options = {"Automatic", "Not at all", "Always ground", "Kind of ground", "Limit of the mesh", "Jump or ladder"};
+        what.Get = [target](int) { const auto* c = target.Get(); return BppValue(c ? int(c->navigation.role) : 0); };
+        what.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) { c->navigation.role = ENavRole(std::clamp(int(v.AsInt()), 0, 5)); if (c->navigation.role == ENavRole::Area && c->navigation.area.empty()) c->navigation.area = "Blocked"; if (c->navigation.role > ENavRole::Obstacle) Editor().Notify("The place and the size of the object count. Alt+N shows the mesh", Slate::ENotification::Info); } };
+        what.Default(glm::vec3(0));
+        fields.push_back(std::move(what));
+        auto area = Field::Make(Kind::Choice, "Area", "Kinds of ground have costs on the Scene tab. Blocked makes a hole");
+        for (const auto& a : FNavigationConfig::Get().Areas) area.Options.push_back(a.Name);
+        area.Get = [target](int) { const auto* c = target.Get(); return BppValue(int(FNavigationConfig::Get().Find(c ? c->navigation.area : ""))); };
+        area.Set = [target](int, const BppValue& v) { auto* c = target.Get(); const auto& all = FNavigationConfig::Get().Areas; if (c && size_t(v.AsInt()) < all.size()) c->navigation.area = all[size_t(v.AsInt())].Name; };
+        fields.push_back(std::move(area.When(role({ENavRole::Area, ENavRole::Link}))));
+        const auto link = role({ENavRole::Link});
+        auto to = Field::Make(Kind::Vector, "Other end", "Relative to the object and its rotation");
+        to.Range(-1000, 1000, .1, 2);
+        to.Get = [target](int i) { const auto* c = target.Get(); return BppValue(c ? c->navigation.to[i] : 0.f); };
+        to.Set = [target](int i, const BppValue& v) { if (auto* c = target.Get()) c->navigation.to[i] = float(v.AsFloat()); };
+        fields.push_back(std::move(to.When(link)));
+        for (const auto& [label, member, low, tip] : {std::tuple<const char*, float FNavRole::*, double, const char*>{"Width", &FNavRole::width, .1, "How far from both ends the way can begin"}, {"Cost", &FNavRole::cost, .01, "2 makes it as expensive as twice its length"}}) {
+            auto f = Field::Make(Kind::Number, label, tip);
+            f.Range(low, 100, .05, 2);
+            f.Get = [target, m = member](int) { const auto* c = target.Get(); return BppValue(c ? c->navigation.*m : 0.f); };
+            f.Set = [target, m = member](int, const BppValue& v) { if (auto* c = target.Get()) c->navigation.*m = float(v.AsFloat()); };
+            fields.push_back(std::move(f.When(link)));
+        }
+        auto both = Field::Make(Kind::Toggle, "Both ways", "Off only leads from the object to the other end");
+        both.Get = [target](int) { const auto* c = target.Get(); return BppValue(c && c->navigation.bothWays); };
+        both.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) c->navigation.bothWays = v.AsBool(); };
+        fields.push_back(std::move(both.When(link)));
+    }
+    // ---- Prefab
+    const auto linked = [target] { const auto* c = target.Get(); return c && !c->prefab.asset.empty(); };
+    fields.push_back(Field::Info("Prefab", [target] { const auto* c = target.Get(); return c ? c->prefab.asset : std::string(); }, "The object belongs to an instance of this asset").When(linked));
+    fields.push_back(Field::Info("Changes", [target] {
+        const auto changes = TheScene().PrefabOverrides(target.Index());
+        std::string text;
+        for (const auto& [name, unused] : changes.Items()) text += (text.empty() ? "" : ", ") + name;
+        return text.empty() ? std::string("none") : text;
+    }, "What differs from the prefab").When(linked));
+    fields.push_back(Command("", "Open the prefab in a scene of its own", "Edit prefab", &StudioUI::EditPrefab).When(linked));
+    fields.push_back(Command("", "Write the changes of this instance into the prefab. All other instances get them", "Apply to prefab", &StudioUI::ApplyPrefab).When(linked));
+    fields.push_back(Command("", "Take the values of the prefab again", "Revert changes", &StudioUI::RevertPrefab).When(linked));
+    fields.push_back(Command("", "The objects lose their connection to the prefab", "Unpack", &StudioUI::UnpackPrefab).When(linked));
+    return fields;
 }
 DetailsPanel::FFields DetailsPanel::MeshFields() {
     const auto target = Active();
@@ -236,16 +343,256 @@ DetailsPanel::FFields DetailsPanel::MaterialFields() {
         field.Default(glm::vec3(1));
         return field;
     };
-    return {Field::Heading("Surface"),
+    // A picture for a part of the surface, with the channel that contains it.
+    const auto map = [target](EMaterialMap which, const char* label, const char* tip) {
+        const auto name = [=] { const int i = target.Index(); return i < 0 ? std::string() : FAssets::Get().MapName(TheScene().objects[size_t(i)].material, which); };
+        return Field::Button(label, tip, [name] {
+            const auto text = name();
+            const auto mark = text.rfind('#');
+            return text.empty() ? std::string("None") : mark == std::string::npos ? text : text.substr(0, mark) + " (" + "RGBA"[std::clamp(text[mark + 1] - '0', 0, 3)] + ")";
+        }, [=] {
+            std::vector<FPickerItem> items{{"None", "", Icon::Close, "", "No picture"}};
+            for (const auto& item : FAssets::Get().List(EAssetType::Texture, true)) {
+                items.push_back({item.Name, item.Name, Icon::Texture, "Pictures", item.File});
+                if (which == EMaterialMap::Normal || which == EMaterialMap::Emissive) continue;
+                // Several maps often share the channels of one picture.
+                for (int channel = 1; channel < 4; ++channel) items.push_back({item.Name + (channel == 1 ? "  green" : channel == 2 ? "  blue" : "  opacity"), item.Name + "#" + std::to_string(channel), Icon::Texture, "One channel", item.File});
+            }
+            Editor().OpenPicker(label, std::move(items), [=](const std::string& chosen) {
+                const int i = target.Index();
+                if (i < 0) return;
+                Editor().BeginChange();
+                if (!TheScene().SetMaterialMap(i, which, chosen)) Editor().Notify("This picture cannot be used", BPP::Slate::ENotification::Error);
+                Editor().dirty = true;
+            });
+        });
+    };
+    const auto has = [target](EMaterialMap which) { return [=] { const int i = target.Index(); return i >= 0 && TheScene().objects[size_t(i)].material.HasMap(which); }; };
+    const auto flagSet = [target](uint32_t bit) { return [=] { const int i = target.Index(); return i >= 0 && (TheScene().objects[size_t(i)].material.flags & bit) != 0; }; };
+    const auto option = [target](const char* label, const char* tip, uint32_t bit) {
+        auto field = Field::Make(Kind::Toggle, label, tip);
+        field.Get = [=](int) { const int i = target.Index(); return i < 0 ? BppValue() : BppValue((TheScene().objects[size_t(i)].material.flags & bit) != 0); };
+        field.Set = [=](int, const BppValue& value) { const int i = target.Index(); if (i < 0) return; auto material = TheScene().objects[size_t(i)].material; material.flags = value.AsBool() ? material.flags | bit : material.flags & ~bit; TheScene().SetMaterial(i, material); };
+        field.Default(glm::vec3(0));
+        return field;
+    };
+    auto glow = Field::Make(Kind::Vector, "Glow color", "Red, green and blue of the emission");
+    glow.Range(0, 1, .01, 2);
+    glow.Get = [target](int part) { const int i = target.Index(); return i < 0 ? BppValue() : BppValue(TheScene().objects[size_t(i)].material.glow[part]); };
+    glow.Set = [target](int part, const BppValue& value) { const int i = target.Index(); if (i < 0) return; auto material = TheScene().objects[size_t(i)].material; material.glow[part] = float(value.AsFloat()); TheScene().SetMaterial(i, material); };
+    glow.Default(glm::vec3(1)).When([target] { const int i = target.Index(); return i >= 0 && TheScene().objects[size_t(i)].material.emission > 0; });
+    auto asset = Field::Button("Material", "The object follows this asset until one of its values is changed here", [target] {
+        const int i = target.Index();
+        return i < 0 || TheScene().components[size_t(i)].material.empty() ? std::string("Own values") : TheScene().components[size_t(i)].material;
+    }, [target] {
+        std::vector<FPickerItem> items;
+        for (const auto& item : FAssets::Get().List(EAssetType::Material, true)) items.push_back({item.Name, item.Name, Icon::Material, "Materials", item.File});
+        if (items.empty()) { Editor().Notify("The project has no materials yet. Save this one with the button below", BPP::Slate::ENotification::Info); return; }
+        Editor().OpenPicker("Material", std::move(items), [target](const std::string& chosen) { const int i = target.Index(); if (i < 0) return; Editor().BeginChange(); TheScene().ApplyMaterial(i, chosen); Editor().dirty = true; });
+    });
+    const auto nodes = Field::Button("Nodes", "Open the material editor", [target] { const int i = target.Index(); return std::string(i >= 0 && TheScene().objects[size_t(i)].material.graph ? "Edit nodes" : "Make of nodes"); }, [target] {
+        const int i = target.Index();
+        if (i < 0) return;
+        // Without an asset there is nothing that could keep the nodes.
+        if (TheScene().components[size_t(i)].material.empty()) Editor().SaveMaterialAsAsset();
+        Editor().Areas().OpenMaterial(TheScene().components[size_t(i)].material);
+    });
+    // A material made of nodes only offers its parameters. Everything else comes from its nodes.
+    if (const int index = target.Index(); index >= 0 && TheScene().objects[size_t(index)].material.graph) {
+        FFields fields{asset, nodes, Field::Heading("Parameters of this object")};
+        const auto* parameters = FMaterialLibrary::Get().ParametersOf(TheScene().objects[size_t(index)].material.graph);
+        for (const auto& p : parameters ? *parameters : std::vector<FMaterialParameter>()) {
+            if (!p.Shown) continue;
+            const auto name = p.Name;
+            const auto value = [target, name] { const int i = target.Index(); return i < 0 ? FJson() : TheScene().GetMaterialParameter(i, name); };
+            const auto own = [target, name] { const auto* c = target.Get(); return c && c->parameters.Has(name); };
+            const auto reset = [target, name] { const int i = target.Index(); if (i >= 0) TheScene().SetMaterialParameter(i, name, {}); };
+            if (p.Kind == FMaterialParameter::EKind::Texture) {
+                fields.push_back(Field::Button(name, "Picture of this object alone", [value] { const auto text = value().AsString(); return text.empty() ? std::string("None") : text; }, [target, name] {
+                    std::vector<FPickerItem> items{{"From the material", "", Icon::Close, "", {}}};
+                    for (const auto& item : FAssets::Get().List(EAssetType::Texture, true)) items.push_back({item.Name, item.Name, Icon::Texture, "Pictures", item.File});
+                    Editor().OpenPicker(name, std::move(items), [target, name](const std::string& chosen) { const int i = target.Index(); if (i < 0) return; Editor().BeginChange(); TheScene().SetMaterialParameter(i, name, chosen.empty() ? FJson() : FJson(chosen)); Editor().dirty = true; });
+                }));
+                continue;
+            }
+            const bool scalar = p.Kind == FMaterialParameter::EKind::Scalar;
+            auto field = Field::Make(scalar ? Kind::Number : Kind::Vector, name, "Only this object gets the value");
+            field.Range(-10000, 10000, .01, 3);
+            field.Get = [value, scalar](int part) { const auto v = value(); return BppValue(scalar ? v.AsNumber() : v[size_t(part)].AsNumber()); };
+            field.Set = [target, name, value, scalar](int part, const BppValue& number) {
+                const int i = target.Index();
+                if (i < 0) return;
+                if (scalar) { TheScene().SetMaterialParameter(i, name, number.AsFloat()); return; }
+                const auto old = value();
+                auto all = FJson::Array();
+                for (int k = 0; k < 4; ++k) all.Add(k == part ? double(number.AsFloat()) : old[size_t(k)].AsNumber());
+                TheScene().SetMaterialParameter(i, name, all);
+            };
+            field.IsDefault = [own] { return !own(); };
+            field.Reset = reset;
+            fields.push_back(std::move(field));
+        }
+        if (fields.size() == 3) fields.push_back(Field::Info("None", [] { return std::string("Its nodes have no parameters"); }));
+        fields.push_back(Field::Heading("Shadows"));
+        const auto shadow = [target](const char* label, const char* tip, uint32_t bit) {
+            auto field = Field::Make(Kind::Toggle, label, tip);
+            field.Get = [=](int) { const int i = target.Index(); return i < 0 ? BppValue() : BppValue((TheScene().objects[size_t(i)].material.flags & bit) == 0); };
+            field.Set = [=](int, const BppValue& v) { const int i = target.Index(); if (i < 0) return; auto material = TheScene().objects[size_t(i)].material; material.flags = v.AsBool() ? material.flags & ~bit : material.flags | bit; TheScene().SetMaterial(i, material); };
+            field.Default(glm::vec3(1));
+            return field;
+        };
+        fields.push_back(shadow("Casts shadows", "The object darkens others", MaterialNoShadow));
+        fields.push_back(shadow("Receives shadows", "Others darken the object", MaterialReceivesNoShadow));
+        return fields;
+    }
+    return {asset, nodes, Field::Button("New asset", "Save these values as a new material", [] { return std::string("Save as material"); }, [] { Editor().SaveMaterialAsAsset(); }),
+        Field::Button("Change asset", "Write these values into a material that exists. Every object that follows it changes as well", [] { return std::string("Save into"); }, [] {
+            std::vector<FPickerItem> items;
+            for (const auto& item : FAssets::Get().List(EAssetType::Material)) items.push_back({item.Name, item.Name, Icon::Material, "Materials", item.File});
+            if (items.empty()) { Editor().Notify("The project has no materials yet", BPP::Slate::ENotification::Info); return; }
+            Editor().OpenPicker("Save into", std::move(items), [](const std::string& name) { Editor().SaveMaterialInto(name); });
+        }),
+        Field::Heading("Surface"),
         number("Roughness", "0 is polished, 1 has no highlight", [](ObjectMaterial& m) -> float& { return m.roughness; }, 0, 1, .01, 2, 1),
         number("Metallic", "Metal reflects in its own color", [](ObjectMaterial& m) -> float& { return m.metallic; }, 0, 1, .01, 2, 0),
-        number("Emission", "Glows without a lamp", [](ObjectMaterial& m) -> float& { return m.emission; }, 0, 20, .05, 2, 0),
+        number("Specular", "Mirroring of everything that is no metal. 0.5 is right for most materials", [](ObjectMaterial& m) -> float& { return m.specular; }, 0, 1, .01, 2, .5f),
+        number("Clear coat", "A thin layer of varnish, for example on a car", [](ObjectMaterial& m) -> float& { return m.clearCoat; }, 0, 1, .01, 2, 0),
+        number("Coat roughness", "0 is polished varnish", [](ObjectMaterial& m) -> float& { return m.clearCoatRoughness; }, 0, 1, .01, 2, .1f).When([target] { const int i = target.Index(); return i >= 0 && TheScene().objects[size_t(i)].material.clearCoat > 0; }),
+        number("Emission", "Glows without a lamp", [](ObjectMaterial& m) -> float& { return m.emission; }, 0, 100, .05, 2, 0), glow,
+        Field::Heading("Transparency"),
         number("Opacity", "Below 1 the object is transparent", [](ObjectMaterial& m) -> float& { return m.color.a; }, 0, 1, .01, 2, 1),
+        option("Holes", "Pixels of the picture with little opacity are not drawn at all, for example around a leaf", MaterialMasked),
+        number("Hole limit", "Less opacity than this is a hole", [](ObjectMaterial& m) -> float& { return m.alphaCut; }, 0, 1, .01, 2, .5f).When(flagSet(MaterialMasked)),
+        option("Two sides", "The back of the surface is visible as well", MaterialTwoSided),
+        Field::Heading("Maps"),
+        map(EMaterialMap::Normal, "Normal", "Small bumps without more triangles"),
+        number("Bump strength", "Of the normal map", [](ObjectMaterial& m) -> float& { return m.normalStrength; }, 0, 4, .05, 2, 1).When(has(EMaterialMap::Normal)),
+        option("DirectX normals", "Turn it on when bumps look like dents", MaterialFlipGreen).When(has(EMaterialMap::Normal)),
+        map(EMaterialMap::Roughness, "Roughness", "Multiplied with the number above"), map(EMaterialMap::Metallic, "Metallic", "Multiplied with the number above, so set that to 1"),
+        map(EMaterialMap::Occlusion, "Occlusion", "Dark gaps that receive less light from the surroundings"),
+        number("Occlusion strength", "0 ignores the map", [](ObjectMaterial& m) -> float& { return m.occlusionStrength; }, 0, 1, .05, 2, 1).When(has(EMaterialMap::Occlusion)),
+        map(EMaterialMap::Height, "Height", "White is high. The surface gets real depth"),
+        number("Depth", "As a part of one repeat of the texture", [](ObjectMaterial& m) -> float& { return m.height; }, 0, .3, .005, 3, .04f).When(has(EMaterialMap::Height)),
+        map(EMaterialMap::Emissive, "Glow", "Where the surface glows. Needs an emission above 0"), map(EMaterialMap::Opacity, "Opacity", "White is solid"),
         Field::Heading("Texture"),
         number("Repeat U", "How often the texture repeats", [](ObjectMaterial& m) -> float& { return m.tiling.x; }, -100, 100, .1, 2, 1), number("Repeat V", "How often the texture repeats", [](ObjectMaterial& m) -> float& { return m.tiling.y; }, -100, 100, .1, 2, 1),
         number("Offset U", "Moves the texture", [](ObjectMaterial& m) -> float& { return m.offset.x; }, -100, 100, .01, 2, 0), number("Offset V", "Moves the texture", [](ObjectMaterial& m) -> float& { return m.offset.y; }, -100, 100, .01, 2, 0),
         Field::Heading("Shadows"), flag("Cast", "The object keeps the light of the sun from others", MaterialNoShadow), flag("Receive", "Shadows of other objects are visible on it", MaterialReceivesNoShadow)};
 }
+namespace {
+/** Rows for every value of a look, in groups. */
+void AddLookFields(std::vector<Field>& fields, std::function<FPostProcess*()> look) {
+    static const struct { const char *name, *label, *tip; } presets[]{{"Neutral", "Neutral", "No effects"}, {"Realistic", "Realistic", "Sky light, soft shadows, occlusion and reflections"}, {"Cinematic", "Cinematic", "Warm colors, glow, grain and dark corners"},
+        {"Night", "Night", "Dark and cold with strong glow"}, {"Dream", "Dream", "Soft and colorful"}, {"OldFilm", "Old film", "Black and white with grain"}};
+    fields.push_back(Field::Button("Ready looks", "Replaces all values below", [] { return std::string("Choose a look"); }, [look] {
+        std::vector<FPickerItem> items;
+        for (const auto& p : presets) items.push_back({p.label, p.name, Icon::Texture, "Looks", p.tip});
+        Editor().OpenPicker("Look", std::move(items), [look](const std::string& name) { if (auto* target = look()) { Editor().BeginChange(); PostPreset(name, *target); Editor().dirty = true; } });
+    }));
+    const FPostProcess usual;
+    const char* group = "";
+    for (const auto& f : PostFields()) {
+        if (std::string(group) != f.Group) fields.push_back(Field::Heading(group = f.Group));
+        const bool toggle = f.Choices.size() == 2;
+        auto field = Field::Make(toggle ? Kind::Toggle : !f.Choices.empty() ? Kind::Choice : f.Parts == 3 ? Kind::Vector : Kind::Number, f.Label, f.Tooltip);
+        for (const auto* text : f.Choices) field.Options.push_back(text);
+        field.Range(f.Low, f.High, f.Step, f.Digits);
+        field.Get = [look, &f, toggle](int part) { const auto* p = look(); return !p ? BppValue() : toggle ? BppValue(f.Of(*p) > .5f) : f.Choices.empty() ? BppValue(f.Of(*p, part)) : BppValue(int(f.Of(*p) + .5f)); };
+        field.Set = [look, &f, toggle](int part, const BppValue& value) { if (auto* p = look()) f.Of(*p, part) = toggle ? (value.AsBool() ? 1.f : 0.f) : f.Choices.empty() ? float(value.AsFloat()) : float(value.AsInt()); Editor().dirty = true; };
+        field.Default(f.Parts == 3 ? glm::vec3(f.Of(usual, 0), f.Of(usual, 1), f.Of(usual, 2)) : glm::vec3(f.Of(usual)));
+        // Rows that need another value first appear with it.
+        const auto needs = [&](float FPostProcess::* member) { field.When([look, member] { const auto* p = look(); return p && p->*member > 0; }); };
+        const std::string name = f.Name;
+        if (name == "OcclusionRadius") needs(&FPostProcess::AmbientOcclusion);
+        else if (name == "FogDistance" || name == "FogScattering") needs(&FPostProcess::VolumetricFog);
+        else if (name == "MinExposure" || name == "MaxExposure" || name == "ExposureSpeed" || name == "MiddleGray") needs(&FPostProcess::AutoExposure);
+        else if (name == "FocusRange" || name == "FocusBlur") needs(&FPostProcess::FocusDistance);
+        else if (name == "BloomThreshold" || name == "BloomSize") field.When([look] { const auto* p = look(); return p && (p->Bloom > 0 || p->LensFlare > 0); });
+        fields.push_back(std::move(field));
+    }
+}
+}
+DetailsPanel::FFields DetailsPanel::LookFields() {
+    FFields fields;
+    AddLookFields(fields, [] { return &TheScene().environment.look; });
+    const auto waiting = Field::Info("Probes", [] { const auto& e = Editor().engine; return std::to_string(e.probes.size() - e.NumProbesWaiting()) + " of " + std::to_string(e.probes.size()) + " ready"; }, "Reflection probes that took their picture");
+    fields.push_back(Field::Heading("Surroundings"));
+    fields.push_back(Field::Button("Picture", "Import a .hdr file to light the scene with real surroundings", [] { const auto& name = TheScene().environment.picture; return name.empty() ? std::string("Painted sky") : name; }, [] {
+        std::vector<FPickerItem> items{{"Painted sky", "", Icon::Close, "", "The colors of the Scene tab"}};
+        for (const auto& item : FAssets::Get().List(EAssetType::Texture, true)) items.push_back({item.Name, item.Name, Icon::Texture, "Pictures", item.File});
+        Editor().OpenPicker("Surroundings", std::move(items), [](const std::string& name) {
+            Editor().BeginChange();
+            auto& e = TheScene().environment;
+            e.picture = name;
+            if (!name.empty() && e.look.SkyLight <= 0) e.look.SkyLight = 1;
+            Editor().dirty = true;
+        });
+    }));
+    auto turn = Field::Make(Kind::Number, "Turn", "Of the picture in degrees");
+    turn.Range(-360, 360, 1, 1);
+    turn.Get = [](int) { return BppValue(TheScene().environment.pictureTurn); };
+    turn.Set = [](int, const BppValue& value) { TheScene().environment.pictureTurn = float(value.AsFloat()); };
+    turn.Default(glm::vec3(0)).When([] { return !TheScene().environment.picture.empty(); });
+    fields.push_back(turn);
+    fields.push_back(waiting);
+    fields.push_back(Field::Button("Refresh", "All probes take their pictures again, for example after a lamp was changed", [] { return std::string("Update probes"); }, [] { Editor().engine.RefreshProbes(); }));
+    return fields;
+}
+DetailsPanel::FFields DetailsPanel::LightFields() {
+    const auto target = Active();
+    const auto lamp = [target]() -> FLampSettings* { const int i = target.Index(); return i < 0 ? nullptr : &TheScene().components[size_t(i)].lamp; };
+    const FLampSettings usual;
+    const auto number = [&](const char* label, const char* tip, float FLampSettings::* member, double low, double high, double step, int digits) {
+        auto field = Field::Make(Kind::Number, label, tip);
+        field.Range(low, high, step, digits);
+        field.Get = [=](int) { const auto* l = lamp(); return l ? BppValue(l->*member) : BppValue(); };
+        field.Set = [=](int, const BppValue& value) { if (auto* l = lamp()) l->*member = float(value.AsFloat()); Editor().dirty = true; };
+        field.Default(glm::vec3(usual.*member));
+        return field;
+    };
+    const auto toggle = [&](const char* label, const char* tip, bool FLampSettings::* member) {
+        auto field = Field::Make(Kind::Toggle, label, tip);
+        field.Get = [=](int) { const auto* l = lamp(); return l ? BppValue(l->*member) : BppValue(); };
+        field.Set = [=](int, const BppValue& value) { if (auto* l = lamp()) l->*member = value.AsBool(); Editor().dirty = true; };
+        field.Default(glm::vec3(0));
+        return field;
+    };
+    auto kind = Field::Make(Kind::Choice, "Kind", "Spot and area lamps shine down until they are rotated");
+    kind.Options = {"Point: all directions", "Spot: a cone", "Area: a rectangle", "Reflection probe", "Look volume"};
+    kind.Get = [=](int) { const auto* l = lamp(); return l ? BppValue(int(l->type)) : BppValue(); };
+    kind.Set = [=](int, const BppValue& value) { if (auto* l = lamp()) l->type = ELightType(std::clamp(int(value.AsInt()), 0, 4)); Editor().dirty = true; };
+    kind.Default(glm::vec3(0));
+    FFields fields{kind};
+    const auto* now = lamp();
+    const auto type = now ? now->type : ELightType::Point;
+    if (type >= ELightType::Probe) {
+        auto box = Field::Make(Kind::Vector, "Half size", "From the middle to each side of the box");
+        box.Range(.01, 10000, .05, 2);
+        box.Get = [=](int part) { const auto* l = lamp(); return l ? BppValue(l->box[part]) : BppValue(); };
+        box.Set = [=](int part, const BppValue& value) { if (auto* l = lamp()) l->box[part] = std::max(.01f, float(value.AsFloat())); Editor().dirty = true; };
+        box.Default(usual.box);
+        fields.push_back(box);
+        fields.push_back(number("Transition", "Distance over which it begins", &FLampSettings::fade, 0, 1000, .05, 2));
+        if (type == ELightType::Probe) fields.push_back(Field::Button("Picture", "Take the picture again after something was changed", [] { return std::string("Update probes"); }, [] { Editor().engine.RefreshProbes(); }));
+        else AddLookFields(fields, [lamp] { auto* l = lamp(); return l ? &l->look : nullptr; });
+        return fields;
+    }
+    if (type == ELightType::Spot) { fields.push_back(number("Full light", "Half angle of the bright middle in degrees", &FLampSettings::inner, 0, 85, .5, 1)); fields.push_back(number("Cone", "Half angle where the light ends", &FLampSettings::outer, 1, 85, .5, 1)); }
+    if (type == ELightType::Area) { fields.push_back(number("Width", "Of the bright rectangle", &FLampSettings::width, .01, 1000, .05, 2)); fields.push_back(number("Height", "Of the bright rectangle", &FLampSettings::height, .01, 1000, .05, 2)); }
+    fields.push_back(Field::Heading("Shadows"));
+    fields.push_back(toggle("Shadows", "Only drawn again when something in the light moves", &FLampSettings::shadows));
+    fields.push_back(number("Size of the source", "Shadows become softer with the distance to what covers the lamp", &FLampSettings::softness, 0, 10, .01, 2).When([lamp] { const auto* l = lamp(); return l && l->shadows; }));
+    fields.push_back(toggle("Contact shadows", "Small shadows where things touch. The Look tab sets their length", &FLampSettings::contact));
+    fields.push_back(Field::Heading("More"));
+    fields.push_back(number("Light in fog", "Strength in volumetric fog", &FLampSettings::fog, 0, 100, .05, 2));
+    if (type != ELightType::Area) fields.push_back(Field::Button("Picture", "Colors the light, like a slide in a projector", [lamp] { const auto* l = lamp(); return !l || l->picture.empty() ? std::string("None") : l->picture; }, [lamp] {
+        std::vector<FPickerItem> items{{"None", "", Icon::Close, "", "White light"}};
+        for (const auto& item : FAssets::Get().List(EAssetType::Texture, true)) items.push_back({item.Name, item.Name, Icon::Texture, "Pictures", item.File});
+        Editor().OpenPicker("Picture of the light", std::move(items), [lamp](const std::string& name) { if (auto* l = lamp()) { Editor().BeginChange(); l->picture = name; Editor().dirty = true; } });
+    }));
+    return fields;
+}
+
 DetailsPanel::FFields DetailsPanel::CameraFields() {
     const auto target = Active();
     auto fov = Value(Kind::Number, "Field of view", "Vertical angle in degrees", target, [](Component& c, int) -> float& { return c.fov; });
@@ -274,6 +621,21 @@ DetailsPanel::FFields DetailsPanel::SceneFields() {
     gravity.Default({0, -9.81f, 0});
     const auto number = [](const char* label, auto count) { return Field::Info(label, [count] { return Count(size_t(count())); }); };
     const auto show = [] { Editor().dirty = true; };
+    const auto part2 = [](const char* label, const char* tip, float FPartition::* member, double low, double high, double step) {
+        auto f = Field::Make(Kind::Number, label, tip);
+        f.Range(low, high, step, 2);
+        f.Get = [member](int) { return BppValue(TheScene().partition.*member); };
+        f.Set = [member](int, const BppValue& v) { auto& p = TheScene().partition; p.*member = float(v.AsFloat()); p.Unload = std::max(p.Unload, p.Load); };
+        return f.Default(glm::vec3(FPartition().*member));
+    };
+    const auto agent = [](const char* label, const char* tip, float FNavSettings::* member, double low, double high, double step) {
+        auto f = Field::Make(Kind::Number, label, tip);
+        f.Range(low, high, step, 2);
+        f.Undo = false;
+        f.Get = [member](int) { return BppValue(FNavigationConfig::Get().Agent.*member); };
+        f.Set = [member](int, const BppValue& v) { FNavigationConfig::Get().Agent.*member = float(v.AsFloat()); SaveNavigation(); };
+        return f.Default(glm::vec3(FNavSettings().*member));
+    };
     const FEnvironment initial;
     const auto part = [=](const char* label, const char* tip, float FEnvironment::* member, double low, double high, double step, int digits) {
         auto field = Field::Make(Kind::Number, label, tip);
@@ -309,10 +671,44 @@ DetailsPanel::FFields DetailsPanel::SceneFields() {
         color("Fog color", "Red, green and blue", &FEnvironment::fogColor).When(fog),
         part("Falloff", "How fast it becomes thinner with the height. 0 is the same everywhere", &FEnvironment::fogFalloff, 0, 10, .01, 2).When(fog), part("From height", "Up to here it has its full density", &FEnvironment::fogHeight, -1000, 1000, .1, 1).When(fog),
         Field::Heading("Image"), Setting("Rendering.Ambient"), Setting("Rendering.Exposure"), Setting("Rendering.SoftHighlights"),
+        Field::Heading("Large world"), Field::Info("Cells", [] { const auto& p = TheScene().partition; int count = 0; for (const auto& c : p.Cells) count += c.objects; return p.Cells.empty() ? std::string("None") : std::to_string(p.Cells.size()) + " with " + std::to_string(count) + " objects"; }, "Each cell is a prefab. Only those near the player are loaded"),
+        part2("Size of a cell", "Used when the level is divided", &FPartition::Cell, 1, 100000, 8), part2("Load at", "Distance from the player to a cell", &FPartition::Load, 0, 100000, 8), part2("Remove at", "A little farther, so cells do not come and go", &FPartition::Unload, 0, 100000, 8),
+        part2("Simple models to", "Cells that are not loaded show a simple model up to here. 0 has none", &FPartition::Distant, 0, 1000000, 50), part2("Their detail", "Part of the triangles that is kept", &FPartition::Detail, .01, 1, .01), part2("Time per frame", "Milliseconds for new objects", &FPartition::Budget, .1, 50, .5),
+        part2("Move the middle at", "Far from the middle numbers become inexact. At this distance the world moves back. 0 is never", &FPartition::Rebase, 0, 1000000, 500),
+        Command("Divide", "Objects with the tag Always, landscapes, paths and cameras stay in the level", "Make cells", &StudioUI::SplitWorld), Command("Join", "For changes of the whole level", "Back into the level", &StudioUI::JoinWorld),
+        Field::Heading("Navigation mesh"), Command("Visible", "Ground for characters without a player. Every Static collider counts  (Alt+N)", "Show or hide", &StudioUI::ToggleNavigation),
+        agent("Radius", "Of a character. The mesh keeps this distance to walls", &FNavSettings::Radius, .05, 20, .05), agent("Height", "Lower passages are closed", &FNavSettings::Height, .1, 50, .05),
+        agent("Highest step", "Stairs and edges that can be walked up", &FNavSettings::MaxStep, .01, 10, .05), agent("Steepest slope", "In degrees", &FNavSettings::MaxSlope, 1, 89, 1), agent("Cell", "Smaller cells follow walls closer and need more time", &FNavSettings::CellSize, .05, 4, .05),
         Field::Heading("Contents"), number("Objects", [] { return TheScene().objects.size(); }), number("Triangles", [] { return TheScene().Triangles(); }),
         number("Lights", [] { return std::count_if(TheScene().components.begin(), TheScene().components.end(), [](const auto& c) { return c.kind == Primitive::Light; }); }),
         number("Bodies", [] { return std::count_if(TheScene().components.begin(), TheScene().components.end(), [](const auto& c) { return c.body.motion != Physics::Motion::Disabled; }); }),
         number("Joints", [] { return TheScene().world.JointCount(); })};
+}
+
+DetailsPanel::FFields DetailsPanel::GroundFields() {
+    FFields fields{Field::Heading("Kinds of ground")};
+    for (size_t i = 1; i < FNavigationConfig::Get().Areas.size(); ++i) {
+        auto f = Field::Make(Kind::Number, FNavigationConfig::Get().Areas[i].Name, "Cost of a unit of this ground. Characters take a longer way when it is cheaper");
+        f.Range(.01, 1000, .1, 2);
+        f.Undo = false;
+        f.Get = [i](int) { const auto& all = FNavigationConfig::Get().Areas; return BppValue(i < all.size() ? all[i].Cost : 1.f); };
+        f.Set = [i](int, const BppValue& v) { auto& all = FNavigationConfig::Get().Areas; if (i < all.size()) { all[i].Cost = float(v.AsFloat()); SaveNavigation(); } };
+        fields.push_back(std::move(f));
+        if (i < 7) continue;
+        auto title = Field::Make(Kind::Text, "   Name", "Objects find the kind by its name");
+        title.Undo = false;
+        title.Get = [i](int) { const auto& all = FNavigationConfig::Get().Areas; return BppValue(i < all.size() ? all[i].Name : std::string()); };
+        title.Set = [i](int, const BppValue& v) { auto& all = FNavigationConfig::Get().Areas; const auto name = v.AsString(); if (i < all.size() && !name.empty() && std::none_of(all.begin(), all.end(), [&](const auto& a) { return a.Name == name; })) { for (auto& c : TheScene().components) if (c.navigation.area == all[i].Name) c.navigation.area = name; all[i].Name = name; SaveNavigation(); } };
+        fields.push_back(std::move(title));
+    }
+    fields.push_back(Field::Button("New kind", "Another kind of ground with its own cost. Colors are in Config/Navigation.json", [] { return std::string("Add"); }, [] {
+        auto& all = FNavigationConfig::Get().Areas;
+        if (all.size() >= NavAreas) { Editor().Notify("There is room for " + std::to_string(NavAreas) + " kinds", Slate::ENotification::Warning); return; }
+        static const glm::vec3 colors[]{{.8f, .3f, .7f}, {.3f, .8f, .4f}, {.9f, .7f, .3f}, {.4f, .4f, .9f}};
+        all.push_back({"Ground " + std::to_string(all.size()), 1, colors[all.size() % 4]});
+        SaveNavigation();
+    }));
+    return fields;
 }
 
 // ---- Modifiers -------------------------------------------------------------
@@ -432,7 +828,7 @@ DetailsPanel::FFields DetailsPanel::BodyFields() {
     };
     auto trigger = Value(Kind::Toggle, "Trigger", "Reports contacts to scripts, but nothing is stopped by it", target, [](Component& c, int) -> bool& { return c.body.trigger; });
     auto shape = Value(Kind::Choice, "Shape", "Form that collides. Automatic takes a ball or capsule when the mesh is one, otherwise a box", target, [](Component& c, int) -> EBodyShape& { return c.shape; });
-    shape.Options = {"Automatic", "Box", "Sphere", "Capsule"};
+    shape.Options = {"Automatic", "Box", "Sphere", "Capsule", "Cylinder", "Cone", "Hull of the mesh", "Triangles (does not fall)", "Terrain (does not fall)", "Hull of every part"};
     shape.Default(glm::vec3(0));
     // Bits of the body, or the older switch for all directions at once.
     const auto lock = [&](const char* label, const char* tip, uint8_t Body::*bits, bool turn) {
@@ -456,12 +852,119 @@ DetailsPanel::FFields DetailsPanel::BodyFields() {
     spin.Get = [target](int part) { const auto* c = target.Get(); return BppValue(c ? glm::degrees(c->body.angularVelocity[part]) : 0.f); };
     spin.Set = [target](int part, const BppValue& value) { if (auto* c = target.Get()) { c->body.angularVelocity[part] = glm::radians(float(value.AsFloat())); Wake(c); } };
     spin.Range(-10000, 10000, 1, 1).Default(glm::vec3(0)).When(drives);
-    return {type, trigger, shape, number("Mass", "In kilograms", &Body::mass, .001, 10000, .1, 3).When(moves),
-        Field::Heading("Surface"), number("Bounce", "0 absorbs an impact, 1 returns it", &Body::bounce, 0, 1, .01, 2), number("Friction", "Resistance against sliding", &Body::friction, 0, 2, .01, 2),
+    auto material = Field::Button("Material", "Friction and bounce of a physics material. \"New\" saves the values of this body as one", [target] { const auto* c = target.Get(); return c && !c->physicsMaterial.empty() ? c->physicsMaterial : std::string("Own values"); }, [target] {
+        std::vector<FPickerItem> items{{"Own values", "", Icon::Close, "", {}}, {"New from these values", "+", Icon::Add, "", {}}};
+        for (const auto& item : FAssets::Get().List(EAssetType::Data, true)) if (FPhysicsMaterial m; LoadPhysicsMaterial(item.Name, m)) items.push_back({item.Name, item.Name, Icon::Material, "Physics materials", m.Surface});
+        Editor().OpenPicker("Physics material", std::move(items), [target](const std::string& chosen) {
+            const int i = target.Index();
+            if (i < 0) return;
+            Editor().BeginChange();
+            auto name = chosen;
+            if (name == "+") {
+                const auto folder = Editor().ContentFolder();
+                name = FAssets::Get().Free((folder.empty() ? "" : folder + "/") + std::string("Physics material"));
+                const auto& b = target.Get()->body;
+                FPhysicsMaterial m;
+                m.Friction = b.friction; m.StaticFriction = b.staticFriction; m.Bounce = b.bounce; m.Surface = "Surface";
+                if (!SavePhysicsMaterial(name, m)) { Editor().Notify("The asset could not be written to Content", BPP::Slate::ENotification::Error); return; }
+                Editor().ReloadAssets();
+            }
+            for (int k = 0; k < int(TheScene().objects.size()); ++k) if (k == i || (TheScene().objects[size_t(k)].data.selected && TheScene().HasBody(k))) TheScene().ApplyPhysicsMaterial(k, name);
+            Editor().dirty = true;
+        });
+    });
+    // ---- The values of the material, so it can be changed where it is used ----
+    const auto linked = [target] { const auto* c = target.Get(); return c && !c->physicsMaterial.empty(); };
+    auto surface = Field::Make(Kind::Text, "Surface name", "Games read it when something touches the body, for example for the sound of a step");
+    surface.Undo = false;
+    surface.Get = [target](int) { FPhysicsMaterial m; const auto* c = target.Get(); static std::string known, text; if (c && c->physicsMaterial != known) { known = c->physicsMaterial; text = LoadPhysicsMaterial(known, m) ? m.Surface : ""; } return BppValue(text); };
+    surface.Set = [target](int, const BppValue& v) { const auto* c = target.Get(); FPhysicsMaterial m; if (c && LoadPhysicsMaterial(c->physicsMaterial, m)) { m.Surface = v.AsString(); SavePhysicsMaterial(c->physicsMaterial, m); } };
+    surface.When(linked);
+    auto profile = Field::Button("Touches", "Rule of the project that says which bodies meet", [target] { const auto* c = target.Get(); return !c ? std::string() : !c->profile.empty() ? c->profile : c->body.layer == 1 && c->body.mask == 0xFFFF ? std::string("Everything") : std::string("Own layers"); }, [target] {
+        std::vector<FPickerItem> items;
+        for (const auto& p : FCollisionProfiles::Get().Profiles) items.push_back({p.Name, p.Name, Icon::Physics, "Profiles", {}});
+        items.push_back({"New profile from this body", "+", Icon::Add, "Change", "All objects of the project can use it"});
+        if (const auto* c = target.Get(); c && !c->profile.empty()) items.push_back({"Delete the profile " + c->profile, "-", Icon::Delete, "Change", "Bodies that use it keep their layers"});
+        Editor().OpenPicker("Collision profile", std::move(items), [target](const std::string& chosen) {
+            auto& all = FCollisionProfiles::Get();
+            auto name = chosen;
+            const auto* c = target.Get();
+            if (!c) return;
+            if (name == "+") { name = all.Layers[size_t(FirstBit(c->body.layer))] + " profile"; const auto base = name; for (int k = 2; all.Find(name); ++k) name = base + " " + std::to_string(k); all.Profiles.push_back({name, c->body.layer, c->body.mask, c->body.trigger}); SaveProfiles(); }
+            if (name == "-") { all.Profiles.erase(std::remove_if(all.Profiles.begin(), all.Profiles.end(), [&](const auto& p) { return p.Name == c->profile; }), all.Profiles.end()); SaveProfiles(); name.clear(); } const int i = target.Index(); if (i < 0) return; Editor().BeginChange(); for (int k = 0; k < int(TheScene().objects.size()); ++k) if (k == i || (TheScene().objects[size_t(k)].data.selected && TheScene().HasBody(k))) TheScene().ApplyCollisionProfile(k, name); Editor().dirty = true; });
+    });
+    auto layer = Field::Make(Kind::Choice, "Layer", "Group of this body. The next row says which groups it touches");
+    for (const auto& name : FCollisionProfiles::Get().Layers) layer.Options.push_back(name);
+    layer.Get = [target](int) { const auto* c = target.Get(); return BppValue(c ? FirstBit(c->body.layer) : 0); };
+    layer.Set = [target](int, const BppValue& v) { if (auto* c = target.Get()) { c->body.layer = uint16_t(1u << std::clamp(int(v.AsInt()), 0, 15)); c->profile.clear(); Wake(c); } };
+    auto mask = Field::Button("Touches layers", "Two bodies meet when each one touches the layer of the other", [target] {
+        const auto* c = target.Get();
+        if (!c) return std::string();
+        int count = 0;
+        for (int k = 0; k < 16; ++k) count += c->body.mask >> k & 1;
+        return count == 16 ? std::string("All") : count ? std::to_string(count) + " of 16" : std::string("None");
+    }, [target] {
+        std::vector<FPickerItem> items;
+        const auto* c = target.Get();
+        for (int k = 0; c && k < 16; ++k) items.push_back({FCollisionProfiles::Get().Layers[size_t(k)], std::to_string(k), c->body.mask >> k & 1 ? Icon::Check : Icon::Close, "Click to change", {}});
+        items.push_back({"All", "a", Icon::Check, "Together", {}});
+        items.push_back({"None", "n", Icon::Close, "Together", {}});
+        Editor().OpenPicker("Touches layers", std::move(items), [target](const std::string& k) { auto* c = target.Get(); if (!c) return; Editor().BeginChange(); c = target.Get(); if (k == "a") c->body.mask = 0xFFFF; else if (k == "n") c->body.mask = 0; else c->body.mask = uint16_t(c->body.mask ^ 1u << std::stoi(k)); c->profile.clear(); Wake(c); Editor().dirty = true; });
+    });
+    auto layerName = Field::Make(Kind::Text, "Layer name", "For the whole project");
+    layerName.Undo = false;
+    layerName.Get = [target](int) { const auto* c = target.Get(); return BppValue(c ? FCollisionProfiles::Get().Layers[size_t(FirstBit(c->body.layer))] : std::string()); };
+    layerName.Set = [target](int, const BppValue& v) { if (const auto* c = target.Get(); c && !v.AsString().empty()) { FCollisionProfiles::Get().Layers[size_t(FirstBit(c->body.layer))] = v.AsString(); SaveProfiles(); } };
+    auto still = number("Static friction", "Holds a body that does not slide yet. -1 is the same as the friction", &Body::staticFriction, -1, 10, .01, 2);
+    auto middle = Value(Kind::Vector, "Middle of mass", "Moved from the middle of the shape. Lower ones make a body stand up again", target, [](Component& c, int part) -> float& { return c.body.centerOfMass[part]; });
+    middle.Range(-100, 100, .01, 3).Default(glm::vec3(0)).When(moves);
+    auto inertia = Value(Kind::Vector, "Inertia", "Resistance against turning around each axis, for a mass of 1. 0 is calculated from the shape", target, [](Component& c, int part) -> float& { return c.body.inertia[part]; });
+    inertia.Range(0, 10000, .01, 3).Default(glm::vec3(0)).When(moves);
+    auto bullet = Value(Kind::Toggle, "Fast object", "Never passes through something thin. Costs a little time, so use it for bullets", target, [](Component& c, int) -> bool& { return c.body.ccd; });
+    bullet.Default(glm::vec3(0)).When(moves);
+    return {type, trigger, shape, profile, layer, mask, layerName, number("Mass", "In kilograms", &Body::mass, .001, 10000, .1, 3).When(moves), middle, inertia, bullet,
+        Field::Heading("Surface"), material, surface, still, number("Bounce", "0 absorbs an impact, 1 returns it", &Body::bounce, 0, 1, .01, 2), number("Friction", "Resistance against sliding", &Body::friction, 0, 2, .01, 2),
         Field::Heading("Movement"), number("Gravity scale", "0 floats, negative values rise", &Body::gravityScale, -5, 5, .05, 2).When(moves),
         number("Air resistance", "Slows the movement down", &Body::linearDamping, 0, 10, .01, 2).When(moves), number("Turn resistance", "Slows the rotation down", &Body::angularDamping, 0, 10, .01, 2).When(moves),
         velocity, spin,
         lock("Lock position", "World axes along which the body does not move", &Body::lockMove, false), lock("Lock rotation", "Local axes around which the body does not turn", &Body::lockTurn, true)};
+}
+FCard DetailsPanel::MatterCard() {
+    const auto target = Active();
+    FCard card;
+    card.Icon = Icon::Physics;
+    card.Name = [target] { const auto* c = target.Get(); return !c ? std::string() : c->soft.kind == ESoftKind::Cloth ? std::string("Cloth") : c->soft.kind == ESoftKind::Soft ? std::string("Soft body") : c->breaking.enabled ? std::string("Breaks") : std::string("Cloth and breaking"); };
+    card.Expanded = IsOpen("matter");
+    card.Expand = SetOpen("matter");
+    const auto soft = [target] { const auto* c = target.Get(); return c && c->soft.kind != ESoftKind::None; };
+    const auto filled = [target] { const auto* c = target.Get(); return c && c->soft.kind == ESoftKind::Soft; };
+    const auto breaks = [target] { const auto* c = target.Get(); return c && c->breaking.enabled; };
+    const FSoftSettings usual;
+    const auto number = [&](const char* label, const char* tip, float FSoftSettings::*member, double low, double high, double step, int digits) { auto f = Value(Kind::Number, label, tip, target, [member](Component& c, int) -> float& { return c.soft.*member; }); f.Range(low, high, step, digits).Default(glm::vec3(usual.*member)).When(soft); return f; };
+    auto kind = Value(Kind::Choice, "Behaves like", "Moves when the game runs. The mesh needs enough points to bend, see the modifier Subdivide", target, [](Component& c, int) -> ESoftKind& { return c.soft.kind; });
+    kind.Options = {"A solid thing", "Cloth", "A soft body"};
+    kind.Default(glm::vec3(0));
+    auto pins = Value(Kind::Choice, "Held at", "These points stay with the object", target, [](Component& c, int) -> ESoftPins& { return c.soft.pins; });
+    pins.Options = {"Nothing", "Upper edge", "Corners", "One side", "Whole border", "Bottom"};
+    pins.Default(glm::vec3(0)).When(soft);
+    auto wind = Value(Kind::Vector, "Wind", "Units per second", target, [](Component& c, int part) -> float& { return c.soft.wind[part]; });
+    wind.Range(-100, 100, .1, 1).Default(glm::vec3(0)).When(soft);
+    auto steps = Value(Kind::Number, "Exactness", "Small steps in every step. More make it stiffer and slower", target, [](Component& c, int) -> int& { return c.soft.iterations; });
+    steps.Range(1, 32, 1, 0).Default(glm::vec3(float(usual.iterations))).When(soft);
+    auto broken = Value(Kind::Toggle, "Breaks", "Falls into pieces after a hard hit. Games can break it with BreakActor", target, [](Component& c, int) -> bool& { return c.breaking.enabled; });
+    broken.Default(glm::vec3(0));
+    const FBreakSettings whole;
+    auto pieces = Value(Kind::Number, "Pieces", "How many", target, [](Component& c, int) -> int& { return c.breaking.pieces; });
+    pieces.Range(2, 64, 1, 0).Default(glm::vec3(float(whole.pieces))).When(breaks);
+    auto strength = Value(Kind::Number, "Strength", "Smallest impulse that breaks it: mass times speed", target, [](Component& c, int) -> float& { return c.breaking.strength; });
+    strength.Range(0, 1e6, 1, 1).Default(glm::vec3(whole.strength)).When(breaks);
+    auto life = Value(Kind::Number, "Pieces stay", "Seconds until they disappear. 0 is for ever", target, [](Component& c, int) -> float& { return c.breaking.life; });
+    life.Range(0, 3600, .5, 1).Default(glm::vec3(whole.life)).When(breaks);
+    card.Fields = {kind, pins, number("Weight", "In kilograms", &FSoftSettings::mass, .001, 10000, .1, 2), number("Stretch", "0 keeps its length, higher values are rubber", &FSoftSettings::stretch, 0, 1, .0005, 4), number("Bend", "0 is stiff like cardboard, 1 is silk", &FSoftSettings::bend, 0, 10, .001, 4),
+        number("Air inside", "1 keeps the volume, more inflates it", &FSoftSettings::pressure, 0, 10, .05, 2).When(filled), number("Form", "How strongly it returns to its form", &FSoftSettings::form, 0, 1, .01, 2).When(filled),
+        number("Damping", "Share of the speed that is lost in a second", &FSoftSettings::damping, 0, 20, .05, 2), number("Thickness", "Distance to other things", &FSoftSettings::thickness, .001, 1, .005, 3), number("Friction", "", &FSoftSettings::friction, 0, 2, .01, 2), number("Catches wind", "", &FSoftSettings::drag, 0, 10, .05, 2), wind,
+        number("Tears", "Pulled to so many times its length. 0 never tears", &FSoftSettings::tear, 0, 100, .05, 2), steps, broken, pieces, strength, life};
+    return card;
 }
 FCard DetailsPanel::BodyCard() {
     const auto target = Active();
@@ -637,17 +1140,6 @@ FScriptSlot* SlotOf(FTarget target, size_t slot, const std::string& className) {
     return c && slot < c->scripts.size() && c->scripts[slot].className == className ? &c->scripts[slot] : nullptr;
 }
 void* Live(FTarget target, size_t slot) { return Editor().LiveScript ? Editor().LiveScript(target.Index(), slot) : nullptr; }
-/** "MoveSpeed" and "bCanJump" become "Move Speed" and "Can Jump". */
-std::string Readable(const std::string& name) {
-    std::string text;
-    for (size_t i = name.size() > 1 && name[0] == 'b' && std::isupper(static_cast<unsigned char>(name[1])) ? 1 : 0; i < name.size(); ++i) {
-        const auto upper = [&](size_t k) { return k < name.size() && std::isupper(static_cast<unsigned char>(name[k])); };
-        if (name[i] == '_') { if (!text.empty()) text += ' '; continue; }
-        if (!text.empty() && text.back() != ' ' && upper(i) && (!upper(i - 1) || (i + 1 < name.size() && !upper(i + 1)))) text += ' ';
-        text += text.empty() ? char(std::toupper(static_cast<unsigned char>(name[i]))) : name[i];
-    }
-    return text;
-}
 }
 std::string DetailsPanel::ScriptStructure() {
     // Classes may be loaded again at any time, so everything that a card depends on is part of the text.
@@ -657,7 +1149,11 @@ std::string DetailsPanel::ScriptStructure() {
         text += "\n" + slot.className;
         if (!type) { text += "?" + std::to_string(slot.values.size()); continue; }
         text += " " + std::to_string(reinterpret_cast<uintptr_t>(type));
-        for (const auto* p : PropertiesOf(type)) text += " " + p->Name + ":" + p->TypeName;
+        for (const auto* p : PropertiesOf(type)) {
+            text += " " + p->Name + ":" + p->TypeName;
+            // Lists get rows for every item.
+            if (p->IsCompound()) for (const auto& value : slot.values) if (value.first == p->Name) text += CompoundShape(*p->Node, CompoundToJson(*p->Node, value.second.AsString()));
+        }
     }
     return text;
 }
@@ -667,7 +1163,8 @@ FCard DetailsPanel::ScriptCard(size_t index) {
     const auto* type = BppClassRegistry::Get().FindClass(name);
     const auto slot = [target, index, name] { return SlotOf(target, index, name); };
     FCard card;
-    card.Icon = type ? Icon::Code : Icon::Warning;
+    const bool component = type && Gameplay::IsComponentClass(*type);
+    card.Icon = !type ? Icon::Warning : component ? Icon::Details : Icon::Code;
     card.Title = name;
     const auto key = "script " + std::to_string(target.uid) + " " + std::to_string(index);
     card.Expanded = IsOpen(key);
@@ -682,7 +1179,7 @@ FCard DetailsPanel::ScriptCard(size_t index) {
     card.RemoveTip = "Remove the script from this object. The class stays";
     if (!type) {
         card.Message = [] { return std::string("This class is not loaded. Build the scripts, or remove it. Its values are kept"); };
-        for (const auto& value : target.Get()->scripts[index].values) card.Fields.push_back(Field::Info(Readable(value.first), [text = value.second.AsString()] { return text; }));
+        for (const auto& value : target.Get()->scripts[index].values) card.Fields.push_back(Field::Info(ReadableName(value.first), [text = value.second.AsString()] { return text; }));
         return card;
     }
 
@@ -708,7 +1205,7 @@ FCard DetailsPanel::ScriptCard(size_t index) {
         if (const auto at = enumName.rfind("::"); at != std::string::npos) enumName = enumName.substr(at + 2);
         const auto* list = valueType == EBppType::Int ? BppClassRegistry::Get().FindEnum(enumName) : nullptr;
         std::vector<int64_t> numbers;
-        auto field = Field::Make(list ? Kind::Choice : valueType == EBppType::Bool ? Kind::Toggle : valueType == EBppType::String ? Kind::Text : Kind::Number, Readable(property), p->Meta.Get("Tooltip"));
+        auto field = Field::Make(list ? Kind::Choice : valueType == EBppType::Bool ? Kind::Toggle : valueType == EBppType::String ? Kind::Text : Kind::Number, ReadableName(property), p->Meta.Get("Tooltip"));
         if (list) for (const auto& v : list->Values) { field.Options.push_back(v.first); numbers.push_back(v.second); }
         const auto limit = [&](const char* side, double fallback) { const auto* text = p->Meta.Find(side); return text ? std::strtod(text->c_str(), nullptr) : fallback; };
         const double low = limit("Min", -1e6), high = limit("Max", 1e6), range = high - low;
@@ -731,6 +1228,21 @@ FCard DetailsPanel::ScriptCard(size_t index) {
             const bool same = valueType == EBppType::Float ? std::abs(initial.AsFloat() - value.AsFloat()) < 1e-7 * std::max(1.0, std::abs(initial.AsFloat())) : initial == value;
             if (!same) s->values.emplace_back(property, value);
         };
+        if (p->IsCompound()) {
+            const auto* node = p->Node;
+            const auto same = [read, defaults, property, node] { return EqualJson(CompoundToJson(*node, read().AsString()), CompoundToJson(*node, (*defaults)[property].AsString())); };
+            const auto first = card.Fields.size();
+            AddCompoundFields(card.Fields, *p, [read, node] { return CompoundToJson(*node, read().AsString()); }, [write, name, property](FJson value) {
+                BppValue text(CompoundToText(value));
+                // The class itself reads the value once, so new items get their defaults and limits are kept.
+                const auto* owner = BppClassRegistry::Get().FindClass(name);
+                const auto* found = FindScriptProperty(name, property);
+                if (owner && found && owner->Create && owner->Destroy) if (void* object = owner->Create()) { found->Set(object, text); text = found->Get(object); owner->Destroy(object); }
+                write(text);
+            });
+            if (card.Fields.size() > first) { card.Fields[first].IsDefault = same; card.Fields[first].Reset = [write, defaults, property] { write((*defaults)[property]); }; }
+            continue;
+        }
         if (list) {
             field.Get = [read, numbers](int) { const auto at = std::find(numbers.begin(), numbers.end(), read().AsInt()); return BppValue(at == numbers.end() ? -1 : int(at - numbers.begin())); };
             field.Set = [write, numbers](int, const BppValue& value) { if (value.AsInt() >= 0 && size_t(value.AsInt()) < numbers.size()) write(BppValue(numbers[size_t(value.AsInt())])); };
@@ -750,12 +1262,13 @@ void DetailsPanel::OpenScriptList() {
     std::vector<FPickerItem> items;
     for (const auto& entry : BppClassRegistry::Get().GetAllClasses()) {
         const auto& type = *entry.Value;
-        if (!Gameplay::IsActorClass(type)) continue;
-        items.push_back({type.Name, type.Name, Icon::Code, type.Meta.Get("Category", "Scripts"), type.Meta.Get("Tooltip", "Derives from " + type.SuperName)});
+        const bool component = Gameplay::IsComponentClass(type);
+        if (!component && !Gameplay::IsActorClass(type)) continue;
+        items.push_back({type.Name, type.Name, component ? Icon::Details : Icon::Code, type.Meta.Get("Category", component ? "Components" : "Scripts"), type.Meta.Get("Tooltip", "Derives from " + type.SuperName)});
     }
     std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.Category != b.Category ? a.Category < b.Category : a.Label < b.Label; });
     items.push_back({"New C++ class", "", Icon::Add, "Create", "Write a new script in the open folder of the content browser"});
-    Studio().OpenPicker("Add script", std::move(items), [target = Active()](const std::string& name) {
+    Studio().OpenPicker("Add script or component", std::move(items), [target = Active()](const std::string& name) {
         if (name.empty()) { Editor().NewScript(); return; }
         if (!target.Get()) return;
         TheScene().Checkpoint();

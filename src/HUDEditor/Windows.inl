@@ -73,7 +73,7 @@ void AddWindow(std::string name = {}) {
     ComputeAllNodeRects();
     Track();
     hudDirty = true;
-    statusMessage = "class " + pages[page].ClassName + " : UserWidget    Right-click to add a root widget";
+    statusMessage = "class " + pages[page].ClassName + " : UserWidget    Drag a root widget from the palette";
 }
 /** @brief Rename a tab and its class. Actions that open the page follow. */
 void RenamePage(unsigned index, const std::string& text) {
@@ -87,6 +87,7 @@ void RenamePage(unsigned index, const std::string& text) {
     entry.ClassName = UniqueClass(name, index);
     if (entry.ClassName == old) return;
     for (auto& other : pages) if (other.ParentClass == old) other.ParentClass = entry.ClassName;
+    for (auto& n:nodes) if(BPP::HudClassRef(n.data)==old)SetProperty(n,"@class",BppValue(entry.ClassName));
     for (auto& node : nodes) for (auto& [slot, binding] : node.eventBindings) {
         if (binding.ClassName == old) binding.ClassName = entry.ClassName;
         const auto* fn = GFunctions.Find(binding.ClassName, binding.FunctionName);
@@ -96,11 +97,17 @@ void RenamePage(unsigned index, const std::string& text) {
 }
 /** @brief Delete the page and all actions that open it together, so undo restores both. */
 void DeleteWindow() {
+    if(FProject::Get().IsOpen()) return;
     if (!page) { statusMessage = "The first page cannot be deleted"; hudDirty = true; return; }
     HandleLeftUp(0, 0);
     CommitInlineEdit();
     Track();
     CloseMenu();
+    for(const auto& n:nodes) if(BPP::HudClassRef(n.data)==pages[page].ClassName){
+        statusMessage="Remove instances of this widget before deleting its class";
+        hudDirty=true;
+        return;
+    }
     // Resolve links before their destination is gone.
     for (auto& n : nodes) for (auto it = n.eventBindings.begin(); it != n.eventBindings.end();)
         it = Destination(it->second) == page ? n.eventBindings.erase(it) : std::next(it);
