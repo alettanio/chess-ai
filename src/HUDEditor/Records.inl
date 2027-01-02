@@ -133,7 +133,7 @@ void NormalizeOrder() {
 
 // ---- Live tree used for layout ---------------------------------------------
 std::unique_ptr<BPP::UserWidget> hierarchy;
-std::vector<EditorNode> treeSource;
+std::vector<EditorNode> treeSource, nestedSource;
 std::unordered_map<BPP::Widget*, uint32_t> treeIds;
 std::unordered_map<uint32_t, BPP::Widget*> treeNodes;
 
@@ -141,7 +141,10 @@ std::unordered_map<uint32_t, BPP::Widget*> treeNodes;
 void SyncTree() {
     std::vector<EditorNode> current;
     for (const auto& n : nodes) if (OnPage(n)) current.push_back(n);
-    if (hierarchy && std::equal(current.begin(), current.end(), treeSource.begin(), treeSource.end(), Same)) return;
+    const bool nested=std::any_of(current.begin(),current.end(),[](const auto& n){return !BPP::HudClassRef(n.data).empty();});
+    if (hierarchy && std::equal(current.begin(),current.end(),treeSource.begin(),treeSource.end(),Same)
+        && (!nested || std::equal(nodes.begin(),nodes.end(),nestedSource.begin(),nestedSource.end(),Same)))return;
+    if(nested)nestedSource=nodes;else nestedSource.clear();
     treeSource = std::move(current);
     std::vector<BPP::FHudSaveRecord> records;
     BPP::FHudSaveRecord root;
@@ -152,7 +155,7 @@ void SyncTree() {
         records.push_back(ToRecord(n));
         records.back().Events.clear();
     }
-    hierarchy = BPP::CreateWidget(records);
+    hierarchy = DesignTree(records);
     treeIds.clear();
     treeNodes.clear();
     auto* tree = hierarchy->WidgetTree;
@@ -181,9 +184,10 @@ FRect ContentRect(const EditorNode& parent) const {
 }
 void ComputeAllNodeRects() {
     SyncTree();
+    MeasurePage();
     std::unordered_map<uint32_t, size_t> index;
     for (size_t i = 0; i < nodes.size(); ++i) {
-        nodes[i].designRect = {0, 0, kDesignWidth, kDesignHeight};
+        nodes[i].designRect = {0, 0, layoutSize.X, layoutSize.Y};
         nodes[i].layoutScale = {1, 1};
         index[nodes[i].id] = i;
     }
@@ -193,7 +197,7 @@ void ComputeAllNodeRects() {
         if (placed[i]) return;
         placed[i] = 1;
         auto& n = nodes[i];
-        FRect area{0, 0, kDesignWidth, kDesignHeight};
+        FRect area{0, 0, layoutSize.X, layoutSize.Y};
         FVector2D scale{1, 1};
         if (const auto parent = index.find(n.parentId); n.parentId && parent != index.end()) {
             place(parent->second);

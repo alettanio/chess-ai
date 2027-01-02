@@ -1,4 +1,5 @@
 #include "Engine/Hud/WidgetLibrary.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include "Core/Project.hpp"
 #include "Core/Core.h"
 #include <algorithm>
@@ -169,8 +170,14 @@ HResult InitHudFolder(const std::string& mainFile) {
         if (it->path().extension() == ".hud" && !fs::equivalent(it->path(), mainFile, error)) others.push_back(it->path().generic_string());
     std::sort(others.begin(), others.end());
     // Pages of the game are kept in its project.
-    if (const auto& project = FProject::Get(); project.IsOpen())
-        for (fs::recursive_directory_iterator it(fs::u8path(project.Content()), error), end; !error && it != end; it.increment(error)) if (it->path().extension() == ".hud") others.push_back(it->path().generic_u8string());
+    if (const auto& project = FProject::Get(); project.IsOpen()) {
+        const auto package = ProjectHudPackage();
+        const bool packed = fs::is_regular_file(fs::u8path(package), error) &&
+            (project.IsPackaged() || !fs::exists(fs::u8path(ProjectHudFile()), error));
+        if (packed) others.push_back(package);
+        for (fs::recursive_directory_iterator it(fs::u8path(project.Content()), error), end; !error && it != end; it.increment(error))
+            if (it->path().extension() == ".hud" && !(packed && IsProjectHud(it->path().generic_u8string()))) others.push_back(it->path().generic_u8string());
+    }
     for (const auto& file : others) if (library.Add(file) != HResult::SUCES) LOG_ERR("HUD: cannot read " + file + ". Its classes are missing");
     return result;
 }

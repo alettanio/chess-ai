@@ -14,6 +14,7 @@ layout(push_constant) uniform Constants {
     vec4 eye;               // position of the camera, w: 0 when the scene shows only full meshes
     uint objects, first;    // number of objects, first command of the cascade
     float size;             // of the map in texels
+    uint wide;              // distance to the commands for 32 bit indices, 0 without such meshes
 } pc;
 layout(local_size_x = 256) in;
 
@@ -23,12 +24,16 @@ void main() {
     ObjectData o = objects[id];
     vec3 scale = abs(o.scale);
     float size = max(scale.x, max(scale.y, scale.z)), radius = o.radius * size;
-    vec3 axis = vec3(pc.matrix[0].x, pc.matrix[1].x, pc.matrix[2].x);
-    float perUnit = length(axis), reach = 1.0 + radius * perUnit;
+    // Rows of the matrix. For the sun the last one is 0, so w is always 1.
+    vec3 rx = vec3(pc.matrix[0].x, pc.matrix[1].x, pc.matrix[2].x), ry = vec3(pc.matrix[0].y, pc.matrix[1].y, pc.matrix[2].y), rz = vec3(pc.matrix[0].z, pc.matrix[1].z, pc.matrix[2].z), rw = vec3(pc.matrix[0].w, pc.matrix[1].w, pc.matrix[2].w);
     vec4 place = pc.matrix * vec4(o.position, 1.0);
-    vec3 deep = vec3(pc.matrix[0].z, pc.matrix[1].z, pc.matrix[2].z);
+    bool lamp = dot(rw, rw) > 0.0;
+    float perUnit = length(rx) / (lamp ? max(place.w - radius, 0.05) : 1.0);
+    bool inside = place.w - place.x > -radius * length(rw - rx) && place.w + place.x > -radius * length(rw + rx) && place.w - place.y > -radius * length(rw - ry) && place.w + place.y > -radius * length(rw + ry)
+        && place.w - place.z > -radius * length(rw - rz) && (!lamp || place.w > -radius);
     bool translucent = (o.texturePair & 0x80000000u) != 0u && o.texturePair != 0xFFFFFFFFu;
-    bool visible = o.radius >= 0.0 && !translucent && bounds[id].turnsToCamera == 0u && all(lessThan(abs(place.xy), vec2(reach))) && place.z < 1.0 + radius * length(deep);
+    bool visible = o.radius >= 0.0 && !translucent && (bounds[id].turnsToCamera & 1u) == 0u && inside;
+    uint copies = bounds[id].turnsToCamera >> 1;
     float texels = perUnit * pc.size * 0.5;
     if (radius * texels < 0.5) visible = false;
     uint rule = bounds[id].lod, level = 0u, morph = 0u;
@@ -46,5 +51,10 @@ void main() {
         }
     } else if ((rule & 32u) == 0u) while (level + 1u < MaxLods && lods[id * MaxLods + level + 1u].error * size * texels <= 1.0) ++level;
     MeshLod lod = lods[id * MaxLods + level];
-    commands[pc.first + id] = Command(lod.indexCount, visible ? 1u : 0u, lod.firstIndex, lod.vertexOffset, morph);
+    // Levels with 32 bit indices are drawn on their own, see compute.comp.
+    if (copies != 0u) morph = floatBitsToUint(o.rotation.x);
+    bool wide = (lod.indexCount & 0x80000000u) != 0u;
+    lod.indexCount &= 0x7FFFFFFFu;
+    commands[pc.first + id] = Command(lod.indexCount, visible && !wide ? max(copies, 1u) : 0u, lod.firstIndex, lod.vertexOffset, morph);
+    if (pc.wide != 0u) commands[pc.first + pc.wide + id] = Command(lod.indexCount, visible && wide ? max(copies, 1u) : 0u, lod.firstIndex, lod.vertexOffset, morph);
 }

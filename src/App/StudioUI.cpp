@@ -7,6 +7,7 @@
 #include "App/Packaging.hpp"
 #include "App/EditorHud.hpp"
 #include "App/UI/MainHud.hpp"
+#include "App/UI/Menus.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "SceneEditor/MeshEdit.hpp"
@@ -26,6 +27,14 @@ StudioUI* StudioUI::current = nullptr;
 
 /** Files that are dragged from the desktop onto the window. They are imported in the next tick, not inside of the message. */
 static LRESULT CALLBACK DropProcedure(HWND window, UINT message, WPARAM first, LPARAM second, UINT_PTR, DWORD_PTR data) {
+    if (message == WM_GETMINMAXINFO) {
+        // Below this size not even the smallest interface has room for its buttons.
+        const auto result = DefSubclassProc(window, message, first, second);
+        auto& limits = *reinterpret_cast<MINMAXINFO*>(second);
+        limits.ptMinTrackSize.x = std::max<LONG>(limits.ptMinTrackSize.x, MinWindowWidth);
+        limits.ptMinTrackSize.y = std::max<LONG>(limits.ptMinTrackSize.y, MinWindowHeight);
+        return result;
+    }
     if (message != WM_DROPFILES) return DefSubclassProc(window, message, first, second);
     const auto drop = reinterpret_cast<HDROP>(first);
     for (UINT i = 0, count = DragQueryFileW(drop, UINT_MAX, nullptr, 0); i < count; ++i) {
@@ -39,6 +48,7 @@ static LRESULT CALLBACK DropProcedure(HWND window, UINT message, WPARAM first, L
 
 StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : FFrameHost(e, s), edit(s), slate(BPP::Viewport::Get(), e.window), console(slate), persistent(saved) {
     current = this;
+    game.EditorView = true;
     DragAcceptFiles(engine.window, TRUE);
     SetWindowSubclass(engine.window, DropProcedure, 1, reinterpret_cast<DWORD_PTR>(this));
     game.Notify = [this](const std::string& text, BPP::Slate::ENotification kind) { Notify(text, kind); };
@@ -59,6 +69,8 @@ StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : FFrameHost(e, s), edit(
         FJson keys;
         if (FJson::Load(KeysFile, keys)) commands.LoadChords(keys);
         settings.Load(SettingsFile);
+        // A project's simulation speed must not become the next project's default.
+        if (auto* scale = settings.Find("p.TimeScale")) scale->Apply(scale->Default);
         // The look of the game belongs to its project.
         if (FProject::Get().IsOpen() && !settings.Load(FProject::Get().Config("Game.json"))) settings.SaveGame(FProject::Get().Config("Game.json"));
     }
@@ -81,6 +93,8 @@ StudioUI::StudioUI(BppEngine& e, Scene& s, bool saved) : FFrameHost(e, s), edit(
     input.BindMouseButton(EKeys::MiddleMouseButton, IE_Released, [this](int32_t, int32_t) { OrbitReleased(0); });
     input.BindMouseMove(this, &StudioUI::MouseMove);
     input.BindMouseWheel(this, &StudioUI::Wheel);
+    // The automatic test clicks by itself. A real click into its window would change what it checks.
+    input.bEnabled = persistent;
 }
 StudioUI::~StudioUI() {
     game.Stop();
@@ -150,8 +164,13 @@ void StudioUI::ReloadInterface() {
 bool StudioUI::TestFrame(int number) {
     CheckWorkspace(number);
     if (number == 30) scene.preview = scene.Find("Camera");
-    if (number < 110) return true;
-    LOG_OUT("Physics demo: 110 frames presented", true);
+    if (number < 124) return true;
+    if (!editorsChecked) { if (CheckEditors(number - 124)) return true; editorsChecked = true; toolFrame = 0; }
+    if (!charactersChecked) { if (CheckCharacters(toolFrame++)) return true; charactersChecked = true; toolFrame = 0; }
+    if (!landscapeChecked) { if (CheckLandscape(toolFrame++)) return true; landscapeChecked = true; toolFrame = 0; }
+    if (!interfaceChecked) { if (CheckInterface(toolFrame++)) return true; interfaceChecked = true; toolFrame = 0; }
+    if (CheckTools(toolFrame++)) return true;
+    LOG_OUT("Physics demo: " + std::to_string(number) + " frames presented", true);
     return false;
 }
 UserWidget* StudioUI::FindPage(const std::string& className) const {
@@ -166,9 +185,10 @@ UserWidget* StudioUI::ShowPage(const std::string& className) {
     scene.Finish(false);
     edit.Confirm();
     auto page = BPP::CreateWidget(className);
-    if (!page || !page->MissingWidgets.empty()) { Notify("The page " + className + " is missing or incomplete. See bpp-engine.log", BPP::Slate::ENotification::Error); return nullptr; }
+    if (!page || !page->MissingWidgets.empty()) { Notify("The page " + className + " is missing or incomplete. See latest.log", BPP::Slate::ENotification::Error); return nullptr; }
     auto* result = page.get();
     windows.push_back(std::move(page));
+    if (auto* window = dynamic_cast<StudioWindow*>(result)) window->FitWindow();
     result->AddToViewport(WindowLayer + int(windows.size()));
     LimitInput();
     return result;
@@ -197,14 +217,51 @@ void StudioUI::ToggleMenu(const std::string& className, bool submenu) {
     page->AddToViewport(MenuLayer + int(menus.size()));
     menus.push_back(std::move(page));
 }
-void StudioUI::Resize() {
+FVector2D StudioUI::UiMouse() const { const auto [x, y] = GetMousePosition(); const float s = BPP::Slate::InterfaceScale(); return {float(x) / s, float(y) / s}; }
+FVector2D StudioUI::UiSize() const { const float s = BPP::Slate::InterfaceScale(); return {float(engine.swapChainExtent.width) / s, float(engine.swapChainExtent.height) / s}; }
+void StudioUI::OpenSubmenu(const std::string& name, UserWidget* row) {
+    size_t level = menus.size();
+    for (size_t i = 0; i < menus.size(); ++i) if (slate.IsInside(row, menus[i].get())) level = i;
+    if (level == menus.size()) { ToggleMenuAtMouse(name); return; }
+    if (level + 1 < menus.size() && menus[level + 1]->GetClassName() == name) return;
+    while (menus.size() > level + 1) ClosePage(menus.back().get());
+    auto page = BPP::CreateWidget<StudioMenu>(name);
+    if (!page || !page->MissingWidgets.empty()) { Notify("The menu " + name + " is missing or incomplete", BPP::Slate::ENotification::Error); return; }
+    const auto* parent = dynamic_cast<StudioMenu*>(menus[level].get());
+    const auto panel = slate.GeometryOf(parent ? static_cast<const BPP::Widget*>(parent->Panel) : row), place = slate.GeometryOf(row);
+    page->RefreshCommands();
+    page->OnRefresh();
+    const float width = page->Panel->ComputeDesiredSize().X, right = panel.X + panel.Width + 2;
+    page->PlaceAt({right + width <= UiSize().X ? right : panel.X - width - 2, place.Y - 6});
+    page->AddToViewport(MenuLayer + int(menus.size()));
+    menus.push_back(std::move(page));
+    LimitInput();
+    dirty = true;
+}
+void StudioUI::UpdateScale() {
+    // The areas tell how much room they need. A smaller window gets a smaller interface instead of hidden parts.
+    const auto need = areas ? areas->NeededSize() : FVector2D(0, 0);
+    const float width = std::max(need.X, 980.f), height = std::max(need.Y, 560.f);
     const auto size = engine.swapChainExtent;
+    const float fits = std::min(float(size.width) / width, float(size.height) / height);
+    const float scale = std::clamp(fitInterface ? std::min(interfaceScale, fits) : interfaceScale, .5f, 2.f);
+    if (std::abs(scale - BPP::Slate::InterfaceScale()) < .001f) return;
+    BPP::Slate::SetInterfaceScale(scale);
+    BPP::Viewport::Get().Invalidate();
+    dirty = true;
+}
+void StudioUI::Resize() {
+    if (!engine.swapChainExtent.width || !engine.swapChainExtent.height) return;
+    UpdateScale();
+    const auto size = engine.swapChainExtent;
+    const float scale = BPP::Slate::InterfaceScale();
     areas->Arrange();
+    for (const auto& window : windows) if (auto* page = dynamic_cast<StudioWindow*>(window.get())) page->FitWindow();
     int left = 330;
-    if (auto* page = dynamic_cast<MainHud*>(main.get())) left = int(page->ArrangeTitle(float(size.width)));
+    if (auto* page = dynamic_cast<MainHud*>(main.get())) left = int(page->ArrangeTitle(UiSize().X) * scale);
     // Windows moves the program by the empty part of the title bar.
     iboxClear();
-    Rect caption{{int16_t(left), 0}, {0, 0}, {int16_t(std::max(left + 1, int(std::min(size.width, 32767u)) - 142)), 0}, {0, int16_t(TitleHeight)}};
+    Rect caption{{int16_t(left), 0}, {0, 0}, {int16_t(std::max(left + 1, int(std::min(size.width, 32767u)) - int(142 * scale))), 0}, {0, int16_t(float(TitleHeight) * scale)}};
     ibox(&caption, 2);
     dirty = true;
 }
@@ -241,22 +298,32 @@ bool StudioUI::TickWidgets(float seconds) {
     slate.Tick();
     areas->Tick();
     TickProject();
+    TickLand(seconds);
     for (const auto& file : std::exchange(droppedFiles, {})) if (const auto asset = ImportFile(file); !asset.empty()) UseAsset(asset, FAssets::TypeOf(FAssets::Get().Find(asset)));
     UpdateProfiler();
+    if (dirty || changing) ShareChanges();
     // One undo step lasts as long as the mouse button or the text field is in use.
     if (changing && !slate.GetCaptured() && !slate.WantsKeyboard()) changing = false;
     console.Tick();
     BPP::Viewport::Get().Tick(seconds);
     BPP::Slate::FWidgetAnimator::Get().Tick(seconds);
     BPP::Slate::FNotificationManager::Get().Tick(seconds);
+    // Ctrl turns snapping on or off for a moment.
+    const bool held = Moving() && IsInputKeyDown(EKeys::Control);
+    if (held != scene.snapHeld) {
+        scene.snapHeld = held;
+        if (edit.Busy()) edit.Drag(LocalMouse()); else if (scene.mode != Transform::None) scene.Drag(LocalMouse(), float(engine.editorViewport.extent.width), float(engine.editorViewport.extent.height));
+        dirty = true;
+    }
     if (orbiting && GetCapture() != engine.window) orbiting = false;
+    if (handling && GetCapture() != engine.window && persistent) ReleaseHandle(pressedAt + 1.f);
     if ((box == EBox::Pressed || box == EBox::Dragging) && GetCapture() != engine.window) { box = EBox::None; dirty = true; }
 
     saveDelay = settingsDirty || chordsDirty || areas->Changed() ? saveDelay + seconds : 0;
     if (saveDelay > 1) { SaveSettings(); saveDelay = 0; }
     if (autosave && !scene.playing && !scene.HasPlayState() && !Moving()) {
         autosaveTime += seconds;
-        if (autosaveTime > autosaveMinutes * 60) { autosaveTime = 0; WriteScene("Autosave"); }
+        if (autosaveTime > autosaveMinutes * 60) { autosaveTime = 0; WriteBackup(); }
     }
     return slate.ConsumeRepaint();
 }
@@ -279,8 +346,10 @@ bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
     if (console.OnKey(event) || HandleEditKey(event)) return true;
     if (event.Key == VK_ESCAPE) {
         if (scene.mode != Transform::None) scene.Finish(true);
+        else if (measuring && menus.empty() && windows.empty()) ToggleRuler();
         else if (!menus.empty()) CloseMenus();
         else if (!windows.empty()) CloseWindow();
+        else if (land.Tool != ELandTool::None) SetLandTool(ELandTool::None);
         else return false;
         return dirty = true;
     }
@@ -290,7 +359,9 @@ bool StudioUI::HandleKey(const BPP::FKeyEvent& event) {
 
 // ---- Mouse -----------------------------------------------------------------
 bool StudioUI::InViewport(glm::vec2 p) const {
-    return areas->IsScene({p.x, p.y});
+    if (searchAnywhere) return true;
+    const float s = BPP::Slate::InterfaceScale();
+    return areas->IsScene({p.x / s, p.y / s});
 }
 glm::vec2 StudioUI::Local(glm::vec2 p) const { return p - glm::vec2(engine.editorViewport.offset.x, engine.editorViewport.offset.y); }
 glm::vec2 StudioUI::LocalMouse() const { const auto [x, y] = GetMousePosition(); return Local({x, y}); }
@@ -304,8 +375,8 @@ void StudioUI::LeftClick(int32_t x, int32_t y) {
     if (!menus.empty()) {
         // Buttons of the title bar switch menus by themselves. Any other place closes them.
         auto* target = slate.WidgetAt({float(x), float(y)});
-        bool inside = false;
-        for (const auto& menu : menus) for (const auto& widget : menu->Content.allWidgets) inside |= widget.get() == target;
+        bool inside = slate.HasOpenPopup();
+        for (const auto& menu : menus) inside |= slate.IsInside(target, menu.get());
         if (!inside && !dynamic_cast<BPP::Button*>(target)) { CloseMenus(); if (!target) return; }
     }
     const bool used = slate.OnMouseDown({float(x), float(y)});
@@ -344,7 +415,7 @@ void StudioUI::RightClick(int32_t x, int32_t y) {
     if (areas->CancelDrag()) return;
     box = EBox::None;
     if (!windows.empty()) return;
-    if (game.IsRunning() && game.Focus && InViewport({x, y})) return;
+    if (game.IsRunning() && game.Focus && InViewport({x, y})) { OrbitPressed(1, x, y); return; }
     if (!menus.empty()) { CloseMenus(); return; }
     // A tile opens the menu for its own file. Free space below the tiles belongs to the folder.
     selectedScript.clear();
@@ -377,6 +448,8 @@ void StudioUI::MouseMove(int32_t x, int32_t y) {
         const glm::vec2 wrapped{next.x, next.y};
         ClientToScreen(engine.window, &next);
         if (SetCursorPos(next.x, next.y)) lastMouse = wrapped;
+    } else if (land.Painting) {
+        land.Mouse = p;
     } else if (edit.Busy()) {
         edit.Drag(Local(p));
         dirty = true;
@@ -387,6 +460,8 @@ void StudioUI::MouseMove(int32_t x, int32_t y) {
     } else if (scene.mode == Transform::None) {
         LimitInput();
         slate.OnMouseMove({float(x), float(y)});
+        land.Mouse = p;
+        HoverView(p);
         // Shortcuts belong to the scene while the mouse is above it, except when a text is being written.
         if (Idle() && InViewport(p) && slate.GetFocused() && !slate.GetCaptured() && !slate.WantsKeyboard() && !slate.WidgetAt({float(x), float(y)})) slate.ClearFocus();
     } else {
@@ -399,6 +474,7 @@ void StudioUI::Wheel(int32_t delta) {
     LimitInput();
     const float notches = float(delta) / 120.f;
     if (slate.OnMouseWheel({float(x), float(y)}, notches)) return;
+    if (WheelLand(notches)) return;
     if (edit.Busy() || scene.ArrayCount()) {
         if (edit.Busy()) edit.Wheel(notches);
         else scene.SetArrayCount(std::clamp(scene.ArrayCount() + (notches > 0 ? 1 : -1), 1, 256), LocalMouse(), float(engine.editorViewport.extent.width), float(engine.editorViewport.extent.height));
@@ -415,13 +491,45 @@ void StudioUI::CheckWorkspace(int frame) {
     const auto clickWidget = [&](UserWidget* page, const char* name) {
         // Uses the painted place, so the test follows changes of the layout.
         auto* widget = page ? page->GetWidgetFromName(name) : nullptr;
+        // Parts such as the title of a window are pages of their own.
+        if (page && !widget) for (const auto& part : page->Content.allWidgets) if (const auto* inner = dynamic_cast<UserWidget*>(part.get()); inner && !widget) widget = inner->GetWidgetFromName(name);
         require(widget != nullptr, name);
         const auto size = engine.swapChainExtent;
         for (int y = 2; y < int(size.height); y += 4) for (int x = 2; x < int(size.width); x += 4)
-            if (slate.WidgetAt({float(x), float(y)}) == widget) { click(x, y); return; }
+            if (slate.IsInside(slate.WidgetAt({float(x), float(y)}), widget)) { click(x, y); return; }
         require(false, name);
     };
     CheckDetails(frame);
+    if (frame == 117) {
+        AddCube();
+        SetPhysics("Dynamic");
+        scene.objects[scene.active].data.position = {10, 5, 0};
+        settings.Find("p.TimeScale")->Apply(0);
+        TogglePlay();
+    }
+    if (frame == 119 || frame == 120) {
+        require(game.IsRunning(), "Play did not start");
+        if (frame == 120) TogglePlay();
+        const auto view = engine.editorViewport;
+        const int x = view.offset.x + int(view.extent.width / 2), y = view.offset.y + int(view.extent.height / 2);
+        const auto before = scene.camera;
+        game.World()->SetCameraOrbit({1, 2, 3}, {20, 45, 0}, 4);
+        require(scene.camera.View() == before.View(), "A script replaced the editor camera");
+        OrbitPressed(orbitButton, x, y);
+        MouseMove(x + 24, y + 12);
+        OrbitReleased(orbitButton);
+        require(scene.camera.View() != before.View(), "Editor camera cannot move during Play or pause");
+        scene.camera = before;
+        if (frame == 120) TogglePlay();
+    }
+    if (frame == 123) {
+        require(scene.playing && scene.time > 0 && scene.objects[scene.active].data.position.y < 5,
+                "Play did not advance a rigid body after a zero time scale");
+        StopPlay();
+        require(scene.objects[scene.active].data.position.y == 5, "Stop did not restore the rigid body");
+        scene.DeleteSelected();
+        LOG_OUT("Editor camera moved during Play and pause. Rigid body reset on Stop", true);
+    }
     if (frame == 1) require(FindPage("MainHud") && BPP::StaticClass<MainHud>() == main->Class, "The main page is not a MainHud");
     if (frame == 2) clickWidget(main.get(), "FileButton");
     if (frame == 4) { require(FindPage("FileMenu"), "The file menu did not open"); clickWidget(FindPage("FileMenu"), "SettingsButton"); }
@@ -447,7 +555,16 @@ void StudioUI::CheckWorkspace(int frame) {
         RightClick(int(r.X + r.Width) - 40, int(r.Y + r.Height) - 20);
         require(FindPage("ContentMenu"), "The content menu did not open");
     }
-    if (frame == 24) CloseMenus();
+    if (frame == 22 && writableFolder) {
+        auto* menu = FindPage("ContentMenu");
+        require(menu && !menu->GetWidgetFromName("RenameButton")->IsVisible() &&
+                !menu->GetWidgetFromName("DeleteButton")->IsVisible(), "Empty space has file actions");
+        clickWidget(menu, "ContentAddButton");
+    }
+    if (frame == 24) {
+        if (writableFolder) require(FindPage("ContentMenu") && FindPage("ContentAddMenu"), "Add did not open beside Content");
+        CloseMenus();
+    }
     if (frame == 26) {
         // Pages made in HudEditor are created from memory as well.
         for (const auto& name : BPP::FWidgetLibrary::Get().ClassNames()) {
@@ -540,6 +657,21 @@ void StudioUI::CheckWorkspace(int frame) {
         require(edit.Mesh().Closed() && edit.Mesh().faces.size() > 5000, "Edit Mode damaged the mesh");
         LeaveEditMode();
         require(scene.CanUndo() && scene.components[size_t(scene.active)].mesh != nullptr, "The edited mesh was not kept");
+    }
+    if (frame == 75) { ShowAll(); SelectAll(); OpenObjectMenu(); }
+    if (frame == 77) {
+        auto* menu = FindPage("ObjectMenu");
+        MenuItem* item = nullptr;
+        if (menu) for (const auto& widget : menu->Content.allWidgets) if (auto* row = dynamic_cast<MenuItem*>(widget.get()); row && row->Command->Text == "Selection.Delete") item = row;
+        require(item && !item->Shortcut->Text.empty(), "Delete is missing from the object menu");
+        const auto r = slate.GeometryOf(item);
+        click(int(r.X + r.Width * .5f), int(r.Y + r.Height * .5f));
+        require(scene.objects.empty() && scene.active == -1, "Delete did not clear the scene");
+    }
+    if (frame == 79) {
+        require(engine.objectscount == 0, "The renderer kept objects from an empty scene");
+        Undo();
+        require(!scene.objects.empty(), "Undo did not restore deleted objects");
     }
     if (frame == 80) Undo();
     if (frame == 32) { while (!windows.empty()) ClosePage(windows.back().get()); require(BPP::FWidgetLibrary::Get().FileReads() == 1, "hud.hud was read more than once"); }

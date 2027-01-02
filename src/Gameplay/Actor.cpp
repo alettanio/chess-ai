@@ -1,4 +1,5 @@
 #include "Gameplay/World.hpp"
+#include "Gameplay/Components.hpp"
 #include "Engine/Engine.hpp"
 #include <algorithm>
 using namespace BPP::SceneEditor;
@@ -51,13 +52,17 @@ void AActor::AddActorWorldRotation(const FRotator& r) { SetActorRotation(FRotato
 void AActor::AddActorLocalRotation(const FRotator& r) { SetActorRotation(FRotator(GetActorRotation().Quaternion() * r.Quaternion())); }
 FVector AActor::GetActorExtent() const { const auto* c = Component(); return c ? FVector(c->ShapeHalf()) * GetActorScale3D() : FVector(); }
 void AActor::AttachToActor(AActor* parent) {
-    Parent = parent == this ? nullptr : parent;
+    // An actor cannot carry something that carries it.
+    for (auto* above = parent; above; above = above->Parent) if (above->Uid == Uid) return;
+    Parent = parent;
     if (!Parent) return;
     const auto base = Parent->GetActorRotation();
     Attachment.Location = base.UnrotateVector(GetActorLocation() - Parent->GetActorLocation());
     Attachment.Rotation = FRotator(glm::inverse(base.Quaternion()) * GetActorRotation().Quaternion());
 }
 AActor* AActor::GetAttachParentActor() const { return Parent; }
+std::vector<AActor*> AActor::GetAttachedActors() const { std::vector<AActor*> found; if (World) for (const auto& actor : World->actors) if (actor->Parent && actor->Parent->Uid == Uid && !actor->bPendingKill) found.push_back(actor.get()); return found; }
+void AActor::DestroyWithChildren() { for (auto* child : GetAttachedActors()) child->DestroyWithChildren(); Destroy(); }
 
 // ---- Look ------------------------------------------------------------------
 void AActor::SetActorHiddenInGame(bool hidden) { if (const int i = GetIndex(); i >= 0 && IsHidden() != hidden) World->GetScene().SetHidden(i, hidden); }
@@ -72,6 +77,18 @@ void AActor::SetOpacity(float opacity) { auto m = GetMaterial(); m.color.w = std
 void AActor::SetRoughness(float value) { auto m = GetMaterial(); m.roughness = std::clamp(value, 0.f, 1.f); SetMaterial(m); }
 void AActor::SetMetallic(float value) { auto m = GetMaterial(); m.metallic = std::clamp(value, 0.f, 1.f); SetMaterial(m); }
 void AActor::SetEmission(float value) { auto m = GetMaterial(); m.emission = std::max(value, 0.f); SetMaterial(m); }
+bool AActor::SetMaterialMap(EMaterialMap map, const std::string& texture) { if (World) World->OnlyMainThread("SetMaterialMap"); return World && World->GetScene().SetMaterialMap(GetIndex(), map, texture); }
+bool AActor::SetScalarParameter(const std::string& name, float value) { return World && World->GetScene().SetMaterialParameter(GetIndex(), name, double(value)); }
+bool AActor::SetVectorParameter(const std::string& name, const BPP::FLinearColor& value) { auto list = FJson::Array(); for (const float v : {value.R, value.G, value.B, value.A}) list.Add(double(v)); return World && World->GetScene().SetMaterialParameter(GetIndex(), name, list); }
+bool AActor::SetTextureParameter(const std::string& name, const std::string& texture) { if (World) World->OnlyMainThread("SetTextureParameter"); return World && World->GetScene().SetMaterialParameter(GetIndex(), name, texture); }
+float AActor::GetScalarParameter(const std::string& name) const { return World ? float(World->GetScene().GetMaterialParameter(GetIndex(), name).AsNumber()) : 0; }
+BPP::FLinearColor AActor::GetVectorParameter(const std::string& name) const { const auto v = World ? World->GetScene().GetMaterialParameter(GetIndex(), name) : FJson(); return {float(v[size_t(0)].AsNumber()), float(v[size_t(1)].AsNumber()), float(v[size_t(2)].AsNumber()), float(v[size_t(3)].AsNumber(1))}; }
+void AActor::SetEmissionColor(const BPP::FLinearColor& color) { auto m = GetMaterial(); m.glow = {color.R, color.G, color.B}; SetMaterial(m); }
+void AActor::SetClearCoat(float strength, float roughness) { auto m = GetMaterial(); m.clearCoat = std::clamp(strength, 0.f, 1.f); m.clearCoatRoughness = std::clamp(roughness, 0.f, 1.f); SetMaterial(m); }
+void AActor::SetTwoSided(bool twoSided) { auto m = GetMaterial(); m.flags = twoSided ? m.flags | MaterialTwoSided : m.flags & ~uint32_t(MaterialTwoSided); SetMaterial(m); }
+void AActor::SetAlphaCut(float opacity) { auto m = GetMaterial(); m.alphaCut = std::clamp(opacity, 0.f, 1.f); m.flags = opacity > 0 ? m.flags | MaterialMasked : m.flags & ~uint32_t(MaterialMasked); SetMaterial(m); }
+void AActor::SetLampSettings(const FLampSettings& settings) { if (auto* c = Component()) c->lamp = settings; }
+FLampSettings AActor::GetLampSettings() const { const auto* c = Component(); return c ? c->lamp : FLampSettings{}; }
 void AActor::SetTextureTiling(float u, float v, float offsetU, float offsetV) { auto m = GetMaterial(); m.tiling = {u, v}; m.offset = {offsetU, offsetV}; SetMaterial(m); }
 void AActor::SetCastShadow(bool cast) { auto m = GetMaterial(); m.flags = cast ? m.flags & ~uint32_t(MaterialNoShadow) : m.flags | MaterialNoShadow; SetMaterial(m); }
 void AActor::SetLodSettings(const FLodSettings& settings) { if (const int i = GetIndex(); i >= 0) World->GetScene().SetLodSettings(i, settings); }
@@ -151,8 +168,8 @@ namespace BPP::Gameplay {
 bool IsActorClass(const BppClass& type) { return type.CreateScript && type.Name != "AActor" && BppClassRegistry::Get().IsChildOf(&type, "AActor"); }
 std::vector<std::pair<std::string, BppValue>> DefaultValues(const BppClass& type) {
     std::vector<std::pair<std::string, BppValue>> values;
-    if (!type.CreateScript) return values;
-    const std::unique_ptr<BppScript> object(type.CreateScript());
+    if (!type.CreateObject) return values;
+    const std::unique_ptr<UObject> object(type.CreateObject());
     for (const auto& property : type.Properties) values.emplace_back(property.Name, property.Get(object->Self));
     return values;
 }

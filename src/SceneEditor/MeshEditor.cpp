@@ -484,23 +484,47 @@ void MeshEditor::Weights() {
 }
 void MeshEditor::PreviewCut() {
     preview.clear();
-    if (cutEdge == NoIndex) return;
-    bool closed = false;
-    std::vector<uint32_t> strip;
-    const auto ring = base->EdgeRing(cutEdge, &strip, &closed);
-    if (strip.empty()) return;
-    // The cut itself knows the order of the edges, so the preview uses its result.
-    auto cut = *base;
-    if (!cut.LoopCut(cutEdge, cuts)) return;
-    for (const auto& e : cut.edges) if (e.selected) { preview.push_back(cut.vertices[e.a].pos); preview.push_back(cut.vertices[e.b].pos); }
+    if (cutEdge != NoIndex) preview = base->LoopCutLines(cutEdge, cuts);
+}
+uint32_t MeshEditor::PickCut(glm::vec2 mouse) const {
+    const auto edge = Pick(mouse, ESelect::Edge);
+    if (edge != NoIndex) return edge;
+    const auto face = Pick(mouse, ESelect::Face);
+    if (face == NoIndex) return NoIndex;
+    const auto matrix = Matrix(0);
+    uint32_t best = NoIndex;
+    float nearest = FLT_MAX;
+    for (uint32_t i = 0; i < mesh->faces[face].count; ++i) {
+        const auto e = mesh->cornerEdge[mesh->faces[face].first + i];
+        const auto a = matrix * glm::vec4(mesh->vertices[mesh->edges[e].a].pos, 1), b = matrix * glm::vec4(mesh->vertices[mesh->edges[e].b].pos, 1);
+        if (a.w < 1e-3f || b.w < 1e-3f) continue;
+        float t;
+        const float d = SegmentDistance(mouse, (glm::vec2(a) / a.w + 1.f) * view * .5f, (glm::vec2(b) / b.w + 1.f) * view * .5f, t);
+        if (d < nearest) { nearest = d; best = e; }
+    }
+    return best;
+}
+bool MeshEditor::SnapPair(glm::vec2 mouse, glm::vec3& from, glm::vec3& to) {
+    from = pivot;
+    float nearest = FLT_MAX;
+    for (size_t v = 0; v < origin.size(); ++v) if (mesh->vertices[v].selected) {
+        glm::vec2 p;
+        if (!ProjectPoint(scene.camera, view, origin[v], p)) continue;
+        const float d = glm::dot(p - start, p - start);
+        if (d < nearest) { nearest = d; from = origin[v]; }
+    }
+    if (!scene.SnapTarget(mouse, view, to, &offsetBase)) return false;
+    scene.snapped = to;
+    return true;
 }
 bool MeshEditor::Drag(glm::vec2 mouse) {
     if (!Busy() || Object() < 0) return false;
     last = mouse;
+    scene.snapped.reset();
     DragInput input{scene.camera, start, mouse, view, axis, pivot, direction, &typed};
     if (tool == ETool::LoopCut) {
         if (typed.Has()) cuts = std::clamp(int(typed.Value()), 1, 64);
-        const auto edge = Pick(mouse, ESelect::Edge);
+        const auto edge = PickCut(mouse);
         if (edge != cutEdge || typed.Has()) { cutEdge = edge; PreviewCut(); ++revision; }
         return true;
     }
@@ -513,7 +537,7 @@ bool MeshEditor::Drag(glm::vec2 mouse) {
         else if (ProjectPoint(scene.camera, view, glm::vec3(model * glm::vec4(base->vertices[e.a].pos, 1)), a) && ProjectPoint(scene.camera, view, glm::vec3(model * glm::vec4(base->vertices[e.b].pos, 1)), b)) {
             const float length = glm::dot(b - a, b - a);
             if (length > 1) slide = glm::dot(mouse - start, b - a) / length * float(cuts + 1);
-            if (scene.snap) slide = std::round(slide * 10) / 10;
+            if (scene.Snaps(Transform::Move)) slide = std::round(slide * 10) / 10;
         }
         slide = std::clamp(slide, -1.f, 1.f);
         auto work = std::make_shared<EditMesh>(*base);
@@ -541,9 +565,23 @@ bool MeshEditor::Drag(glm::vec2 mouse) {
     glm::vec3 move(0), factors(1);
     glm::quat turn(1, 0, 0, 0);
     float degrees = 0;
-    if (tool == ETool::Rotate) { turn = DragRotate(input, scene.snap ? scene.snapRotate : 0.f, &degrees); amount = degrees; }
-    else if (tool == ETool::Scale) { factors = DragScale(input, scene.snap ? scene.snapScale : 0.f); amount = factors[axis < 0 ? 0 : axis >= 3 ? (axis - 2) % 3 : axis]; }
-    else { if (!DragMove(input, scene.snap ? scene.snapMove : 0.f, move)) return false; amount = glm::length(move); }
+    glm::vec3 from, to;
+    const bool snaps = scene.Snaps(tool == ETool::Rotate ? Transform::Rotate : tool == ETool::Scale ? Transform::Scale : Transform::Move), things = snaps && !typed.Has() && scene.SnapsToThings();
+    if (tool == ETool::Rotate) { if (!(things && SnapPair(mouse, from, to) && SnapRotate(input, from, to, turn, &degrees))) turn = DragRotate(input, snaps && !scene.SnapsToThings() ? scene.snapRotate : 0.f, &degrees); amount = degrees; }
+    else if (tool == ETool::Scale) { if (!(things && SnapPair(mouse, from, to) && SnapScale(input, from, to, factors))) factors = DragScale(input, snaps && !scene.SnapsToThings() ? scene.snapScale : 0.f); amount = factors[axis < 0 ? 0 : axis >= 3 ? (axis - 2) % 3 : axis]; }
+    else {
+        const bool geometry = snaps && !typed.Has() && scene.snapTo != ESnapTo::Steps;
+        if (!DragMove(input, snaps && !geometry ? scene.snapMove : 0.f, move)) return false;
+        if (geometry) {
+            const bool found = SnapPair(mouse, from, to);
+            if (scene.snapTo == ESnapTo::Grid) { move = glm::round((from+move)/scene.snapMove)*scene.snapMove-from; scene.snapped.reset(); }
+            else if (found) move = to-from;
+            if (axis >= 0 && axis < 3) move = input.axes[axis] * glm::dot(move,input.axes[axis]);
+            else if (axis >= 3) move[axis%3] = 0;
+            else if (glm::length(direction) > .5f) move = direction * glm::dot(direction, move);
+        }
+        amount = glm::length(move);
+    }
     const auto turnAxis = glm::length(glm::vec3(turn.x, turn.y, turn.z)) > 1e-9f ? glm::normalize(glm::vec3(turn.x, turn.y, turn.z)) : glm::vec3(0, 1, 0);
     const float angle = glm::length(glm::vec3(turn.x, turn.y, turn.z)) > 1e-9f ? 2 * std::atan2(glm::length(glm::vec3(turn.x, turn.y, turn.z)), turn.w) : 0.f;
     for (size_t v = 0; v < mesh->vertices.size(); ++v) {
@@ -582,8 +620,10 @@ bool MeshEditor::Wheel(float steps) {
 }
 void MeshEditor::Confirm() {
     if (!Busy()) return;
+    scene.snapped.reset();
     if (tool == ETool::LoopCut) {
-        if (preview.empty()) { Cancel(); return; }
+        // Beside the mesh a click ends the tool. An edge that cannot be cut only says why, see Status().
+        if (preview.empty()) { if (cutEdge == NoIndex) Cancel(); return; }
         // The next click fixes the place of the cut between the two sides.
         tool = ETool::LoopSlide;
         start = last;
@@ -609,6 +649,7 @@ void MeshEditor::Confirm() {
 }
 void MeshEditor::Cancel() {
     if (!Busy()) return;
+    scene.snapped.reset();
     const auto old = base;
     const bool untouched = tool == ETool::LoopCut;
     tool = ETool::None;
@@ -632,7 +673,7 @@ std::string MeshEditor::Status() const {
     std::string text = names[size_t(tool)];
     if (axis >= 0) for (int i = 0; i < 3; ++i) if (axis == i || (axis >= 3 && axis - 3 != i)) text += std::string("  ") + char('X' + i);
     char number[48] = "";
-    if (tool == ETool::LoopCut) std::snprintf(number, sizeof number, "  %d", cuts);
+    if (tool == ETool::LoopCut) std::snprintf(number, sizeof number, cutEdge != NoIndex && preview.empty() ? "  only works between faces with 4 sides" : "  %d", cuts);
     else if (!typed.text.empty()) std::snprintf(number, sizeof number, "  [%s]", typed.text.c_str());
     else if (tool == ETool::LoopSlide) std::snprintf(number, sizeof number, "  %.2f", double(slide));
     else if (Busy()) std::snprintf(number, sizeof number, tool == ETool::Rotate ? "  %.1f deg" : "  %.3f", double(amount));
@@ -677,6 +718,12 @@ void MeshEditor::Shapes(std::vector<OverlayShape>& shapes) const {
         line(center, center, color, color, dotSize - 2);
     }
     for (size_t i = 0; i + 1 < preview.size(); i += 2) line(preview[i], preview[i + 1], PreviewColor, PreviewColor, lineSize + 1.2f);
+    if (scene.snapped) {
+        std::vector<OverlayShape> marks;
+        scene.SnapShapes(view, marks);
+        const auto inverse = glm::inverse(Model());
+        for (auto& mark : marks) { for (auto* p : {&mark.a, &mark.b, &mark.c}) *p = glm::vec3(inverse * glm::vec4(*p, 1)); shapes.push_back(mark); }
+    }
     if (proportional && (tool == ETool::Move || tool == ETool::Rotate || tool == ETool::Scale)) {
         // The circle faces the camera, which cannot move while a tool is active.
         const auto inverse = glm::inverse(Model());

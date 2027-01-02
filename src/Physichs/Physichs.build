@@ -1,4 +1,6 @@
 [Physichs]
 Type = SharedLibrary
+# The name was written wrong. The DLL and the old folder keep it for projects that already use them.
+Alias = Physics
 Sources = *.cpp
 Defines = BPP_PHYSICHS_EXPORTS

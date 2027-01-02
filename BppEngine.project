@@ -1,7 +1,8 @@
 # Project settings read by BppBuildTool.exe. Modules are described in *.build files.
 [Project]
 Name = BppEngine
-Standard = c++17
+Standard = c++20
+CompilerFlags = -fno-char8_t, -Wno-deprecated-declarations
 Compiler = g++
 Assembler = nasm
 ResourceCompiler = windres

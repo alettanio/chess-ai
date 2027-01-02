@@ -47,6 +47,24 @@ void ContentPanel::OnRefresh() {
     if (current >= 0) Folders->Selection.insert(current);
 }
 void ContentPanel::SearchAssets(std::string) { rebuildTiles = true; }
+bool ContentPanel::OnDragOver(const FDragDropOperation& operation, const FPointerEvent& event) {
+    auto& studio = Studio();
+    if (operation.Type != "Asset" || !studio.writableFolder || studio.showEngine || !Folders->IsVisible()) return false;
+    const auto rect = studio.slate.GeometryOf(Folders);
+    if (!rect.Contains(event.Position)) return false;
+    const int row = Folders->RowAt({event.Position, rect});
+    if (row < 0 || size_t(row) >= studio.folders.size()) return false;
+    Folders->bDropOnRows = true;
+    Folders->DropRow = row;
+    return true;
+}
+void ContentPanel::OnDragLeave() { Folders->DropRow = -1; }
+bool ContentPanel::OnDrop(const FDragDropOperation& operation, const FPointerEvent& event) {
+    const bool valid = OnDragOver(operation, event);
+    const int row = Folders->DropRow;
+    OnDragLeave();
+    return valid && Studio().DropInFolder(operation.Payload, Studio().folders[size_t(row)].path);
+}
 void ContentPanel::FolderChosen() {
     const auto row = Folders->CurrentRow;
     if (row >= 0 && size_t(row) < Studio().folders.size()) Studio().Navigate(Studio().folders[size_t(row)].path);
@@ -63,7 +81,7 @@ void ContentPanel::BuildTiles() {
     Tiles->ClearChildren();
     tiles.clear();
     for (const auto& asset : Studio().assets) {
-        if (!Contains(asset.path.filename().u8string(), AssetSearch->Text)) continue;
+        if (!Contains(asset.hudClass.empty() ? asset.path.filename().u8string() : asset.hudClass, AssetSearch->Text)) continue;
         auto tile = CreateWidget<ContentTile>();
         // Folders with thousands of files stay fast. The search finds the rest.
         if (!tile || !tile->MissingWidgets.empty() || tiles.size() >= 400) break;

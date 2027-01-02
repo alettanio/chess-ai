@@ -1,8 +1,10 @@
 // Behaviour of the controls declared in Widgets.hpp. Painting lives in Slate/WidgetPainter.cpp.
 #include "PWidget/Widgets.hpp"
 #include "Core/Core.h"
+#include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <utility>
 
 namespace BPP {
 namespace {
@@ -563,7 +565,20 @@ void ItemsView::SelectRow(int32_t row, bool add, bool range) {
     ScrollRowIntoView(row);
     if (moved || before != Selection) OnSelectionChanged.Broadcast();
 }
+int32_t ItemsView::ButtonAt(const FPointerEvent& event, int32_t row) const {
+    if (row < 0 || size_t(row) >= RowButtons.size() || RowButtons[size_t(row)].empty()) return -1;
+    const auto count = int32_t(std::count(RowButtons[size_t(row)].begin(), RowButtons[size_t(row)].end(), '|')) + 1;
+    const float from = event.Geometry.Width - (MaxScroll() > 0 ? 10.0f : 1.0f) - float(count) * 20.0f, x = event.Local().X;
+    return x < from ? -1 : std::min(count - 1, int32_t((x - from) / 20.0f));
+}
 FReply ItemsView::OnMouseButtonDown(const FPointerEvent& event) {
+    if (event.Button == 1 && OnContext) {
+        const int32_t row = RowAt(event);
+        if (row < 0) return FReply::Unhandled();
+        if (!IsRowSelected(row)) SelectRow(row);
+        OnContext(row);
+        return FReply::Handled();
+    }
     if (event.Button != 0) return FReply::Unhandled();
     ViewHeight = event.Geometry.Height;
     const auto local = event.Local();
@@ -577,9 +592,12 @@ FReply ItemsView::OnMouseButtonDown(const FPointerEvent& event) {
     const int32_t row = RowAt(event);
     if (row < 0) return FReply::Handled().SetFocus();
     if (RowExpansion(row) >= 0 && local.X < float(RowDepth(row) + 1) * 16.0f + 6.0f) { ToggleRow(row); return FReply::Handled().SetFocus(); }
-    SelectRow(row, event.Ctrl, event.Shift);
+    if (const int32_t button = ButtonAt(event, row); button >= 0) { if (OnRowButton) OnRowButton(row, button); return FReply::Handled().SetFocus(); }
+    PendingRow = -1;
+    if (bDropOnRows && !event.Ctrl && !event.Shift && event.ClickCount != 2 && Selection.size() > 1 && IsRowSelected(row)) { PendingRow = row; CurrentRow = row; }
+    else SelectRow(row, event.Ctrl, event.Shift);
     if (event.ClickCount == 2) {
-        if (RowExpansion(row) >= 0) ToggleRow(row);
+        if (RowExpansion(row) >= 0 && !bDropOnRows) ToggleRow(row);
         OnItemActivated.Broadcast();
         return FReply::Handled().SetFocus();
     }
@@ -596,7 +614,11 @@ FReply ItemsView::OnMouseMove(const FPointerEvent& event) {
     HoveredRow = event.Geometry.Contains(event.Position) ? RowAt(event) : -1;
     return FReply::Unhandled();
 }
-FReply ItemsView::OnMouseButtonUp(const FPointerEvent&) { DraggingBar = false; return FReply::Handled(); }
+FReply ItemsView::OnMouseButtonUp(const FPointerEvent&) {
+    DraggingBar = false;
+    if (const int32_t row = std::exchange(PendingRow, -1); row >= 0 && row < RowCount()) SelectRow(row);
+    return FReply::Handled();
+}
 FReply ItemsView::OnMouseWheel(const FPointerEvent& event) {
     ViewHeight = event.Geometry.Height;
     const float before = ScrollOffset;
@@ -624,6 +646,7 @@ FReply ItemsView::OnKeyDown(const FKeyEvent& event) {
     return FReply::Handled();
 }
 bool ItemsView::OnDragDetected(FDragDropOperation& operation) {
+    PendingRow = -1;
     if (!bAllowReorder || CurrentRow < 0) return false;
     operation = {this, "ItemsView.Row", std::to_string(CurrentRow), RowText(CurrentRow)};
     return true;
@@ -633,7 +656,7 @@ bool ItemsView::OnDragOver(const FDragDropOperation& operation, const FPointerEv
     // Scroll when the item is held near an edge.
     if (event.Local().Y < ItemHeight * 0.5f) ScrollOffset = std::max(0.0f, ScrollOffset - 4);
     if (event.Local().Y > event.Geometry.Height - ItemHeight * 0.5f) ScrollOffset = std::min(MaxScroll(), ScrollOffset + 4);
-    DropRow = std::clamp(int32_t((event.Local().Y + ScrollOffset) / std::max(4.0f, ItemHeight) + 0.5f), 0, RowCount());
+    DropRow = std::clamp(int32_t((event.Local().Y + ScrollOffset) / std::max(4.0f, ItemHeight) + (bDropOnRows ? 0.0f : 0.5f)), 0, RowCount());
     return true;
 }
 bool ItemsView::OnDrop(const FDragDropOperation& operation, const FPointerEvent& event) {
@@ -644,6 +667,7 @@ bool ItemsView::OnDrop(const FDragDropOperation& operation, const FPointerEvent&
 }
 
 bool ListView::MoveRow(int32_t from, int32_t to) {
+    if (OnMoved) return from >= 0 && from < RowCount() && to != from && OnMoved(from, to);
     if (from < 0 || from >= RowCount() || to < 0 || to > RowCount() || to == from || to == from + 1) return false;
     auto item = std::move(Items[size_t(from)]);
     Items.erase(Items.begin() + from);

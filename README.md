@@ -1,6 +1,6 @@
 # BPP Engine
 
-Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu działający jak Widget Blueprint w Unreal Engine, fizykę, skrypty C++, refleksję i własny system budowania.
+Silnik 3D w C++20 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu działający jak Widget Blueprint w Unreal Engine, fizykę, AI z nawigacją, teren z roślinami, skrypty C++, refleksję i własny system budowania.
 
 | Program | Do czego służy |
 | --- | --- |
@@ -20,6 +20,9 @@ Silnik 3D w C++17 na Windows i Vulkan. Ma edytor sceny, edytor interfejsu dział
 - [Okna i przestrzenie robocze](#okna-i-przestrzenie-robocze)
 - [Details: modyfikatory, fizyka i skrypty](#details-modyfikatory-fizyka-i-skrypty)
 - [Modele i assety](#modele-i-assety)
+- [Postacie komputera i nawigacja](#postacie-komputera-i-nawigacja)
+- [Teren, rośliny, drogi i duże mapy](#teren-rośliny-drogi-i-duże-mapy)
+- [Hierarchia, komponenty i prefaby](#hierarchia-komponenty-i-prefaby)
 - [Edit Mode](#edit-mode)
 - [Ustawienia i klawisze](#ustawienia-i-klawisze)
 - [1. Skrypty i Play](#1-skrypty-i-play)
@@ -67,7 +70,9 @@ MojaGra/
 
 - **Nowy projekt i otwieranie:** **File → Projects** (Ctrl+Shift+O). Edytor uruchamia się wtedy od nowa. Następnym razem sam otworzy ostatni projekt. Możesz też uruchomić `app.exe ścieżka\MojaGra.bppproject`.
 - **Stare pliki:** opcja **Take scripts and assets from Engine/Content** kopiuje do projektu to, co było w silniku. Oryginały zostają.
-- **Copy the DLLs:** po zbudowaniu skryptów kopiuje do `Binaries` tylko te DLL, których naprawdę używa Twoja gra. Własne biblioteki DLL też wrzuć do `Binaries`.
+- **Install physics and game libraries automatically** jest domyślnie włączone. Przy otwieraniu projektu i po kompilacji skryptów edytor uzupełnia w `Binaries` biblioteki fizyki, rozgrywki oraz ich zależności. Działa również w projekcie bez skryptów.
+- **File → Game settings → Install or repair libraries** jednorazowo uzupełnia biblioteki. Z terminala wykonaj `app.exe MojaGra.bppproject --repair-libraries`. Własne biblioteki DLL umieść w `Binaries`.
+- Aby sprawdzić grawitację, ustaw kostkę nad podłożem, wybierz **Physics → Rigid body** dla kostki oraz **Physics → Static collider** dla podłoża i uruchom grę klawiszem **F5**.
 - **Poziomy:** Ctrl+S zapisuje otwarty poziom, a **Save level as** (Ctrl+Shift+S) tworzy kolejny.
 
 **Granie bez edytora**
@@ -92,23 +97,63 @@ Na początku po prawej jest lista obiektów (**Outliner**) i szczegóły zaznacz
 | A / Alt+A | Zaznacza wszystko / nic. |
 | G / R / S | Przesuwa, obraca, skaluje. LPM lub Enter zatwierdza, PPM lub Esc anuluje. |
 | X, Y, Z w trakcie ruchu | Tylko ta oś. Z Shiftem wszystkie osie oprócz tej. |
-| Ctrl+Shift+Tab | Przyciąganie do kroków z ustawień. |
+| Shift+Tab / Shift+S | Włącza lub wyłącza przyciąganie / menu przyciągania. |
+| Ctrl w trakcie ruchu | Na chwilę odwraca przyciąganie. |
 | Alt+G / Alt+R / Alt+S | Zeruje pozycję i obrót, przywraca skalę 1. |
 | Shift+D / Delete | Duplikuje / usuwa. |
 | H / Shift+H / Alt+H | Ukrywa zaznaczone, ukrywa resztę, pokazuje wszystko. |
-| Shift+A | Menu dodawania: siatki, światła, kamery, demo fizyki. |
+| Shift+A | Menu dodawania przy kursorze: siatki, światła, kamery, demo fizyki. |
 | Ctrl+Z / Ctrl+Shift+Z lub Ctrl+Y | Cofa / ponawia. |
 | Ctrl+S / Ctrl+O | Zapisuje / wczytuje otwarty poziom. |
 | Ctrl+Shift+S | Zapisuje poziom pod nową nazwą. |
 | Ctrl+Alt+B / H / F / R, X | Łączy obiekty: przegub, zawias, sztywno, lina. X usuwa złącza. |
 | Q lub PPM | Menu obiektu. |
 | B | Zaznaczanie prostokątem. Shift dodaje, Ctrl odejmuje. |
+| Ctrl+P / Ctrl+Shift+P | Dołącza do aktywnego obiektu / odłącza. |
+| Shift+G | Zaznacza też dzieci. |
 | Ctrl+J | Łączy zaznaczone siatki w jeden obiekt. |
 | Shift+R | Kopie w rzędzie. Kółko zmienia ich liczbę. |
-| Ctrl+A / Ctrl+Shift+C | Wtapia obrót i skalę w siatkę / przenosi środek obiektu na środek siatki. |
+| Ctrl+A | Menu Apply: pozycja, obrót, skala albo wszystko razem. Ctrl+Shift+A od razu wtapia obrót i skalę. |
+| Ctrl+Shift+C | Przenosi środek obiektu na środek siatki. |
 | Ctrl+M / End | Odbicie lustrzane w osi X / opuszcza obiekt na powierzchnię pod nim. |
 
 W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartość, np. **G**, **X**, `2`, Enter.
+
+**Gizmo i przyciąganie**
+
+Przy zaznaczeniu widać uchwyty. Strzałka przesuwa wzdłuż osi, kwadrat w płaszczyźnie, pierścień obraca, kostka skaluje, a środkowy punkt działa we wszystkich kierunkach. Uchwyt zawsze zostaje pod kursorem.
+
+| Klawisz | Działanie |
+| --- | --- |
+| Alt+1, 2, 3, 4 | Bez uchwytów, przesuwanie, obrót, skala. |
+| Alt+Q albo **Handles** | Wszystkie opcje: osie i punkt obrotu. |
+| Alt+X | Osie: świata, obiektu, rodzica, widoku. |
+| Alt+W / Alt+Shift+W | Punkt obrotu: środek, aktywny obiekt, każdy osobno, wybrane miejsce / ustawia to miejsce pod kursorem. |
+| Alt+Shift+M | Miarka: dwa kliknięcia dają odległość, trzecie kąt. Esc kończy. |
+
+Magnes w nagłówku widoku 3D włącza przyciąganie, a lista obok niego mówi, co ma robić: do czego przyciąga (kroki, powierzchnia, wierzchołek, krawędź, środek krawędzi, środek ściany, siatka świata), czy działa przy przesuwaniu, obrocie i skali oraz jakie są kroki. Przy obrocie i skali róg złapany myszą ustawia się jak najbliżej celu. Żółte kółko pokazuje znalezione miejsce.
+
+**Jak blisko i jak daleko widać**
+
+Klawisz **N** albo ikona po prawej stronie nagłówka chowa i pokazuje mały panel w widoku 3D. **Near** i **Far** to najbliższa i najdalsza płaszczyzna, od 0,0001 do miliona jednostek. Domyślnie obie dobierają się same do przybliżenia (**Automatic**), a wpisanie liczby je ustala. Ustalone wartości dostaje też gra. W panelu są też pole widzenia, odległość i szybkość przybliżania.
+
+**Kilka obiektów i kilka poziomów**
+
+| Klawisz | Działanie |
+| --- | --- |
+| Ctrl+Alt+C / Ctrl+Alt+V | Kopiuje właściwości / wkleja wybraną część, np. materiał lub fizykę. |
+| Alt+L / Alt+F | Blokuje obiekt / przenosi do folderu na liście. |
+| Ctrl+N / Ctrl+Shift+N | Nowy poziom / lista otwartych poziomów i wszystkich z projektu. |
+| Ctrl+Tab / Ctrl+W | Następny otwarty poziom / zamyka bieżący. |
+| Ctrl+Alt+S | Zapisuje wszystko. |
+| Ctrl+H | Historia zmian. Klik wraca do wybranego kroku. |
+| F3 | Szukanie dowolnego polecenia, także dodawania obiektów i modyfikatorów. Ta sama lista jest pod lupą w nagłówku widoku 3D. |
+
+- Zmiana w Details działa na wszystkie zaznaczone obiekty tego samego rodzaju. Wyłączysz to przyciskiem **…** obok nazwy.
+- **Outliner:** przeciągnij obiekt na inny, żeby go dołączyć, albo na folder. Oko ukrywa, kłódka blokuje. Przycisk filtra wybiera rodzaj, kolejność i foldery.
+- **Assety** można przeciągać z przeglądarki do sceny, na obiekt i na Details.
+- Gwiazdka przy nazwie poziomu oznacza niezapisane zmiany. Program pyta o nie przy zamykaniu.
+- Co 5 minut zmieniony poziom ma kopię w `Saved/Autosave` (trzy ostatnie). Po awarii edytor sam ją zaproponuje. **File → Copies of the editor** pokazuje wszystkie.
 
 **Widok**
 
@@ -122,15 +167,18 @@ W trakcie przesuwania, obracania i skalowania możesz wpisać dokładną wartoś
 | Num 5 | Perspektywa lub widok ortogonalny. |
 | C lub Num 0 | Widok z kamery sceny. |
 | Alt+V | Lit, Unlit, Normals. |
+| Alt+Shift+V | Wszystkie rodzaje widoku: także siatka, głębia, współrzędne tekstur, LOD, liczba lamp, koszt shadera i prześwietlenie. |
+| Alt+C / Alt+B / Alt+Shift+G | Collidery / kości / siatka na podłodze. |
 | F5 / Shift+F5 / F6 | Gra: start i pauza / stop i powrót / jedna klatka. |
 | Alt+P | Gra w osobnym oknie. |
 | Ctrl+Spacja / Shift+Spacja | Powiększa okno pod myszą / pokazuje lub chowa przeglądarkę plików. |
 | Ctrl+, / Ctrl+K / F1 | Ustawienia / klawisze / pomoc. |
-| F3 / ~ | Profiler / konsola. |
+| Shift+F3 / ~ | Profiler / konsola. |
 
 - **Liczby** w panelu szczegółów wpiszesz po kliknięciu albo zmienisz, przeciągając po polu.
 - **Tekstury:** w zakładce Material wybierz **Choose** albo **Import**. Obsługiwane są PNG, JPG, BMP, GIF (pierwsza klatka), TGA, PSD, HDR, PIC i PNM. Import tworzy plik `.bppasset` w folderze, który widać w przeglądarce.
-- **Przeglądarka plików** pokazuje `Content` i `Source` projektu. Nowe klasy zawsze trafiają do `Source`. **Engine files** pokazuje cały folder Engine. Prawy przycisk myszy tworzy klasę lub folder, zmienia nazwę i usuwa. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Usunięte pliki trafiają do `Intermediate/Trash` w projekcie.
+- **Content Browser** pokazuje `Content` i `Source` projektu. Kliknij prawym przyciskiem i najedź na **Add**, aby utworzyć folder, klasę C++, poziom, materiał lub animację. Po zaznaczeniu obiektu w scenie możesz też zapisać prefab, siatkę lub materiał. Nowe klasy trafiają do `Source`.
+- **Rename** i **Delete** działają na klikniętym pliku, folderze lub klasie. Zmiana nazwy klasy poprawia oba jej pliki, ale nie odwołania w innych plikach. Zmiana nazwy folderu może wymagać poprawienia ścieżek do jego zawartości. Usunięte elementy trafiają do `Intermediate/Trash` w projekcie.
 
 ## Okna i przestrzenie robocze
 
@@ -138,7 +186,7 @@ Każde okno można zmienić, podzielić i połączyć, tak jak w Blenderze.
 
 | Czynność | Jak |
 | --- | --- |
-| Zmiana rodzaju okna | Ikona po lewej w nagłówku: 3D Viewport, Outliner, Properties, Content Browser, Text Editor, Console, Statistics. |
+| Zmiana rodzaju okna | Ikona po lewej w nagłówku: 3D Viewport, Outliner, Properties, Content Browser, Text Editor, Material Editor, Animation Editor, Console, Statistics. |
 | Zmiana rozmiaru | Przeciągnij krawędź między oknami. |
 | Podział | Przeciągnij róg okna do środka. |
 | Połączenie | Przeciągnij róg na sąsiednie okno. |
@@ -149,6 +197,7 @@ Każde okno można zmienić, podzielić i połączyć, tak jak w Blenderze.
 - **Przestrzenie robocze** (Layout, Modeling, Scripting, Debug) są na górze. **+** dodaje nową, a prawy przycisk zmienia nazwę, powiela, usuwa i przywraca układ. Ctrl+PageUp i Ctrl+PageDown przełączają.
 - **Text Editor** otwiera i zapisuje (Ctrl+S) pliki projektu. Dwuklik na pliku otwiera go tam, jeśli to okno jest widoczne, a z Ctrl w VS Code.
 - Widok 3D może być tylko jeden. Wybranie go w innym oknie zamienia oba miejscami.
+- **View → Shape of the picture** pokazuje obraz w proporcjach albo dokładnej rozdzielczości gry, a **Safe frames** granice dla ważnych rzeczy i napisów.
 - Układ zapisuje się w `Engine/Config/Layout.json`.
 
 ## Details: modyfikatory, fizyka i skrypty
@@ -196,7 +245,57 @@ Model od razu pojawia się w scenie. Jego części są grupą: klik zaznacza ca�
 - Ponowny import pliku o tej samej nazwie podmienia asset.
 - Stare pliki `.bc7`, `.wav` i `.scene` nadal działają. **File → Convert old files** zamienia je na `.bppasset`, a oryginały przenosi do kosza projektu.
 
-FBX czyta biblioteka [ufbx](https://github.com/ufbx/ufbx) (licencja MIT, `third_party/ufbx`). Szkielety, animacje oraz mapy normalnych, chropowatości i metalu nie są importowane, a program mówi o tym po imporcie.
+FBX czyta biblioteka [ufbx](https://github.com/ufbx/ufbx) (licencja MIT, `third_party/ufbx`). Z FBX i glTF importują się też kości, animacje, kształty (morph targets) i mapy materiałów.
+
+## Edytor materiałów
+
+Prawy przycisk na materiale → **Edit material**. Nody łączysz, przeciągając od wyjścia do wejścia. Podgląd na kuli, kostce, płaszczyźnie albo zaznaczonym modelu zmienia się od razu. Błędne połączenia i pętle są odrzucane z wyjaśnieniem.
+
+- Parametry z grafu widać w Details, więc każdy obiekt może mieć własny kolor lub liczbę. Ze skryptu: `SetVectorParameter("Tint", …)`.
+- **New instance of material** tworzy materiał, który zapisuje tylko różnice.
+- Funkcje materiału to grafy, których można użyć jako jednego noda.
+
+## Animacje
+
+Zaimportowana postać ma szkielet i klipy. W **Details → Object → Animation** wybierasz klip albo graf, a **Edit animation** otwiera edytor.
+
+- **Klip:** oś czasu, klucze, krzywe, zdarzenia, prędkość, powtarzanie i ruch korzenia.
+- **Graf:** automaty stanów z warunkami, Blend Space 1D i 2D, warstwy, montaże, IK, Look At i zmienne, które ustawia skrypt.
+- Klipy pasują też do innych szkieletów o podobnych nazwach kości.
+- Skrypt steruje postacią przez `UAnimationComponent`: `SetNumber`, `PlayMontage`, `AttachActor`, `StartRagdoll`.
+
+## Postacie komputera i nawigacja
+
+Dodaj do postaci trzy komponenty: **UNavigationComponent** (chodzi i omija), **UPerceptionComponent** (widzi, słyszy, pamięta) i **UBehaviorComponent** (wykonuje drzewo zachowań).
+
+- **Siatka nawigacji** powstaje sama z nieruchomych colliderów. **Alt+N** ją pokazuje. W **Details → Object → Navigation** obiekt może być błotem, dziurą, granicą siatki albo skokiem.
+- **Drzewo zachowań:** **Content → Add → Behavior tree** i dwuklik. W trakcie gry edytor podświetla, co postać teraz robi, i pokazuje jej wartości.
+- **View → Paths and senses** rysuje drogi, pole widzenia i zapamiętane miejsca.
+
+## Teren, rośliny, drogi i duże mapy
+
+| Chcesz | Zrób |
+| --- | --- |
+| Teren | **Add → Landscape**, potem **Make hills** i pędzle na karcie **Landscape**. |
+| Mapę wysokości z pliku | Karta **Landscape → Size → Import**. PNG 8 i 16 bitów albo `.r16`. |
+| Trawę, drzewa, kamienie | **Plants → New kind**, a potem pędzel **Plant** albo **Fill the landscape**. |
+| Drogę, rzekę, tory, mur, płot | **Add → Path or road**, kliknij punkty, potem **Level the ground**. |
+| Świat z reguł | **Content → Add → Procedural graph** i **Run**. Ten sam Seed daje ten sam świat. |
+| Bardzo dużą mapę | **Details → Scene → Large world → Make cells**. Gra wczytuje tylko to, co blisko. |
+
+Kod do tego wszystkiego jest w [przewodniku programowania](docs/PROGRAMOWANIE.md#teren-rośliny-i-drogi).
+
+## Hierarchia, komponenty i prefaby
+
+**Rodzic i dzieci.** Dziecko porusza się, obraca i skaluje razem z rodzicem. Zaznacz dzieci, na końcu rodzica i naciśnij **Ctrl+P**. **Ctrl+Shift+P** odłącza, **Shift+G** zaznacza też dzieci. Rodzica wybierzesz również w **Details → Object**. Lista obiektów pokazuje drzewo.
+
+**Komponenty.** W **Details → Scripts → Add script or component** dodasz do obiektu lampę, siatkę, strefę, kamerę, ogień lub ścieżkę. Widać je dopiero podczas Play.
+
+**Prefaby.** **Save as prefab** w menu obiektu (Q) zapisuje zaznaczone obiekty z dziećmi jako asset. Dwuklik wstawia kolejną instancję. Zmiana prefabu zmienia wszystkie instancje, a ich własne zmiany zostają. W **Details → Object** są przyciski Apply, Revert i Unpack. **Edit prefab** (Ctrl+Shift+E) otwiera prefab w osobnej scenie. Zapis zmienia wszystkie instancje, także w innych otwartych poziomach.
+
+**Assety.** Prawy przycisk na assecie: zmiana nazwy lub folderu, kopia i **Show uses**, czyli co go używa i czego sam potrzebuje. Po zmianie nazwy wszystko działa dalej, także gdy przeniesiesz plik w Eksploratorze Windows.
+
+Opis dla kodu jest w [docs/PROGRAMOWANIE.md](docs/PROGRAMOWANIE.md), a plan rozwoju w [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Edit Mode
 
@@ -220,12 +319,14 @@ FBX czyta biblioteka [ufbx](https://github.com/ufbx/ufbx) (licencja MIT, `third_
 | Wyciąganie / każda ściana osobno | E / Alt+E |
 | Wstawianie ściany / każda osobno | I / Alt+I |
 | Fazowanie krawędzi / wierzchołków | Ctrl+B / Ctrl+Shift+B |
-| Cięcie pętlą (Loop Cut) | Ctrl+R |
+| Cięcie pętlą (Loop Cut). Wystarczy wskazać ścianę, kółko zmienia liczbę cięć | Ctrl+R |
 | Podział | W |
 | Scalanie: menu / w środku / po odległości | M / Alt+M / Shift+M |
 | Wypełnianie dziury lub nowa ściana | F |
 | Połączenie wierzchołków krawędzią | J |
-| Usuwanie: menu / według trybu | X / Delete |
+| Usuwanie: menu z wyborem wierzchołków, krawędzi, ścian, samych ścian, rozpuszczania i zwijania | Delete lub X |
+| Menu wierzchołków / krawędzi / ścian | Ctrl+V / Ctrl+E / Ctrl+F |
+| Szukanie polecenia, np. subdivide | F3 |
 | Usunięcie bez dziury (Dissolve) | Ctrl+X |
 | Powielenie / wydzielenie do nowego obiektu | Shift+D / P |
 | Naprawa / odwrócenie normalnych | Shift+N / Alt+N |
@@ -244,10 +345,10 @@ Ustawienia (Ctrl+,) mają wyszukiwarkę wszystkich opcji. Zmiana działa od razu
 | --- | --- |
 | General | Budowanie skryptów po zapisie, autozapis i jego odstęp, liczba kroków cofania, powiadomienia, hot reload, opóźnienie podpowiedzi. |
 | Key Bindings | Wszystkie skróty: po lewej nazwa funkcji, po prawej klawisz. |
-| Viewport | Pole widzenia, zasięg, czułość i odwrócenie myszy, przycisk obrotu, kroki przyciągania. |
+| Viewport | Pole widzenia, czułość i odwrócenie myszy, przycisk obrotu, przyciąganie. Zasięg widzenia jest w panelu widoku (N). |
 | Rendering | Wygładzanie krawędzi, skala obrazu, cienie, tryb widoku, ekspozycja, światło otoczenia, podświetlenie zaznaczenia, tło, LOD i tekstury. |
 | Physics | Grawitacja, tempo czasu, iteracje, podkroki, próg odbicia, usypianie. |
-| Interface | Zakładka Details, rozmiar kafelków, wskazówki, licznik FPS. |
+| Interface | Rozmiar całego interfejsu, automatyczne zmniejszanie w małych oknach, zakładka Details, wskazówki, licznik FPS. |
 | Performance | Synchronizacja pionowa, limit klatek, liczba wątków. |
 | Optimization | Dodatkowe optymalizacje, na początku wyłączone. |
 
@@ -342,7 +443,7 @@ auto mesh = std::make_shared<BPP::SceneEditor::EditMesh>(*scene->Mesh(i));   // 
 mesh->SelectAll(true);
 mesh->Subdivide();
 scene->Checkpoint();                 // Żeby Ctrl+Z cofnęło zmianę.
-scene->SetMesh(i, mesh);             // False, gdy wyszłoby ponad 65535 wierzchołków.
+scene->SetMesh(i, mesh);             // False, gdy wyszłoby ponad 500000 wierzchołków.
 ```
 
 Inne metody sceny: `JoinSelected`, `CenterOrigins`, `ApplyTransforms`, `MirrorSelected`, `ShadeSelected`, `DropSelected`.
@@ -358,7 +459,8 @@ Inne metody sceny: `JoinSelected`, `CenterOrigins`, `ApplyTransforms`, `MirrorSe
 | `Align(axis)` | 1 przód, 3 prawo, 7 góra. Ujemne wartości to przeciwna strona. |
 
 - **Kamera sceny** (Add → Camera: Standard 45°, Wide 80°, Telephoto 25°) patrzy wzdłuż lokalnej osi −Z. Kąt jest w `components[i].fov`.
-- **Światło punktowe** (Add → Light) ma w `components[i]` pola `color`, `power` i `range`. Renderer liczy do ośmiu lamp. Lampy nie rzucają cieni.
+- **Lampy** (Add → Light): punktowa, reflektor i prostokątna. Każda może rzucać cienie. Scena mieści ich 256, a pola są w `components[i].lamp`.
+- **Sonda odbić i Look volume** z tego samego menu dają odbicia otoczenia i inny wygląd obrazu w wybranym miejscu.
 - **Słońce** (Details → Scene, w kodzie `scene->environment`) świeci na wszystko i rzuca cienie. Domyślnie działa tylko wtedy, gdy scena nie ma lamp. Opcja **With lamps** to zmienia.
 - **Niebo i mgła** są w tym samym miejscu. Zapisują się razem ze sceną.
 
@@ -435,7 +537,11 @@ Wejście jest współdzielone z edytorem. Unikaj kolizji z jego skrótami, np. G
 | `lockRotation`, `trigger` | Blokada obrotu. Trigger zgłasza kontakt bez odbicia. |
 | `grounded`, `sleeping` | Stan po ostatnim kroku. |
 
-- **Kształty:** kula, kapsuła (wzdłuż lokalnej osi Y) i obrócony prostopadłościan dla pozostałych siatek. Otwór torusa jest więc w fizyce wypełniony.
+- **Kształty:** kula, kapsuła, prostopadłościan, walec, stożek, bryła wypukła, dokładna siatka (tylko dla nieruchomych) i kilka brył razem. Wybierasz je w Details → Physics.
+- **Materiały i warstwy:** osobne tarcie w spoczynku i w ruchu, odbicie, gęstość. Warstwy mają nazwy, a profile ustawiają je jednym kliknięciem.
+- **Szybkie obiekty** (Fast object) nie przelatują przez cienkie ściany.
+- **Więcej:** tkaniny, miękkie ciała, pękanie, ragdoll, pojazdy z zawieszeniem (`UVehicleComponent`) i ruch postaci po schodach, zboczach, w wodzie i w powietrzu (`UCharacterMovementComponent`).
+- **Podgląd:** View → Physics debugger pokazuje collidery, kontakty, siły, prędkości, środki masy i złącza.
 - **Kontakty:** `scene->contacts` to wszystkie pary z ostatniego kroku, `scene->beginContacts` tylko nowe. Wpis ma `a`, `b`, `point`, `normal`, `impulse` i `trigger`.
 - **Złącza:** `scene->Connect(Physics::JointType::Hinge, a, b, anchor, axis)`. Typy to `Ball`, `Hinge`, `Fixed` i `Distance` (pręt, lina, sprężyna). `b = -1` łączy ze światem. Zwraca uchwyt, przez który `scene->world.FindJoint(handle)` daje dostęp do silnika zawiasu, sztywności i siły zerwania.
 - **Dokładność:** `scene->physics` ma liczbę iteracji, podkroków i progi. Są też w ustawieniach.
@@ -487,7 +593,21 @@ Jest jeden wyjątek. Jeśli kod C++ szuka widgetu po nazwie, ta jedna nazwa traf
 | Ctrl+F / F2 | Szuka w drzewie / zmienia nazwę. |
 | F4 / F5 | Pokazuje ukryte widgety / podgląd interaktywny. |
 
+Każda zakładka pamięta własny rozmiar podglądu (**Fill screen**, **Custom**, **Desired**) i przybliżenie.
+
 Menu **Align** wyrównuje i rozkłada grupę. **Snap** i **Grid** włączają przyciąganie i siatkę. W drzewie przeciągnij widget na zielony **+**, żeby zmienić rodzica. Podgląd nie wywołuje funkcji gry, tylko wypisuje je na dole.
+
+**Szablony: jedna klasa, wiele miejsc**
+
+Gdy coś powtarza się z małymi różnicami, np. wiersz menu albo karta przedmiotu, zrób to raz:
+
+1. Zbuduj zakładkę z tym elementem i przy widgetach, które mają się różnić, włącz **Is Variable**.
+2. W innej zakładce otwórz paletę **UserWidgets** i przeciągnij tę klasę tyle razy, ile potrzebujesz.
+3. Zaznacz instancję i ustaw jej zmienne: tekst, ikonę, kolor. Zapisują się tylko różnice, a zmiana szablonu zmienia wszystkie miejsca.
+
+Kolor obramowania (`OutlineColor`) od razu włącza też jego grubość, jeśli była zerowa.
+
+Interfejs edytora jest zrobiony tak samo. Zakładki **Template: …** w `hud.hud` to wiersz menu, przyciski pasków i nagłówków, przycisk z tekstem i tytuł okna. Instancja ma ikonę, tekst i dane `Action` (np. `StudioUI.SaveScene` albo `AreaManager.ChooseEditor(Console)`), `Command` (skrót i stan polecenia) oraz `Submenu` (menu, które się wysuwa). Klasy są w `src/App/UI/Templates.hpp`. We własnej klasie użyj `NativePreConstruct()`: silnik wywołuje ją po wpisaniu danych instancji, a `Owner` wskazuje stronę, która ją zawiera.
 
 **Funkcje pod przyciskami**
 
@@ -568,7 +688,7 @@ Zachowaj zwrócony `unique_ptr` przez cały czas wyświetlania.
 | Układ | CanvasPanel, HorizontalBox, VerticalBox, GridPanel, UniformGridPanel, Overlay, SizeBox, ScaleBox, WrapBox, ScrollBox, Splitter, ExpandableArea, TabControl, WidgetSwitcher, Border, Spacer, Separator, UserWidget |
 | Podstawowe | Button, TextBlock, RichTextBlock, Hyperlink, Image, ProgressBar, Throbber, CircularThrobber |
 | Pola | CheckBox, ComboBoxString, EditableTextBox, MultiLineEditableTextBox, SpinBox, Slider, RadialSlider, SegmentedControl, ColorPicker, InputKeySelector, MenuAnchor |
-| Listy | ListView, TreeView |
+| Listy (tylko z C++, HudEditor ich nie proponuje) | ListView, TreeView |
 | Optymalizacja | InvalidationBox (pamięta układ), RetainerBox (rysuje dzieci do tekstury co kilka klatek) |
 
 W CanvasPanel dziecko ma kotwice, pozycję i rozmiar. W pozostałych układach używa `BoxSlot` z odstępem, wyrównaniem i wypełnieniem. Deklaracje są w `PWidget/Pannels.hpp` i `PWidget/Widgets.hpp`.
@@ -650,6 +770,14 @@ Karta graficzna sama pomija niewidoczne obiekty i wybiera poziom szczegółowoś
 
 **Siatki.** Silnik sam tworzy do 8 uproszczonych wersji każdej siatki. Upraszczanie patrzy na kształt, normalne i ułożenie tekstury i może tworzyć nowe wierzchołki w najlepszych miejscach. Szwy, ostre krawędzie i brzegi zostają. Poziom jest dobierany tak, żeby błąd na ekranie był mniejszy niż `r.LodPixels` (domyślnie 1 piksel). Duże siatki przygotowują się w tle, a wynik trafia do `build/Cache/meshes`.
 
+Siatka może mieć dowolnie dużo wierzchołków. Do 65 536 używa indeksów 16-bitowych, większa 32-bitowych, a jej prostsze poziomy znów 16-bitowych. Edit Mode obsługuje 500 000 wierzchołków, a modyfikatory 65 535.
+
+**Materiały.** PBR z mapami: Normal, Metallic, Roughness, Occlusion, Height, Emissive i Opacity, do tego lakier, dziury i widoczny tył. Mapy wczytuje import glTF i FBX. Materiał może być instancją innego. Ustawienia są w **Details → Material**.
+
+**Światło.** HDR, światło i odbicia z nieba, z pliku `.hdr` lub z sond, lampy z cieniami we wspólnej mapie, miękkie cienie i promienie we mgle. Lampy są sortowane do 3456 pudełek widoku: przy 200 lampach scena testowa zajmuje 1,0 ms zamiast 5,5 ms.
+
+**Efekty obrazu** są w **Details → Look**: poświata, ostrość, rozmycie ruchu, ekspozycja, kolory, ambient occlusion, odbicia ekranu i inne. Nieużywany efekt nie zajmuje czasu ani pamięci, bo shader powierzchni ma warianty tylko z tym, czego scena używa.
+
 **Tekstury.** Plik zawiera wszystkie mniejsze rozmiary, każdy osobno. W pamięci karty są tylko te, które widać: dalekie obiekty używają małych tekstur. Po przekroczeniu `r.TextureBudgetMB` wszystkie tekstury zmniejszają się razem. Dla starych plików mniejsze rozmiary powstają w tle w `build/Cache/textures`, a Twoje pliki się nie zmieniają.
 
 **Gładkie krawędzie.** Domyślnie działa MSAA 8x: każdy piksel na krawędzi jest średnią z ośmiu próbek. Średni błąd koloru na krawędziach w teście (0 to obraz idealny):
@@ -660,7 +788,9 @@ Karta graficzna sama pomija niewidoczne obiekty i wybiera poziom szczegółowoś
 | FXAA | 6,2 |
 | MSAA 2x / 4x / 8x | 10,6 / 6,1 / 3,8 |
 
-Na słabszej karcie wybierz MSAA 4x albo FXAA (Settings → Rendering → Smooth edges). Interfejs jest rysowany osobno, więc tekst pozostaje ostry.
+**TAA** (`r.TAA 1`) łączy kilka klatek zamiast próbek. Przy `r.RenderScale 0.5` rysuje ćwierć pikseli, a w teście ma o połowę mniejszy błąd niż zwykłe powiększanie: 1,3 zamiast 2,8. Bez TAA mały obraz powiększa metoda z FSR 1 (`r.Upscaler`).
+
+Na słabszej karcie wybierz **Settings → Rendering → Quality** albo komendę `r.Quality 0`. Interfejs jest rysowany osobno, więc tekst pozostaje ostry.
 
 **Cienie.** Słońce ma do czterech map cieni, od ostrej blisko kamery do szerokich w oddali. Każda ma własne pomijanie obiektów i poziom szczegółowości.
 
@@ -720,7 +850,12 @@ Walidacja Vulkan zapisuje błędy użycia karty graficznej w logu. Zmienna środ
 | --- | --- |
 | `Core/Systems/TaskGraph.hpp` | `FTaskGraph::Run(nazwa, praca, {po})`: zadania w tle z zależnościami. `RunOnMainThread` dla GPU i widgetów. |
 | `Core/Systems/Timers.hpp` | `FTimerManager::Get().SetTimer(funkcja, sekundy, powtarzaj)`. |
-| `Core/Systems/Memory.hpp` | `FArena` dla danych jednej klatki, `TPool<T>` ze stałymi adresami i bezpiecznymi uchwytami. |
+| `Core/Systems/Memory.hpp` | `FArena`, `FStackAllocator` i `TFrameAllocator` dla danych jednej klatki, `TPool<T>` ze stałymi adresami i bezpiecznymi uchwytami, `TReusePool` do ponownego użycia. |
+| `Core/Systems/Serialization.hpp` | Zapis binarny z sekcjami i wersjami, `FMigrations` dla starych plików. |
+| `Core/Systems/VirtualFiles.hpp` | Foldery i paczki `.bpppak` jako jeden system plików, czytanie w tle. |
+| `Core/Systems/Config.hpp` | Ustawienia silnika, projektu i gracza jedno na drugim. |
+| `Core/MessageBus.hpp` | `GlobalMessages()`: wiadomości od razu lub na końcu klatki. |
+| `Core/ProjectBackup.hpp` | Kopie projektu z porównaniem i przywracaniem. |
 | `Core/Systems/FileWatcher.hpp` | Zgłasza zmiany plików w folderze. |
 | `Core/Systems/Console.hpp`, `Profiler.hpp` | [Konsola i profiler](#14-konsola-i-profiler). |
 | `Core/Json.hpp` | `FJson`: odczyt, zmiana i zapis JSON. |
@@ -766,7 +901,7 @@ static TConsoleVariable<float> CVarSpeed("game.Speed", 4.f, "Prędkość gracza"
 position += direction * *CVarSpeed * dt;
 ```
 
-**F3** pokazuje czasy procesora i karty graficznej. Własny fragment zmierzysz przez `BPP_PROFILE_SCOPE("Nazwa")` lub `BPP_PROFILE_FUNCTION()`, a liczbę pokażesz przez `FProfiler::Get().SetCounter`. `BeginCapture()` i `EndCapture(plik)` zapisują przebieg dla ui.perfetto.dev.
+**Shift+F3** pokazuje czasy procesora i karty graficznej. Własny fragment zmierzysz przez `BPP_PROFILE_SCOPE("Nazwa")` lub `BPP_PROFILE_FUNCTION()`, a liczbę pokażesz przez `FProfiler::Get().SetCounter`. `BeginCapture()` i `EndCapture(plik)` zapisują przebieg dla ui.perfetto.dev.
 
 ## 15. Budowanie i testy
 
@@ -818,12 +953,18 @@ Reflect = src/MojModul
 | slate-tests, widget-library-tests, hud-history-tests | Slate, klasy widgetów, HudEditor. |
 | slate-gpu-tests | Bufory na prawdziwej karcie graficznej. |
 | simplify-tests, texture-tests | Upraszczanie siatek i poziomy tekstur. |
+| object-tests | Obiekty, słabe referencje, UUID, struktury i kolekcje, tagi, zdarzenia, delegaty. |
+| component-tests | Komponenty, kontrolery, zasady gry, subsystemy, podmiana kodu i zapis całego poziomu. |
+| prefab-tests | Hierarchia, prefaby, zagnieżdżenia, warianty i przenoszenie assetów. |
 | project-tests | Tworzenie i otwieranie projektów, ścieżki i pierwszeństwo assetów projektu. |
 | asset-tests | Format `.bppasset` oraz import i eksport każdego typu modelu. Z nazwami plików jako argumentami pokazuje, co z nich odczytano. |
 | lod-tests, optimization-tests | Średnie pozycje wierzchołków i optymalizacje z kodu. `optimization-tests.exe --bench` mierzy każdą z nich. |
 | renderer-gpu-tests | Gładkość krawędzi, cienie, materiały, LOD, occlusion culling i streaming na prawdziwej karcie. `edges` lub `light` uruchamia tylko tę część. |
+| picture-tests | Materiały, mapy, lampy, cienie, otoczenie, efekty obrazu, TAA i poziomy jakości na prawdziwej karcie. |
 | icon-tests | Wczytywanie ikon, tekstura zbiorcza, brakujące pliki. |
 | mesh-edit-tests | Wszystkie operacje Edit Mode i setki losowych edycji. |
+| navigation-tests, behavior-tests, ai-tests | Siatka nawigacji, tłum, drzewa zachowań oraz strażnicy w działającej grze. |
+| landscape-tests, world-tests | Teren, rośliny, ścieżki, grafy proceduralne, komórki dużych map i przesuwanie środka świata. |
 
 ## 16. Pliki i foldery
 
@@ -860,15 +1001,21 @@ Więcej o sterowaniu: [docs/SCENE_EDITOR.md](docs/SCENE_EDITOR.md). Lista zmian:
 
 ## 17. Ograniczenia
 
-- Nie ma padów ani animacji szkieletowych.
+- Nie ma padów.
+- Widok 3D jest jeden, a okna nie mogą wyjść poza okno programu.
+- Postać z kośćmi po zmianie siatki w Edit Mode lub modyfikatorem traci kości.
 - Gotowa gra potrzebuje karty graficznej z Vulkan i Windows x64.
-- Nieskończona pętla w skrypcie zawiesza cały program.
+- Nieskończona pętla w skrypcie zawiesza cały program. Log mówi wtedy, który skrypt i w którym miejscu utknął.
+- Scena mieści 2048 obiektów naraz. Rośliny i części terenu się do nich nie liczą.
+- Rośliny z pędzla nie mają kolizji. Jeden teren jest zawsze wczytany w całości.
+- Siatka nawigacji jest liczona dla jednego rozmiaru postaci.
 - Zapis sceny nie obejmuje historii zmian.
-- Cienie rzuca tylko słońce, a przezroczyste obiekty i cząsteczki ich nie rzucają.
-- Metal odbija niebo, a nie inne obiekty.
-- Bardzo szybkie obiekty mogą przeniknąć przez cienkie powierzchnie.
+- Pękanie dzieli bryły wypukłe. Wklęsły model pęka jak jego wypukły kształt.
+- Przezroczyste obiekty i cząsteczki nie rzucają cieni. Dziury (Holes) działają też w cieniach.
+- Odbicia ekranu pokazują tylko to, co widać na obrazie. Resztę dają sondy, które robią zdjęcie raz, a nie w każdej klatce.
+- Bardzo szybkie obiekty bez opcji Fast object mogą przeniknąć przez cienkie powierzchnie.
 - Import dużego obrazu wstrzymuje interfejs do końca konwersji.
 - Edit Mode nie ma noża (Knife), przesuwania krawędzi (Edge Slide) ani fazowania z wieloma segmentami.
-- Jedna siatka może mieć najwyżej 65535 wierzchołków.
+- Modyfikatory tworzą najwyżej 65535 wierzchołków, a Edit Mode obsługuje 500000.
 - Zmiana poziomu LOD jest natychmiastowa, dopóki nie włączysz `r.LodTransition`.
 - Renderer był sprawdzany tylko na karcie NVIDIA GTX 1080.

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/Files.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +45,21 @@ public:
     /** @brief Name and value of every member. Names are empty in arrays. */
     const std::vector<std::pair<std::string, FJson>>& Items() const { return items; }
     void Add(FJson value) { kind = EKind::Array; items.emplace_back(std::string(), std::move(value)); }
+    /** @brief True when a member with this name exists, also with the value null. */
+    bool Has(const std::string& key) const { for (const auto& item : items) if (item.first == key) return true; return false; }
+    bool Remove(const std::string& key) {
+        for (size_t i = 0; i < items.size(); ++i) if (items[i].first == key) { items.erase(items.begin() + std::ptrdiff_t(i)); return true; }
+        return false;
+    }
+    void SetAt(size_t index, FJson value) { if (index < items.size()) items[index].second = std::move(value); }
+    void RemoveAt(size_t index) { if (index < items.size()) items.erase(items.begin() + std::ptrdiff_t(index)); }
+    /** @brief The member with this name for changing it. It is added when it is missing. */
+    FJson& Edit(const std::string& key) {
+        kind = EKind::Object;
+        for (auto& item : items) if (item.first == key) return item.second;
+        items.emplace_back(key, FJson());
+        return items.back().second;
+    }
     void Set(const std::string& key, FJson value) {
         kind = EKind::Object;
         for (auto& item : items) if (item.first == key) { item.second = std::move(value); return; }
@@ -68,11 +84,8 @@ public:
         if (!file) { if (error) *error = "cannot open " + path; return false; }
         return Parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()), out, error);
     }
-    bool Save(const std::string& path) const {
-        std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
-        file << ToString() << '\n';
-        return file.good();
-    }
+    /** @brief The old file stays complete until the new one is written, so a crash never leaves half a file. */
+    bool Save(const std::string& path) const { return BPP::WriteFileSafely(std::filesystem::u8path(path), ToString() + '\n'); }
 private:
     EKind kind = EKind::Null;
     double number = 0;

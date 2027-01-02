@@ -18,7 +18,7 @@ uint32_t Pack(glm::vec3 n) {
 glm::vec3 Normal(const Vertex& v) { return glm::vec3(v.Normal & 1023, v.Normal >> 10 & 1023, v.Normal >> 20 & 1023) / 1023.f * 2.f - 1.f; }
 glm::vec2 Uv(const Vertex& v) { return glm::unpackHalf2x16(uint32_t(v.uv.x) | uint32_t(v.uv.y) << 16); }
 
-struct FShape { std::vector<Vertex> vertices; std::vector<uint16_t> indices; };
+struct FShape { std::vector<Vertex> vertices; std::vector<uint32_t> indices; };
 /** Surface over a grid of parameters. Closed surfaces repeat the first position at the end, with other UVs. */
 FShape Surface(int rows, int columns, const std::function<glm::vec3(float, float)>& point) {
     FShape s;
@@ -28,7 +28,7 @@ FShape Surface(int rows, int columns, const std::function<glm::vec3(float, float
     }
     for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
         const int a = y * (columns + 1) + x, b = a + columns + 1;
-        for (const int i : {a, b, a + 1, a + 1, b, b + 1}) s.indices.push_back(uint16_t(i));
+        for (const int i : {a, b, a + 1, a + 1, b, b + 1}) s.indices.push_back(uint32_t(i));
     }
     return s;
 }
@@ -55,14 +55,14 @@ FShape HardCube(int size) {
         }
         for (int j = 0; j < size; ++j) for (int i = 0; i < size; ++i) {
             const size_t a = start + size_t(j) * (size + 1) + i, b = a + size + 1;
-            for (const size_t k : {a, a + 1, b, a + 1, b + 1, b}) s.indices.push_back(uint16_t(k));
+            for (const size_t k : {a, a + 1, b, a + 1, b + 1, b}) s.indices.push_back(uint32_t(k));
         }
     }
     return s;
 }
-std::map<std::pair<int, int>, int> Edges(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, std::vector<glm::vec3>& points) {
+std::map<std::pair<int, int>, int> Edges(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, std::vector<glm::vec3>& points) {
     std::map<std::array<long, 3>, int> ids;
-    const auto id = [&](uint16_t i) {
+    const auto id = [&](uint32_t i) {
         const auto p = vertices[i].pos * 2e4f;
         const auto [entry, isNew] = ids.try_emplace({std::lround(p.x), std::lround(p.y), std::lround(p.z)}, int(ids.size()));
         if (isNew) points.push_back(vertices[i].pos);

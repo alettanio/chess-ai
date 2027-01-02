@@ -1,8 +1,11 @@
 #pragma once
 #include <filesystem>
+namespace BPP { struct FHudDocument; }
 namespace ScriptFiles {
+void UpdateHudBindings(const BPP::FHudDocument& document);
 bool Writable(const std::filesystem::path& folder);
 /** @brief Create the C++ files of a class deriving from UserWidget. */
+void CreateHud(const std::string& name);
 void CreateWidget(const std::filesystem::path& folder,const std::string& name);
 /** Object: code for an object. Character: walks and jumps. Global: once per game. Window: page of HudEditor. */
 enum class EKind { Object, Character, Global, Window };

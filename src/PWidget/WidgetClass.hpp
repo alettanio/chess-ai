@@ -30,6 +30,9 @@ struct FWidgetClass {
     /** Values that .hud files keep in fixed fields. Animations and styles use them; the editor has its own rows for them. */
     std::vector<FWidgetProperty> FixedProperties;
 
+    /** The program uses it for its own lists. HudEditor does not offer it, but shows it where it is used already. */
+    bool ForTools = false;
+
     bool IsPanel() const { return MaxChildren != 0; }
     /** @brief Types whose values are stored as named properties instead of fixed fields. */
     bool IsGeneric() const { return Marker >= FirstGenericMarker; }

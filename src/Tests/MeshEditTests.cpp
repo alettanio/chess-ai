@@ -76,7 +76,7 @@ void Conversion() {
         CHECK(Solid(m, s.euler));
         // There and back again: the same mesh, the same volume and normals that look the same way.
         std::vector<Vertex> vertices;
-        std::vector<uint16_t> indices;
+        std::vector<uint32_t> indices;
         CHECK(m.ToTriangles(vertices, indices));
         const auto second = EditMesh::FromTriangles(vertices, indices);
         // Triangles do not remember polygons with more than four corners, so edited objects keep their polygons.
@@ -100,7 +100,7 @@ void Conversion() {
     const auto plane = MeshOf(Primitive::Plane);
     CHECK(plane.twoSided && plane.faces.size() == 1 && plane.vertices.size() == 4 && plane.Normal(0).y > .99f);
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     CHECK(plane.ToTriangles(vertices, indices) && indices.size() == 12 && vertices.size() == 4);
     // Concave faces.
     const auto star = TriangulatePolygon({{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {1, .5f, 0}, {0, 2, 0}});
@@ -356,6 +356,22 @@ void Cutting() {
     CHECK_NEAR(m.Volume(), volume, 1e-5);
     m = MeshOf(Primitive::Torus);
     CHECK(m.LoopCut(5, 2) && Solid(m, 0));
+    {
+        // The preview shows exactly the edges that the cut makes.
+        auto ball = MeshOf(Primitive::Sphere);
+        for (uint32_t e = 0; e < ball.edges.size(); e += 7) {
+            const auto lines = ball.LoopCutLines(e, 2);
+            auto cut = ball;
+            CHECK(cut.LoopCut(e, 2) == !lines.empty());
+            if (lines.empty()) continue;
+            CHECK(lines.size() == cut.Selected().edges * 2);
+            for (size_t i = 0; i < lines.size(); i += 2)
+                CHECK(std::any_of(cut.edges.begin(), cut.edges.end(), [&](const auto& edge) {
+                    const auto a = cut.vertices[edge.a].pos, b = cut.vertices[edge.b].pos;
+                    return edge.selected && ((glm::length(a - lines[i]) < 1e-5f && glm::length(b - lines[i + 1]) < 1e-5f) || (glm::length(b - lines[i]) < 1e-5f && glm::length(a - lines[i + 1]) < 1e-5f));
+                }));
+        }
+    }
     // The strip of a ball ends at the triangles of its poles. They get an additional corner.
     m = MeshOf(Primitive::Sphere);
     uint32_t level = 0;
@@ -469,6 +485,32 @@ void Removing() {
     m.Flush(ESelect::Face);
     CHECK(m.Fill() && m.Selected().faces == 1 && Solid(m));       // joining a cap
     CHECK(m.SplitToTriangles() && m.Closed() && Euler(m) == 2);
+    // Only the face disappears. All of its edges stay.
+    m = MeshOf(Primitive::Cube);
+    SelectFace(m, {0, 1, 0});
+    SelectFace(m, {1, 0, 0}, true);
+    CHECK(m.DeleteOnlyFaces() && m.faces.size() == 4 && m.edges.size() == 12 && m.vertices.size() == 8 && !m.DeleteOnlyFaces());
+    // An edge becomes one vertex in its middle. The faces beside it lose a corner.
+    m = MeshOf(Primitive::Cube);
+    SelectEdge(m, 0);
+    const auto middle = (m.vertices[m.edges[0].a].pos + m.vertices[m.edges[0].b].pos) * .5f;
+    CHECK(m.Collapse() && m.vertices.size() == 7 && m.faces.size() == 6 && m.Closed() && Sound(m) && !m.Collapse());
+    CHECK(std::any_of(m.vertices.begin(), m.vertices.end(), [&](const auto& v) { return glm::length(v.pos - middle) < 1e-5f; }));
+    // A cube that was divided twice and cut into triangles returns to six faces. Its corners stay.
+    m = MeshOf(Primitive::Cube);
+    m.SelectAll(true);
+    CHECK(m.Subdivide());
+    m.SelectAll(true);
+    CHECK(m.Subdivide() && m.faces.size() == 96);
+    m.SelectAll(false);
+    m.SplitToTriangles();
+    CHECK(m.DissolveFlat() && m.faces.size() == 6 && m.vertices.size() == 8 && m.edges.size() == 12 && Solid(m));
+    CHECK(!m.DissolveFlat());
+    m = MeshOf(Primitive::Plane);
+    m.SelectAll(true);
+    CHECK(m.Subdivide());
+    m.SelectAll(false);
+    CHECK(m.DissolveFlat() && m.vertices.size() == 4);
 }
 void Surface() {
     auto m = MeshOf(Primitive::Cube);
@@ -485,7 +527,7 @@ void Surface() {
     m.SelectAll(true);
     CHECK(m.SetSmooth(true) && !m.SetSmooth(true));
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     CHECK(m.ToTriangles(vertices, indices) && indices.size() == 36);
     const auto n = vertices[0].Normal;
     CHECK(glm::dot(glm::normalize(glm::vec3(n & 1023u, n >> 10 & 1023u, n >> 20 & 1023u) / 511.5f - 1.f), glm::normalize(vertices[0].pos)) > .999f);
@@ -546,7 +588,7 @@ void Random() {
 
             if (!fine) { std::cout << " valid " << next.Valid() << " closed " << closed << next.Closed() << "  run " << run << " step " << step << " operation " << operation << " Euler " << euler << " -> " << Euler(next) << "\n"; break; }
             std::vector<Vertex> vertices;
-            std::vector<uint16_t> indices;
+            std::vector<uint32_t> indices;
             CHECK(next.ToTriangles(vertices, indices));
             m = next;
         }
@@ -568,18 +610,18 @@ void Limits() {
         return m;
     };
     std::vector<Vertex> vertices{{}};
-    std::vector<uint16_t> indices{7};
-    CHECK(grid(255).ToTriangles(vertices, indices) && vertices.size() == 255 * 255);
-    CHECK(!grid(256).ToTriangles(vertices, indices) && vertices.size() == 255 * 255);
+    std::vector<uint32_t> indices{7};
+    CHECK(grid(705).ToTriangles(vertices, indices) && vertices.size() == 705 * 705);
+    CHECK(!grid(710).ToTriangles(vertices, indices) && vertices.size() == 705 * 705);
     Scene scene;
     scene.Initialize(UINT32_MAX);
     scene.Select(0, false);
-    CHECK(!scene.SetMesh(0, std::make_shared<EditMesh>(grid(256))) && scene.objects[0].vertices.size() == 24 && !scene.components[0].mesh);
+    CHECK(!scene.SetMesh(0, std::make_shared<EditMesh>(grid(710))) && scene.objects[0].vertices.size() == 24 && !scene.components[0].mesh);
     MeshEditor editor(scene);
     editor.view = {1200, 800};
     CHECK(editor.Enter());
     // The operation is refused as a whole.
-    CHECK(!editor.Edit([&](EditMesh& m) { m = grid(256); return true; }) && editor.Mesh().faces.size() == 6 && !editor.CanUndo());
+    CHECK(!editor.Edit([&](EditMesh& m) { m = grid(710); return true; }) && editor.Mesh().faces.size() == 6 && !editor.CanUndo());
     const double time = Milliseconds([&] { CHECK(editor.Edit([&](EditMesh& m) { m = grid(100); m.SelectAll(true); return true; })); });
     double drag = 0;
     CHECK(editor.Begin(ETool::Move, {600, 400}));
@@ -614,6 +656,19 @@ void Session() {
     const auto vertexAt = [&](glm::vec3 corner) { for (uint32_t v = 0; v < 8; ++v) if (glm::length(editor.Mesh().vertices[v].pos - corner * .42f) < 1e-4f) return v; return NoIndex; };
     const auto front = vertexAt({1, 1, 1}), back = vertexAt({-1, -1, -1});
     CHECK(editor.Pick(PixelOf(scene, editor, editor.Mesh().vertices[front].pos), ESelect::Vertex) == front);
+    {
+        const auto start=PixelOf(scene,editor,editor.Mesh().vertices[front].pos);
+        const auto target=editor.Mesh().vertices[back].pos;
+        editor.Click(start,false);
+        scene.snap=true;
+        scene.snapTo=ESnapTo::Corner;
+        CHECK(editor.Begin(ETool::Move,start));
+        editor.Drag(PixelOf(scene,editor,target)+glm::vec2(3,2));
+        CHECK(glm::distance(editor.Mesh().vertices[front].pos,target)<.001f);
+        editor.Cancel();
+        scene.snap=false;
+        scene.snapTo=ESnapTo::Steps;
+    }
     CHECK(editor.Pick(PixelOf(scene, editor, editor.Mesh().vertices[back].pos), ESelect::Vertex) != back);
     editor.xray = true;
     CHECK(editor.Pick(PixelOf(scene, editor, editor.Mesh().vertices[back].pos), ESelect::Vertex) == back);
@@ -747,6 +802,41 @@ void Tools() {
     editor.Begin(ETool::LoopCut, {5, 5});
     editor.Confirm();                                // no edge below the mouse
     CHECK(!editor.Busy());
+    // Inside of a face its nearest edge is cut. The mouse need not hit a line.
+    CHECK(editor.Begin(ETool::LoopCut, PixelOf(scene, editor, {.12f, .05f, .42f})));
+    editor.Shapes(shapes);
+    CHECK(shapes.size() == before + 4);
+    editor.Confirm();
+    CHECK(editor.Tool() == ETool::LoopSlide);
+    editor.Cancel();
+    CHECK(!editor.Busy() && editor.Mesh().faces.size() == 6);
+    {
+        // Turning and scaling with snapping bring the vertex under the mouse to the other one.
+        scene.snap = true;
+        scene.snapTo = ESnapTo::Corner;
+        editor.SetMode(ESelect::Vertex);
+        const glm::vec3 from(.42f, .42f, .42f), to(-.42f, .42f, .42f);
+        const auto find = [&](glm::vec3 p) { for (uint32_t v = 0; v < editor.Mesh().vertices.size(); ++v) if (glm::length(editor.Mesh().vertices[v].pos - p) < 1e-4f) return v; return NoIndex; };
+        const auto a = find(from), b = find({.42f, -.42f, .42f});
+        editor.Select([&](EditMesh& m) { m.SelectAll(false); m.vertices[a].selected = m.vertices[b].selected = true; m.Flush(ESelect::Vertex); });
+        CHECK(editor.Begin(ETool::Scale, PixelOf(scene, editor, from)));
+        editor.Drag(PixelOf(scene, editor, to));
+        CHECK(scene.snapped && glm::length(*scene.snapped - to) < 1e-3f);
+        // The pivot lies between both: its distance to the target gives the factor.
+        CHECK_NEAR(editor.Mesh().vertices[a].pos.y, std::sqrt(.84f * .84f + .42f * .42f), 2e-3);
+        editor.Cancel();
+        CHECK(editor.Begin(ETool::Scale, PixelOf(scene, editor, from)));
+        scene.snapSizes = false;
+        editor.Drag(PixelOf(scene, editor, to));
+        CHECK(!scene.snapped);
+        scene.snapHeld = true;
+        editor.Drag(PixelOf(scene, editor, to));
+        CHECK(!scene.snapped);
+        editor.Cancel();
+        scene.snap = scene.snapHeld = false;
+        scene.snapSizes = true;
+        scene.snapTo = ESnapTo::Steps;
+    }
 
     for (const auto tool : {ETool::Inset, ETool::InsetFaces, ETool::Bevel, ETool::BevelVertices, ETool::ExtrudeFaces, ETool::AlongNormals}) {
         editor.SetMode(ESelect::Face);
@@ -824,6 +914,20 @@ void Objects() {
     CHECK(scene.ApplyTransforms() == 1 && scene.objects[0].data.scale == glm::vec3(1) && scene.objects[0].data.rotation == glm::vec3(0));
     CHECK(Solid(*scene.components[0].mesh, 4));
     CHECK(scene.ApplyTransforms() == 0);
+    {
+        // Each part can be applied alone. The picture stays the same every time.
+        Scene one;
+        one.Initialize(UINT32_MAX);
+        one.Select(0, false);
+        auto& data = one.objects[0].data;
+        data.position = {3, 1, -2}; data.rotation = {20, 50, -10}; data.scale = {2, 1, .5f};
+        const auto place = [&] { std::vector<glm::vec3> p; const auto& d = one.objects[0].data; const auto m = glm::translate(glm::mat4(1), d.position) * glm::mat4_cast(glm::quat(glm::radians(d.rotation))) * glm::scale(glm::mat4(1), d.scale); for (const auto& v : one.Mesh(0)->vertices) p.push_back(glm::vec3(m * glm::vec4(v.pos, 1))); return p; };
+        const auto before = place();
+        const auto same = [&] { const auto now = place(); bool good = now.size() == before.size(); for (size_t i = 0; good && i < now.size(); ++i) good = glm::length(now[i] - before[i]) < 1e-4f; return good; };
+        CHECK(one.ApplyTransforms(false, false, true) == 1 && one.objects[0].data.scale == glm::vec3(1) && one.objects[0].data.rotation.y == 50 && same());
+        CHECK(one.ApplyTransforms(false, true, false) == 1 && one.objects[0].data.rotation == glm::vec3(0) && one.objects[0].data.position.x == 3 && same());
+        CHECK(one.ApplyTransforms(true, false, false) == 1 && one.objects[0].data.position == glm::vec3(0) && same() && one.ApplyTransforms(true, true, true) == 0);
+    }
     scene.components[0].mesh->Bounds(low, high);
     CHECK_NEAR(high.z - low.z, (.84 + 1.5) * 2, 1e-3);
     CHECK(scene.MirrorSelected(1) == 1 && Solid(*scene.components[0].mesh, 4));

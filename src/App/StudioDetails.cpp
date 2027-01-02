@@ -41,8 +41,7 @@ void StudioUI::OpenPicker(const std::string& title, std::vector<FPickerItem> ite
     auto* menu = dynamic_cast<PickerMenu*>(FindPage("PickerMenu"));
     if (!menu) return;
     menu->Setup(title, std::move(items), std::move(chosen));
-    const auto [x, y] = GetMousePosition();
-    menu->PlaceAt({float(x), float(y)});
+    menu->PlaceAt(UiMouse());
     slate.SetFocus(menu->SearchBox);
 }
 void StudioUI::OpenScriptSource(const std::string& name) {
@@ -88,8 +87,8 @@ BppClass& TestScriptClass() {
 void StudioUI::CheckDetails(int frame) {
     using namespace BPP::SceneEditor;
     using ETab = DetailsPanel::ETab;
-    constexpr int start = 84, tabs = start + DetailsPanel::TabCount;
-    if (frame < start || frame > tabs + 12) return;
+    constexpr int start = 84, tabs = start + DetailsPanel::TabCount - 1;     // the landscape has a test of its own
+    if (frame < start || frame > tabs + 22) return;
     const auto require = [](bool ok, const char* text) { if (!ok) throw std::runtime_error(text); };
     DetailsPanel* panel = nullptr;
     for (const auto* layer : BPP::Viewport::Get().Draw().slateLayers) for (const auto& node : layer->nodes) if (auto* found = dynamic_cast<DetailsPanel*>(node.Source)) panel = found;
@@ -129,8 +128,14 @@ void StudioUI::CheckDetails(int frame) {
         scene.RemoveBody(cube);
     }
     if (frame == tabs + 6) {
-        require(panel->CardCount() == 0 && scene.components[size_t(cube)].mesh, "The object has physics before it was added");
-        panel->AddPhysics(int(EBodyKind::Static));
+        require(panel->CardCount() == 1 && scene.components[size_t(cube)].mesh, "The object has physics before it was added");
+        auto* button = panel->GetWidgetFromName("AddRigidBody");
+        require(button != nullptr, "Rigid body button missing");
+        const auto bounds = slate.GeometryOf(button);
+        const int x = int(bounds.X + bounds.Width / 2), y = int(bounds.Y + bounds.Height / 2);
+        LeftClick(x, y);
+        LeftRelease(x, y);
+        require(scene.components[size_t(cube)].body.motion == BPP::Physics::Motion::Dynamic, "Rigid body button did not enable physics");
     }
     if (frame == tabs + 7) {
         dynamic_cast<PropertyRow*>(field("Bounce"))->NumberChanged(.25f);
@@ -163,5 +168,38 @@ void StudioUI::CheckDetails(int frame) {
         panel->ChooseTab(int(ETab::Object));
         dirty = true;
         LOG_OUT("Details panel checked", true);
+    }
+    // Materials, lamps and the look of the picture.
+    const auto line = [&](const char* label) { auto* row = panel->Rows().Find(label); require(row != nullptr, label); return row; };
+    if (frame == tabs + 13) panel->ChooseTab(int(ETab::Material));
+    if (frame == tabs + 15) {
+        dynamic_cast<PropertyRow*>(line("Clear coat"))->NumberChanged(.5f);
+        require(scene.objects[size_t(cube)].material.clearCoat == .5f && line("Normal") && line("Two sides"), "The material was not changed");
+        AddSpotLight();
+        panel->ChooseTab(int(ETab::Light));
+    }
+    if (frame == tabs + 17) {
+        const auto& lamp = scene.components[size_t(scene.active)].lamp;
+        require(lamp.type == ELightType::Spot && lamp.shadows, "The spot light has the wrong kind");
+        dynamic_cast<PropertyRow*>(line("Cone"))->NumberChanged(50);
+        require(lamp.outer == 50 && !engine.lamps.empty(), "The cone was not changed");
+        scene.components[size_t(scene.active)].lamp.type = ELightType::Look;
+        dirty = true;
+    }
+    if (frame == tabs + 19) {
+        require(!panel->GetWidgetFromName("LightBasics")->IsVisible(), "A volume shows the power of a lamp");
+        dynamic_cast<PropertyRow*>(line("Bloom"))->NumberChanged(1);
+        require(scene.components[size_t(scene.active)].lamp.look.Bloom == 1, "The look of the volume was not changed");
+        scene.components[size_t(scene.active)].lamp.type = ELightType::Probe;
+        panel->ChooseTab(int(ETab::Look));
+    }
+    if (frame == tabs + 21) {
+        dynamic_cast<PropertyRow*>(line("Saturation"))->NumberChanged(.5f);
+        require(scene.environment.look.Saturation == .5f && engine.probes.size() == 1 && !engine.NumProbesWaiting(), "The look of the scene was not changed");
+        scene.environment.look = {};
+        scene.DeleteSelected();
+        panel->ChooseTab(int(ETab::Object));
+        dirty = true;
+        LOG_OUT("Materials, lamps and looks checked", true);
     }
 }

@@ -2,6 +2,7 @@
 #include "App/UI/Colors.hpp"
 #include "App/UI/Icons.hpp"
 #include "PWidget/TextEngine.hpp"
+#include "Core/Text.hpp"
 using namespace BPP;
 
 namespace {
@@ -35,8 +36,15 @@ void DetailsCard::Setup(FCard source) {
     if (!card.RemoveTip.empty()) RemoveButton->ToolTipText = card.RemoveTip;
     rows.Build(Rows, card.Fields);
 }
+bool DetailsCard::SetFilter(const std::string& text) {
+    // The title counts as well: it shows everything of its card.
+    const bool whole = text.empty() || Lower(Title->Text).find(text) != std::string::npos;
+    rows.Filter = whole ? std::string() : text;
+    searched = !text.empty();
+    return whole || rows.Matches(text);
+}
 void DetailsCard::Refresh(float width) {
-    const bool open = !card.Expanded || card.Expanded(), enabled = !card.Enabled || card.Enabled();
+    const bool open = searched || !card.Expanded || card.Expanded(), enabled = !card.Enabled || card.Enabled();
     if (card.Name) Title->Text = card.Name();
     Title->ToolTipText = Title->Text;
     Chevron->SetIcon(open ? "chevron_down" : "chevron_right");

@@ -10,24 +10,24 @@
 
 namespace BPP::Mesh {
 /** @brief Reorder triangles, so the GPU reuses transformed vertices (Forsyth's method). */
-BPP_ENGINE void OptimizeVertexCache(std::vector<uint16_t>& indices, size_t vertexCount);
+BPP_ENGINE void OptimizeVertexCache(std::vector<uint32_t>& indices, size_t vertexCount);
 /** @brief Store vertices in the order of their first use and drop unused ones. */
-BPP_ENGINE void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices);
+BPP_ENGINE void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices);
 /** @brief Transformed vertices per triangle with a FIFO cache. 3 is the worst value, about 0.6 is very good. */
-BPP_ENGINE float AverageCacheMissRatio(const std::vector<uint16_t>& indices, size_t vertexCount, size_t cacheSize = 16);
+BPP_ENGINE float AverageCacheMissRatio(const std::vector<uint32_t>& indices, size_t vertexCount, size_t cacheSize = 16);
 /**
  * @brief Collapse edges until at most targetIndices remain or the error would exceed maxError.
  * Only existing vertices are used, so every level shares one vertex buffer.
  * Texture seams and open borders are kept.
  * @param error Receives the largest deviation in local units.
  */
-BPP_ENGINE std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices,
+BPP_ENGINE std::vector<uint32_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
                                           size_t targetIndices, float maxError, float* error = nullptr);
 
 /** Mesh prepared for the GPU. Index ranges in lods are relative to indices, and indices of a level to its vertexOffset. */
 struct Cooked {
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     std::array<MeshLod, MaxMeshLods> lods{};
     uint32_t lodCount = 0;
     /** Box around all levels. */
@@ -43,14 +43,23 @@ struct Cooked {
     BPP_ENGINE uint32_t NumVertices(uint32_t level = 0) const;
     uint32_t NumTriangles(uint32_t level = 0) const { return level < lodCount ? lods[level].indexCount / 3 : 0; }
 };
+/**
+ * Indices as the graphics card reads them. A level with at most 65536 vertices needs 16 bits per index, larger ones 32.
+ * firstIndex counts in the size of the level's own indices, and WideIndices marks the large ones.
+ */
+struct FPackedIndices {
+    std::vector<uint16_t> words;                ///< An even number, so every mesh begins at a multiple of four bytes.
+    std::array<MeshLod, MaxMeshLods> lods{};
+};
+BPP_ENGINE FPackedIndices PackIndices(const Cooked& mesh);
 /** @brief Best order for the GPU and up to MaxMeshLods levels. The number of levels depends on the mesh and on the settings, where Default means Collapse and Instant. */
-BPP_ENGINE Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FLodSettings& settings = {});
+BPP_ENGINE Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FLodSettings& settings = {});
 /** @brief Fill the box of a mesh from its vertices. */
 BPP_ENGINE void FindBounds(Cooked& mesh);
 /** @brief The mesh as it is, for objects that change all the time. */
-BPP_ENGINE Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices);
+BPP_ENGINE Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
 /** @brief Texture repeats per local unit in the direction with fewer repeats, averaged over the surface. */
-BPP_ENGINE float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices);
+BPP_ENGINE float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
 
 /**
  * Prepared meshes by content. Objects with equal geometry and equal settings for their levels share one entry. Results of large meshes are kept in

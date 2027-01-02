@@ -5,6 +5,8 @@
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/TaskGraph.hpp"
 #include "Engine/Hud/hud.hpp"
+#include "Runtime/CrashReport.hpp"
+#include "Engine/Renderer/VulkanErrors.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <stdexcept>
@@ -25,20 +27,29 @@ void OpenLastProject(const std::string& wanted) {
 
 int main() {
     std::string wanted, package;
-    bool smokeTest = false, demo = false;
+    bool smokeTest = false, demo = false, repairLibraries = false;
     const auto arguments = ProgramArguments();
     const auto absolute = [](const std::string& path) { return std::filesystem::absolute(std::filesystem::u8path(path)).u8string(); };
     for (size_t i = 0; i < arguments.size(); ++i) {
         if (arguments[i] == "--smoke-test") smokeTest = demo = true;
         else if (arguments[i] == "--demo") demo = true;
+        else if (arguments[i] == "--repair-libraries") repairLibraries = true;
         else if (arguments[i] == "--package" && i + 1 < arguments.size()) package = absolute(arguments[++i]);
         else if (arguments[i].rfind("--", 0) != 0) wanted = absolute(arguments[i]);
     }
     EnterProgramFolder();
     Nwxinit();
     NwxSetWorkers(std::min(4u, NwxWorkerLimit()));
-    LOG_INITLOGGER("bpp-engine.log");
+    LOG_INITLOGGER("latest.log");
+    InstallCrashReport("BPP Studio");
     LOG_OUT("Logger file initialized", true);
+    if (repairLibraries) {
+        std::string problem;
+        if (FProject::Get().Open(wanted, problem)) problem = Packaging::CopyLibraries();
+        if (problem.empty()) LOG_OUT("Project libraries installed", true); else LOG_ERR(problem);
+        NwxDestroy();
+        return !problem.empty();
+    }
     if (!package.empty()) {
         // The finished game without a window of the editor, for example for a build server.
         std::string problem;
@@ -56,7 +67,7 @@ int main() {
     if (!engine.window) { NwxDestroy(); return 1; }
     NwxSetMinWindowSize(940, 520);
     BPP::SceneEditor::Scene scene;
-    scene.Initialize(UINT32_MAX);
+    if (demo) scene.Initialize(UINT32_MAX);
     engine.objectscount = uint32_t(scene.objects.size());
     // hud.hud, all other files of its folder and the pages of the project are read once. From now on every page is created from memory.
     BPP::FWidgetLibrary::SetUpgrade(LegacyHud::Upgrade);
@@ -81,10 +92,19 @@ int main() {
         {
             // The test must not depend on the settings of the user or change them.
             StudioUI ui(engine, scene, !smokeTest);
+            if (project.IsOpen() && project.Settings.bCopyLibraries) {
+                if (auto problem = Packaging::CopyLibraries(); !problem.empty())
+                    ui.Notify(problem, BPP::Slate::ENotification::Error);
+            }
             // The test uses the module that was built last and starts no compiler.
             if (demo || project.IsOpen()) ui.game.Open(!smokeTest);
-            if (!demo) { if (project.IsOpen()) ui.OpenStartLevel(); else ui.OpenProjects(); }
-            RunFrames(engine, hud, scene, ui, smokeTest);
+            if (!demo) { if (project.IsOpen()) { ui.OpenStartLevel(); ui.RestoreSession(); } else ui.OpenProjects(); }
+            try { RunFrames(engine, hud, scene, ui, smokeTest); }
+            catch (...) {
+                // The next start offers this copy.
+                try { ui.SaveCopy(); } catch (...) {}
+                throw;
+            }
         }
         FTaskGraph::Shutdown();
         console.SaveConfig(config);
@@ -92,6 +112,11 @@ int main() {
         engine.cleanup();
     } catch (const std::exception& e) {
         LOG_ERR("An error occurred: %s", e.what());
+        const auto report = WriteCrashReport(e.what());
+        FTaskGraph::Shutdown();
+        // Without the graphics card nothing is left of this program, but a new one works again.
+        const bool restarted = !smokeTest && dynamic_cast<const FDeviceLost*>(&e) && RestartProgram();
+        if (!smokeTest && !restarted) MessageBoxW(nullptr, std::filesystem::u8path("The editor has to close: " + std::string(e.what()) + "\n\nReport: " + report + "\nChanged levels have a copy. The editor offers it at the next start.").c_str(), L"BPP Studio", MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
         if (initialized) { vkDeviceWaitIdle(engine.device); engine.cleanup(); } else NwxDestroyWindow(engine.window);
         NwxDestroy();
         return 1;

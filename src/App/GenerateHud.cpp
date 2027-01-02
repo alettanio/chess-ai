@@ -1,6 +1,8 @@
 /*
  * Writes the default interface of the editor to Engine/assets/hud/hud.hud. Start Binaries/build_hud.exe to restore it.
  * Each page below is one tab of HudEditor and one class derived from UserWidget (src/App/UI).
+ * Parts that appear many times are templates, see Templates() and src/App/UI/Templates.hpp. Menus, toolbars and headers only contain
+ * instances of them with their own icon, text and action.
  * Pages that the user added stay in the file. The replaced file is copied to build/Backup.
  */
 #include "Core/Files.hpp"
@@ -8,6 +10,7 @@
 #include "App/LegacyHud.hpp"
 #include "App/UI/Colors.hpp"
 #include "App/UI/Icons.hpp"
+#include "Engine/Hud/HudInstance.hpp"
 #include "Core/Core.h"
 #include "PWidget/Widgets.hpp"
 #include "PWidget/WidgetClass.hpp"
@@ -24,6 +27,8 @@ namespace {
 struct Node {
     FHudSaveRecord Data;
     std::vector<Node> Children;
+    /** Text of a plain button. Without a name it becomes an instance of TextButton. */
+    std::string Label;
 
     Node(const char* type, std::string name = {}) {
         const auto* info = FindWidgetClass(std::string(type));
@@ -71,7 +76,9 @@ using V = EVerticalAlignment;
 
 FHudDocument document;
 uint32_t nextId = 2; // HudEditor uses 1 for the screen.
+Node ButtonInstance(const Node& button);
 void Write(const Node& node, uint32_t parent, int order) {
+    if (!node.Label.empty() && node.Data.Name.empty() && node.Data.Events.size() == 1) { Write(ButtonInstance(node), parent, order); return; }
     auto record = node.Data;
     record.WidgetId = nextId++;
     record.ParentId = parent;
@@ -79,6 +86,38 @@ void Write(const Node& node, uint32_t parent, int order) {
     const auto id = record.WidgetId;
     document.Records.push_back(std::move(record));
     for (size_t i = 0; i < node.Children.size(); ++i) Write(node.Children[i], id, int(i));
+}
+/** Widgets of the templates by "Class.Name", so an instance can be given values for them. */
+std::map<std::string, uint32_t> parts;
+/** @brief Instance of a template. With() fills its variables. */
+struct Use : Node {
+    std::string Class;
+    explicit Use(const char* className, std::string name = {}) : Node("UserWidget", std::move(name)), Class(className) {
+        Set("@class", BppValue(Class));
+        Data.Color = Data.ForegroundColor = {1, 1, 1, 1};
+    }
+    Use& With(const char* part, const char* property, BppValue value) {
+        const auto found = parts.find(Class + "." + part);
+        if (found == parts.end()) throw std::runtime_error(Class + " has no variable " + part);
+        Set((HudOverridePrefix(found->second) + property).c_str(), std::move(value));
+        return *this;
+    }
+    Use& Text(const char* part, const std::string& text) { if (!text.empty()) With(part, "Text", BppValue(text)); return *this; }
+    Use& Tint(const char* part, const FLinearColor& c) { return With(part, "ColorAndOpacity", BppValue(FormatColor(c))); }
+};
+Node ButtonInstance(const Node& button) {
+    Use use("TextButton");
+    use.Text("Label", button.Label);
+    for (const auto& [name, value] : button.Data.Props) if (name == "Icon" || name == "ContentPadding" || name == "ContentHorizontal") use.With("Press", name.c_str(), value);
+    const auto& back = button.Data.BackgroundColor;
+    if (back.R != Colors::Raised.R || back.G != Colors::Raised.G) use.With("Press", "BackgroundColor", BppValue(FormatColor(back)));
+    const auto& event = button.Data.Events[0];
+    auto action = event.ClassName + "." + event.FunctionName;
+    for (size_t i = 0; i < event.Args.size(); ++i) action += (i ? "," : "(") + event.Args[i].AsString();
+    use.Text("Action", action + (event.Args.empty() ? "" : ")"));
+    use.Data.BoxSlot = button.Data.BoxSlot; use.Data.bAutoSize = button.Data.bAutoSize; use.Data.Offsets = button.Data.Offsets; use.Data.ToolTip = button.Data.ToolTip;
+    use.Data.SlotHorizontal = button.Data.SlotHorizontal; use.Data.SlotVertical = button.Data.SlotVertical;
+    return use;
 }
 /** @brief Add a tab. The class derives from the given parent, which is UserWidget or one of its children. */
 void Page(const char* className, const char* title, const char* parent, Node content) {
@@ -141,26 +180,41 @@ Node Action(const char* name, const char* textName, const char* icon, const char
     node.Back(primary ? Colors::Rgb(0x23796C) : Colors::Raised).Set("CornerRadius", BppValue(5.0f)).Set("IsFocusable", BppValue(false)).Set("ContentPadding", FMargin(12, 4, 12, 4));
     if (*icon) node.Set("Icon", BppValue(icon));
     node.Add({Text(textName, text, 13, Colors::Ink).Set("Ellipsis", BppValue(true))});
+    if (!*textName) node.Label = text;
     return node;
 }
 /** Toolbar button. Its name connects it to a command, see StudioWidget::RefreshCommands. */
+/** "Tool_Scene_Save" and "Shortcut_Scene_Save" are the command Scene.Save. */
+std::string CommandOf(const std::string& name) {
+    const auto at = name.find('_');
+    auto command = at == std::string::npos ? std::string() : name.substr(at + 1);
+    std::replace(command.begin(), command.end(), '_', '.');
+    return command;
+}
 Node Tool(const char* name, const char* icon, const char* function, const FLinearColor& color = Colors::Soft, const char* iconName = "") {
-    return Flat(name, Picture(iconName, icon, 20, color)).Set("ContentPadding", FMargin(0)).Click(function).Size(36, 32).Pad({1, 5, 1, 5});
+    // A picture that the program changes belongs to the page itself.
+    if (*iconName) return Flat(name, Picture(iconName, icon, 20, color)).Set("ContentPadding", FMargin(0)).Click(function).Size(36, 32).Pad({1, 5, 1, 5});
+    Use tool("ToolButton", name);
+    tool.With("Icon", "Icon", BppValue(icon)).Text("Action", std::string("StudioUI.") + function).Text("Command", CommandOf(name));
+    if (color.R != Colors::Soft.R || color.G != Colors::Soft.G) tool.Tint("Icon", color);
+    return tool.Size(36, 32).Pad({1, 5, 1, 5});
 }
-Node Item(const char* name, const char* icon, const char* text, const char* function, const char* shortcut = "", bool submenu = false) {
-    auto button = Flat(name, Box().Add({
-        Picture("", icon, 16, Colors::Accent).Pad({0, 0, 11, 0}),
-        Text("", text, 13, Colors::Ink).Fill(),
-        submenu ? Picture(shortcut, Icon::Right, 14, Colors::Muted).Pad({18, 0, 0, 0}) : Text(shortcut, "", 12, Colors::Muted).Pad({18, 0, 0, 0})}));
-    return button.Set("ContentHorizontal", BppValue(0)).Set("ContentPadding", FMargin(10, 3, 10, 3)).Click(function).Size(0, 30);
+/** Row of a menu. A function without a class belongs to StudioUI. */
+Node Item(const char* name, const char* icon, const char* text, const std::string& function, const char* shortcut = "", const char* submenu = "") {
+    Use item("MenuItem", name);
+    item.With("Icon", "Icon", BppValue(icon)).Text("Label", text).Text("Command", CommandOf(shortcut)).Text("Submenu", submenu);
+    if (!function.empty()) item.Text("Action", function.find('.') == std::string::npos ? "StudioUI." + function : function);
+    return item.Size(0, 30);
 }
+/** Row that opens another menu beside it. */
+Node Sub(const char* icon, const char* text, const char* menu, const char* name = "") { return Item(name, icon, text, "", "", menu); }
 Node Group() { return Line().Pad({6, 5, 6, 5}); }
 void Menu(const char* className, const char* title, FVector2D position, std::vector<Node> items) {
     auto list = Column();
     list.Add(std::move(items));
     Node canvas("CanvasPanel");
     canvas.Add({Panel("Panel", Colors::Raised, {6, 6, 6, 6}, 7).Set("OutlineThickness", BppValue(1.0f)).Set("OutlineColor", Colors::Line).Auto(position).Add({
-        Node("SizeBox").Set("MinDesiredWidth", BppValue(218.0f)).Add({std::move(list)})})});
+        Node("SizeBox", "ListSize").Set("MinDesiredWidth", BppValue(218.0f)).Add({Node("ScrollBox").Add({std::move(list)})})})});
     Page(className, title, "StudioMenu", std::move(canvas));
 }
 Node Search(const char* name, const char* hint, const char* className, const char* function) {
@@ -175,10 +229,11 @@ void Window(const char* className, const char* title, const char* icon, FVector2
         Panel("Dim", Colors::Dim).At({0, 0, 1, 1}, {0, 0, 0, 0}),
         Panel("Frame", Colors::Panel, {1, 1, 1, 1}, 9).Set("OutlineThickness", BppValue(1.0f)).Set("OutlineColor", Colors::Line).At({.5f, .5f, .5f, .5f}, {0, 0, size.X, size.Y}, {.5f, .5f}).Add({
             Column().Add({
-                Box().Size(0, 44).Add({
+                *titleName ? Box().Size(0, 44).Add({
                     Picture("", icon, 20, Colors::Accent).Pad({16, 0, 10, 0}),
                     Text(titleName, title, 15, Colors::Ink, true).Fill(),
-                    Flat("CloseButton", Picture("", Icon::Close, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, className, "Close").Tip("Close  (Escape)").Size(38, 30).Pad({0, 7, 7, 7})}),
+                    Flat("CloseButton", Picture("", Icon::Close, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, className, "Close").Tip("Close  (Escape)").Size(38, 30).Pad({0, 7, 7, 7})})
+                    : Node(Use("WindowTitle", "TitleBar").With("Icon", "Icon", BppValue(icon)).Text("Title", title)).Size(0, 44),
                 Line(),
                 std::move(body.Fill())})})});
     Page(className, title, "StudioWindow", std::move(canvas));
@@ -206,6 +261,34 @@ Node List(const char* name, const char* className, const char* changed, const ch
 }
 Node Heading(const char* text) { return Text("", text, 11, Colors::Muted, true); }
 
+// ---- Templates -------------------------------------------------------------
+void Template(const char* className, const char* title, const char* parent, Node content) {
+    Page(className, title, parent, std::move(content));
+    PlainColors(className);
+    for (const auto& record : document.PageRecords(document.FindClass(className)->RootId)) if (!record.Name.empty()) parts[std::string(className) + "." + record.Name] = record.WidgetId;
+}
+/** Made before all other pages, because their instances refer to the widgets in here. */
+void Templates() {
+    // Texts that only carry data are never visible.
+    const auto data = [](const char* name) { return Text(name, "", 11, Colors::Muted).Collapsed(); };
+    const auto press = [](Node content, const char* className = "ActionWidget") { return Flat("Press", std::move(content)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, className, "Run"); };
+    const auto whole = [&](Node button, std::vector<Node> more = {}) { return Node("Overlay").Add({std::move(button), data("Action"), data("Command")}).Add(std::move(more)); };
+    Template("MenuItem", "Template: menu row", "ActionWidget", whole(press(Box().Add({
+        Picture("Icon", Icon::File, 16, Colors::Accent).Pad({0, 0, 11, 0}), Text("Label", "Command", 13, Colors::Ink).Fill(),
+        Text("Shortcut", "", 12, Colors::Muted).Pad({18, 0, 0, 0}), Picture("Arrow", Icon::Right, 14, Colors::Muted).Pad({18, 0, 0, 0})}))
+        .Set("ContentHorizontal", BppValue(0)).Set("ContentPadding", FMargin(10, 3, 10, 3)).On(Slot::OnHovered, "MenuItem", "Hover"), {data("Submenu")}));
+    Template("ToolButton", "Template: toolbar", "ActionWidget", whole(press(Picture("Icon", Icon::File, 20, Colors::Soft))));
+    Template("HeaderButton", "Template: header icon", "ActionWidget", whole(press(Picture("Icon", Icon::File, 16, Colors::Soft))));
+    Template("HeaderWord", "Template: header word", "ActionWidget", whole(press(Text("Label", "Word", 12, Colors::Soft)).Set("ContentPadding", FMargin(8, 0, 8, 0))));
+    Node text("Button", "Press");
+    text.Back(Colors::Raised).Set("CornerRadius", BppValue(5.0f)).Set("IsFocusable", BppValue(false)).Set("ContentPadding", FMargin(12, 4, 12, 4)).On(Slot::OnClicked, "ActionWidget", "Run");
+    text.Add({Text("Label", "Text", 13, Colors::Ink).Set("Ellipsis", BppValue(true))});
+    Template("TextButton", "Template: button", "ActionWidget", whole(std::move(text)));
+    Template("WindowTitle", "Template: window title", "StudioWidget", Box().Add({
+        Picture("Icon", Icon::Settings, 20, Colors::Accent).Pad({16, 0, 10, 0}), Text("Title", "Window", 15, Colors::Ink, true).Fill(),
+        Flat("CloseButton", Picture("", Icon::Close, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, "WindowTitle", "CloseWindow").Tip("Close  (Escape)").Size(38, 30).Pad({0, 7, 7, 7})}));
+}
+
 // ---- Pages -----------------------------------------------------------------
 Node TitleBar() {
     const auto menu = [](const char* name, const char* text, const char* function, float width) { return Flat(name, Text("", text, 13, Colors::Ink)).Set("ContentPadding", FMargin(2)).Click(function).Size(width, 26).Pad({0, 5, 0, 5}); };
@@ -227,7 +310,7 @@ Node Toolbar() {
             Tool("Tool_Scene_Save", Icon::Save, "SaveScene"), Tool("Tool_Scene_Open", Icon::Open, "LoadScene"), Line(true),
             Tool("Tool_Edit_Undo", Icon::Undo, "Undo"), Tool("Tool_Edit_Redo", Icon::Redo, "Redo"), Line(true),
             Tool("Tool_Edit_Mode", Icon::EditMode, "ToggleEditMode"), Line(true),
-            Tool("Tool_Transform_Move", Icon::Move, "MoveTool"), Tool("Tool_Transform_Rotate", Icon::Rotate, "RotateTool"), Tool("Tool_Transform_Scale", Icon::Scale, "ScaleTool"), Tool("Tool_Transform_Snap", Icon::Snap, "ToggleSnap"), Line(true),
+            Tool("Tool_Transform_Move", Icon::Move, "MoveTool"), Tool("Tool_Transform_Rotate", Icon::Rotate, "RotateTool"), Tool("Tool_Transform_Scale", Icon::Scale, "ScaleTool"), Line(true),
             Tool("Tool_Play_Toggle", Icon::Play, "TogglePlay", Colors::Rgb(0x7BD88F), "PlayIcon"), Tool("Tool_Play_Stop", Icon::Stop, "StopPlay", Colors::Danger), Tool("Tool_Play_Step", Icon::Step, "StepPlay"), Tool("Tool_Project_Play", Icon::Gamepad, "PlayGame"), Line(true),
             Tool("Tool_Camera_Preview", Icon::Camera, "TogglePreview"), Tool("Tool_View_Mode", Icon::Shading, "CycleViewMode"),
             Space(),
@@ -257,7 +340,8 @@ Node Details() {
     static const struct { const char *name, *icon, *tip; } tabs[] = {
         {"Object", Icon::Cube, "Object: place, size and tags"}, {"Modifiers", Icon::Modifier, "Modifiers: change the shape without changing the mesh"}, {"Physics", Icon::Physics, "Physics: add a body, so the object falls and collides"},
         {"Joints", Icon::Link, "Joints: connect bodies"}, {"Material", Icon::Material, "Material: texture, color and shine"}, {"Mesh", Icon::Mesh, "Mesh: numbers, shading and origin"}, {"Scripts", Icon::Code, "Scripts: C++ classes that run on the object"},
-        {"Light", Icon::Light, "Light: power, range and color"}, {"Camera", Icon::Camera, "Camera: field of view"}, {"Scene", Icon::World, "Scene: gravity, sun, sky, fog and contents"}};
+        {"Light", Icon::Light, "Light: kind, power, color and shadows"}, {"Camera", Icon::Camera, "Camera: field of view"}, {"Scene", Icon::World, "Scene: gravity, sun, sky, fog and contents"},
+        {"Look", Icon::Texture, "Look: glow, focus, colors, reflections and fog of the picture"}, {"Ground", Icon::Plane, "Landscape: brushes, hills, layers and plants"}};
     auto strip = Column();
     for (int i = 0; i < int(std::size(tabs)); ++i) strip.Add({
         Flat((std::string("Tab_") + tabs[i].name).c_str(), Picture((std::string("Icon_") + tabs[i].name).c_str(), tabs[i].icon, 18, Colors::Muted))
@@ -267,7 +351,7 @@ Node Details() {
     const auto page = [](const char* tab, std::vector<Node> content) { return Column((std::string("Page_") + tab).c_str()).Pad({0, 0, 10, 8}).Collapsed().Add(std::move(content)); };
     const auto joint = [](const char* text, const char* function, const char* tip) { return Action("", "", "", text).Set("ContentPadding", FMargin(2)).Click(function).Tip(tip).Fill().Pad({2, 0, 2, 0}); };
     const auto body = [](const char* text, const char* icon, int kind, const char* tip) {
-        return Action("", "", icon, text).Set("ContentHorizontal", BppValue(1)).On(Slot::OnClicked, "DetailsPanel", "AddPhysics", {BppValue(kind)}).Tip(tip).Size(0, 30).Pad({0, 2, 0, 2});
+        return Action(kind == 1 ? "AddRigidBody" : "", "", icon, text).Set("ContentHorizontal", BppValue(1)).On(Slot::OnClicked, "DetailsPanel", "AddPhysics", {BppValue(kind)}).Tip(tip).Size(0, 30).Pad({0, 2, 0, 2});
     };
     const auto texture = [](const char* text, const char* function) { return Action("", "", "", text).Set("ContentPadding", FMargin(2)).Click(function).Fill(); };
     Node scroll("ScrollBox", "DetailScroll");
@@ -305,19 +389,23 @@ Node Details() {
             Column("MaterialRows").Pad({0, 6, 0, 0})}),
         page("Mesh", {Column("MeshRows")}),
         page("Scripts", {
-            Action("", "", Icon::Add, "Add script", true).On(Slot::OnClicked, "DetailsPanel", "OpenScriptList").Size(0, 30).Pad({0, 0, 0, 8}), Column("ScriptCards")}),
+            Action("", "", Icon::Add, "Add script or component", true).On(Slot::OnClicked, "DetailsPanel", "OpenScriptList").Size(0, 30).Pad({0, 0, 0, 8}), Column("ScriptCards")}),
         page("Light", {
-            Row("Power", Number("LightPower", 0, 50, .1, 2, "SetLightPower")), Row("Range", Number("LightRange", .1, 100, .1, 2, "SetLightRange")),
-            Node("ColorPicker", "LightColor").Set("ShowAlpha", BppValue(false)).On(Slot::OnValueChanged, "DetailsPanel", "SetLightColor").Size(0, 180).Pad({0, 6, 0, 0})}),
+            Column("LightBasics").Add({
+                Row("Power", Number("LightPower", 0, 50, .1, 2, "SetLightPower")), Row("Range", Number("LightRange", .1, 100, .1, 2, "SetLightRange")),
+                Node("ColorPicker", "LightColor").Set("ShowAlpha", BppValue(false)).On(Slot::OnValueChanged, "DetailsPanel", "SetLightColor").Size(0, 150).Pad({0, 6, 0, 0})}),
+            Column("LightRows").Pad({0, 6, 0, 0})}),
         page("Camera", {Column("CameraRows")}),
-        page("Scene", {Column("SceneRows")})});
+        page("Scene", {Column("SceneRows")}),
+        page("Look", {Column("LookRows")}), page("Ground", {Column("GroundRows")})});
     return Box().Add({
         Panel("TabStrip", Colors::Title, {3, 3, 3, 3}, 6).Size(34, 0).Pad({0, 0, 8, 0}).Add({Node("ScrollBox", "TabScroll").Add({std::move(strip)})}),
         Column().Fill().Add({
             Node("HorizontalBox", "Header").Size(0, 28).Pad({0, 0, 0, 6}).Add({
                 Picture("KindIcon", Icon::Cube, 18, Colors::Accent).Pad({2, 0, 8, 0}), name.Fill(),
-                Small("VisibleButton", "VisibleIcon", Icon::Eye, "DetailsPanel", "ToggleVisible", "Hide the object").Size(26, 26).Pad({4, 0, 0, 0})}),
-            Text("TabTitle", "Object", 13, Colors::Ink, true).Pad({2, 2, 0, 8}),
+                Small("VisibleButton", "VisibleIcon", Icon::Eye, "DetailsPanel", "ToggleVisible", "Hide the object").Size(26, 26).Pad({4, 0, 0, 0}),
+                Small("PropertiesButton", "", Icon::More, "StudioUI", "OpenPropertyMenu", "Copy, paste or reset all properties").Size(26, 26).Pad({2, 0, 0, 0})}),
+            Box().Size(0, 24).Pad({0, 0, 0, 6}).Add({Text("TabTitle", "Object", 13, Colors::Ink, true).Fill(.45f).Middle().Pad({2, 0, 6, 0}), Search("PropertySearch", "Search", "DetailsPanel", "SearchProperties").Fill(.55f)}),
             scroll.Fill()})});
 }
 /** Templates of the rows and cards that DetailsTabs.cpp describes, and the list with a search field. */
@@ -385,19 +473,16 @@ Node StatusBar() {
 std::vector<Node> EditModeWidgets() {
     const auto place = [](Node node, float y, float width, float height) { return node.At({0, 0, 0, 0}, {12, y, width, height}); };
     // Narrow buttons fit into the smallest window.
-    const auto Tool = [](const char* name, const char* icon, const char* function) { return ::Tool(name, icon, function).Size(34, 32); };
+    const auto Tool = [](const char* name, const char* icon, const char* function) { return ::Tool(name, icon, function).Size(32, 32).Pad({1,1,1,1}); };
     auto stats = Text("EditStats", "", 12, Colors::Ink), hint = Text("EditHint", "", 12, Colors::Muted);
     return {
         place(Panel("ModeBar", Colors::Raised, {2, 2, 2, 2}, 6), 8, float(ModeWidth), 28).Add({
             Flat("ModeButton", Box().Add({Picture("", Icon::EditMode, 16, Colors::Accent).Pad({0, 0, 7, 0}), Text("ModeText", "Object Mode", 12, Colors::Ink).Fill()}))
                 .Set("ContentHorizontal", BppValue(0)).Set("ContentPadding", FMargin(8, 0, 6, 0)).Click("ToggleEditMode").Tip("Edit Mode or Object Mode")}),
         place(Panel("EditBar", Colors::Raised, {4, 0, 4, 0}, 7), 42, float(EditWidth), 40).Collapsed().Add({Node("WrapBox", "EditTools").Set("InnerSlotPadding", BppValue(std::string("0 0"))).Add({
-            Tool("Tool_Mesh_Vertices", Icon::Vertex, "SelectVertices"), Tool("Tool_Mesh_Edges", Icon::Edge, "SelectEdges"), Tool("Tool_Mesh_Faces", Icon::Face, "SelectFaces"), Line(true),
+            Tool("Tool_Mesh_Vertices", Icon::Vertex, "SelectVertices"), Tool("Tool_Mesh_Edges", Icon::Edge, "SelectEdges"), Tool("Tool_Mesh_Faces", Icon::Face, "SelectFaces"),
             Tool("Tool_Mesh_Extrude", Icon::Extrude, "ExtrudeTool"), Tool("Tool_Mesh_Inset", Icon::Inset, "InsetTool"), Tool("Tool_Mesh_Bevel", Icon::Bevel, "BevelTool"),
-            Tool("Tool_Mesh_LoopCut", Icon::LoopCut, "LoopCutTool"), Tool("Tool_Mesh_Subdivide", Icon::Subdivide, "SubdivideMesh"), Line(true),
-            Tool("Tool_Mesh_Merge", Icon::Merge, "ToggleMergeMenu"), Tool("Tool_Mesh_Fill", Icon::Fill, "FillFaces"), Tool("Tool_Mesh_Dissolve", Icon::Dissolve, "DissolveSelection"), Line(true),
-            Tool("Tool_Mesh_Flip", Icon::FlipNormals, "FlipNormals"), Tool("Tool_Mesh_Smooth", Icon::Smooth, "ShadeSmooth"), Line(true),
-            Tool("Tool_Mesh_Proportional", Icon::Proportional, "ToggleProportional"), Tool("Tool_Mesh_XRay", Icon::XRay, "ToggleXRay")})}),
+            Tool("Tool_Mesh_LoopCut", Icon::LoopCut, "LoopCutTool"), Tool("Tool_Mesh_Subdivide", Icon::Subdivide, "SubdivideMesh")})}),
         place(std::move(stats), 88, 700, 18).Collapsed(), place(std::move(hint), 106, 900, 18).Collapsed(),
         place(Panel("SelectionBox", Colors::Rgb(0x35C6AA, .12f)).Set("OutlineThickness", BppValue(1.0f)).Set("OutlineColor", Colors::Accent), 0, 10, 10).Collapsed()};
 }
@@ -406,23 +491,57 @@ void EditModeMenus() {
     Menu("MergeMenu", "Merge", {200, 400}, {
         Item("", Icon::Merge, "At center", "MergeCenter", "Shortcut_Mesh_MergeCenter"), Item("", Icon::Merge, "At the mouse", "MergeCursor", "Shortcut_Mesh_MergeCursor"), Item("", Icon::Merge, "By distance", "MergeByDistance", "Shortcut_Mesh_MergeDistance")});
     Menu("MeshDeleteMenu", "Delete", {200, 400}, {
-        Item("", Icon::Vertex, "Vertices", "DeleteVertices"), Item("", Icon::Edge, "Edges", "DeleteEdges"), Item("", Icon::Face, "Faces", "DeleteFaces"), Group(),
-        Item("", Icon::Dissolve, "Dissolve", "DissolveSelection", "Shortcut_Mesh_Dissolve")});
-    Menu("EditMenu", "Edit mesh", {200, 400}, {
-        Item("", Icon::Extrude, "Extrude each face", "ExtrudeFacesTool", "Shortcut_Mesh_ExtrudeFaces"), Item("", Icon::Inset, "Inset each face", "InsetFacesTool", "Shortcut_Mesh_InsetFaces"),
-        Item("", Icon::Bevel, "Bevel corners", "BevelVerticesTool", "Shortcut_Mesh_BevelVertices"), Item("", Icon::Scale, "Move along normals", "AlongNormalsTool", "Shortcut_Mesh_AlongNormals"),
-        Item("", Icon::Subdivide, "Subdivide", "SubdivideMesh", "Shortcut_Mesh_Subdivide"), Item("", Icon::Edge, "Connect vertices", "ConnectVertices", "Shortcut_Mesh_Connect"), Group(),
-        Item("", Icon::FlipNormals, "Recalculate normals", "RecalculateNormals", "Shortcut_Mesh_Recalculate"), Item("", Icon::FlipNormals, "Flip normals", "FlipNormals", "Shortcut_Mesh_Flip"),
-        Item("", Icon::Smooth, "Shade smooth", "ShadeSmooth", "Shortcut_Mesh_Smooth"), Item("", Icon::Face, "Shade flat", "ShadeFlat", "Shortcut_Mesh_Flat"), Group(),
-        Item("", Icon::Mesh, "Triangulate", "Triangulate", "Shortcut_Mesh_Triangulate"), Item("", Icon::Mesh, "Triangles to quads", "JoinQuads", "Shortcut_Mesh_Quads"),
-        Item("", Icon::Picture, "Place the texture again", "ProjectTexture", "Shortcut_Mesh_Texture"), Item("", Icon::Mesh, "Separate to a new object", "SeparateSelection", "Shortcut_Mesh_Separate")});
+        Item("", Icon::Vertex, "Vertices", "DeleteVertices"), Item("", Icon::Edge, "Edges", "DeleteEdges"), Item("", Icon::Face, "Faces", "DeleteFaces"), Item("", Icon::Face, "Only faces", "DeleteOnlyFaces").Tip("The edges stay as wires"), Group(),
+        Item("", Icon::Dissolve, "Dissolve", "DissolveSelection", "Shortcut_Mesh_Dissolve").Tip("Removes what is selected without a hole"), Item("", Icon::Vertex, "Dissolve vertices", "DissolveVertices"), Item("", Icon::Edge, "Dissolve edges", "DissolveEdges"), Item("", Icon::Face, "Dissolve faces", "DissolveFaces"),
+        Item("", Icon::Smooth, "Dissolve flat places", "DissolveFlat").Tip("Joins everything that lies in one plane"), Group(),
+        Item("", Icon::Merge, "Collapse edges", "CollapseEdges").Tip("Connected edges become one vertex")});
+    Menu("VertexMenu", "Vertices", {200, 400}, {
+        Item("", Icon::Extrude, "Extrude", "ExtrudeTool", "Shortcut_Mesh_Extrude"), Item("", Icon::Bevel, "Bevel corners", "BevelVerticesTool", "Shortcut_Mesh_BevelVertices"), Item("", Icon::Edge, "Connect", "ConnectVertices", "Shortcut_Mesh_Connect"),
+        Item("", Icon::Fill, "Make an edge or a face", "FillFaces", "Shortcut_Mesh_Fill"), Group(),
+        Sub(Icon::Merge, "Merge", "MergeMenu"), Item("", Icon::Dissolve, "Dissolve", "DissolveVertices"), Item("", Icon::Delete, "Delete", "DeleteVertices")});
+    Menu("EdgeMenu", "Edges", {200, 400}, {
+        Item("", Icon::Extrude, "Extrude", "ExtrudeTool", "Shortcut_Mesh_Extrude"), Item("", Icon::Bevel, "Bevel", "BevelTool", "Shortcut_Mesh_Bevel"), Item("", Icon::LoopCut, "Loop cut", "LoopCutTool", "Shortcut_Mesh_LoopCut"),
+        Item("", Icon::Subdivide, "Subdivide", "SubdivideMesh", "Shortcut_Mesh_Subdivide"), Item("", Icon::Fill, "Fill", "FillFaces", "Shortcut_Mesh_Fill"), Group(),
+        Item("", Icon::Merge, "Collapse", "CollapseEdges"), Item("", Icon::Dissolve, "Dissolve", "DissolveEdges"), Item("", Icon::Delete, "Delete", "DeleteEdges")});
+    Menu("FaceMenu", "Faces", {200, 400}, {
+        Item("", Icon::Extrude, "Extrude", "ExtrudeTool", "Shortcut_Mesh_Extrude"), Item("", Icon::Extrude, "Extrude each face", "ExtrudeFacesTool", "Shortcut_Mesh_ExtrudeFaces"), Item("", Icon::Inset, "Inset", "InsetTool", "Shortcut_Mesh_Inset"), Item("", Icon::Inset, "Inset each face", "InsetFacesTool", "Shortcut_Mesh_InsetFaces"), Group(),
+        Item("", Icon::Mesh, "Triangulate", "Triangulate", "Shortcut_Mesh_Triangulate"), Item("", Icon::Mesh, "Triangles to quads", "JoinQuads", "Shortcut_Mesh_Quads"), Item("", Icon::Picture, "Place the texture again", "ProjectTexture", "Shortcut_Mesh_Texture"), Item("", Icon::Mesh, "Separate to a new object", "SeparateSelection", "Shortcut_Mesh_Separate"), Group(),
+        Item("", Icon::Dissolve, "Dissolve", "DissolveFaces"), Item("", Icon::Delete, "Delete", "DeleteFaces")});
+    Menu("NormalsMenu", "Normals and shading", {200, 400}, {
+        Item("", Icon::FlipNormals, "Recalculate normals", "RecalculateNormals", "Shortcut_Mesh_Recalculate"), Item("", Icon::FlipNormals, "Flip normals", "FlipNormals", "Shortcut_Mesh_Flip"), Group(),
+        Item("", Icon::Smooth, "Shade smooth", "ShadeSmooth", "Shortcut_Mesh_Smooth"), Item("", Icon::Face, "Shade flat", "ShadeFlat", "Shortcut_Mesh_Flat")});
+    Menu("MeshSelectMenu", "Select in the mesh", {200, 400}, {
+        Item("", Icon::Select, "All", "SelectAll", "Shortcut_Selection_All"), Item("", Icon::Close, "Nothing", "DeselectAll", "Shortcut_Selection_None"), Item("", Icon::Swap, "Invert", "InvertSelection", "Shortcut_Mesh_Invert"), Item("", Icon::Select, "Rectangle", "BoxSelect", "Shortcut_Selection_Box"), Group(),
+        Item("", Icon::Link, "Connected", "SelectLinked", "Shortcut_Mesh_Linked"), Item("", Icon::Add, "Grow", "GrowSelection", "Shortcut_Mesh_Grow"), Item("", Icon::Minimize, "Shrink", "ShrinkSelection", "Shortcut_Mesh_Shrink")});
+    Menu("ApplyMenu", "Apply", {200, 400}, {
+        Item("", Icon::Move, "Location", "ApplyLocation").Tip("The origin goes to the middle of the world"), Item("", Icon::Rotate, "Rotation", "ApplyRotation"), Item("", Icon::Scale, "Scale", "ApplyScale"), Group(),
+        Item("", Icon::Check, "Rotation and scale", "ApplyTransform", "Shortcut_Object_Apply"), Item("", Icon::Check, "All transforms", "ApplyAllTransforms")});
+    Menu("MirrorMenu", "Mirror", {200, 400}, {
+        Item("", Icon::FlipNormals, "Along X", "MirrorX", "Shortcut_Object_MirrorX"), Item("", Icon::FlipNormals, "Along Y", "MirrorY", "Shortcut_Object_MirrorY"), Item("", Icon::FlipNormals, "Along Z", "MirrorZ", "Shortcut_Object_MirrorZ")});
+    {
+        Node canvas("CanvasPanel");
+        canvas.Add({Panel("Panel", Colors::Raised, {12, 10, 12, 12}, 7).Set("OutlineThickness", BppValue(1.0f)).Set("OutlineColor", Colors::Line).Auto({200, 200}).Add({
+            Node("SizeBox", "ListSize").Set("WidthOverride", BppValue(264.0f)).Add({Column("Rows")})})});
+        Page("SnapMenu", "Snapping", "StudioMenu", std::move(canvas));
+    }
+    // The menu of the right button. Rows with an arrow slide out more commands.
+    Menu("EditMenu", "Edit mesh", {270, 570}, {
+        Item("", Icon::Search, "Search a command", "OpenCommandPalette", "Shortcut_View_Commands"), Group(),
+        Item("", Icon::Extrude, "Extrude", "ExtrudeTool", "Shortcut_Mesh_Extrude"), Item("", Icon::Inset, "Inset", "InsetTool", "Shortcut_Mesh_Inset"), Item("", Icon::Bevel, "Bevel", "BevelTool", "Shortcut_Mesh_Bevel"),
+        Item("", Icon::LoopCut, "Loop cut", "LoopCutTool", "Shortcut_Mesh_LoopCut"), Item("", Icon::Subdivide, "Subdivide", "SubdivideMesh", "Shortcut_Mesh_Subdivide"), Item("", Icon::Fill, "Fill", "FillFaces", "Shortcut_Mesh_Fill"),
+        Item("", Icon::Scale, "Move along normals", "AlongNormalsTool", "Shortcut_Mesh_AlongNormals"), Group(),
+        Sub(Icon::Vertex, "Vertices", "VertexMenu"), Sub(Icon::Edge, "Edges", "EdgeMenu"), Sub(Icon::Face, "Faces", "FaceMenu"), Sub(Icon::FlipNormals, "Normals and shading", "NormalsMenu"), Sub(Icon::Select, "Select", "MeshSelectMenu"), Group(),
+        Item("", Icon::Proportional, "Proportional editing", "ToggleProportional", "Shortcut_Mesh_Proportional"), Item("", Icon::XRay, "X-ray", "ToggleXRay", "Shortcut_Mesh_XRay"), Group(),
+        Sub(Icon::Merge, "Merge", "MergeMenu"), Sub(Icon::Delete, "Delete", "MeshDeleteMenu")});
     Menu("ObjectMenu", "Object", {200, 400}, {
+        Item("", Icon::Search, "Search a command", "OpenCommandPalette", "Shortcut_View_Commands"),
         Item("", Icon::EditMode, "Edit Mode", "ToggleEditMode", "Shortcut_Edit_Mode"), Group(),
         Item("", Icon::Add, "Duplicate", "Duplicate", "Shortcut_Selection_Duplicate"), Item("", Icon::Layout, "Copies in a row", "ArrayTool", "Shortcut_Object_Array"),
         Item("", Icon::Merge, "Join", "JoinObjects", "Shortcut_Object_Join"), Item("", Icon::Delete, "Delete", "DeleteSelection", "Shortcut_Selection_Delete"), Group(),
-        Item("", Icon::Scale, "Apply rotation and scale", "ApplyTransform", "Shortcut_Object_Apply"), Item("", Icon::Vertex, "Origin to the middle", "OriginToGeometry", "Shortcut_Object_Origin"),
+        Item("", Icon::List, "Attach to the active object", "ParentSelection", "Shortcut_Object_Parent"), Item("", Icon::List, "Detach from the parent", "UnparentSelection", "Shortcut_Object_Unparent"), Item("", Icon::Cube, "Save as prefab", "SavePrefab", "Shortcut_Object_Prefab"), Group(),
+        Item("", Icon::Lock, "Lock or unlock", "ToggleLock", "Shortcut_Object_Lock"), Item("", Icon::Folder, "Put into a folder", "MoveToFolder", "Shortcut_Object_Folder"), Item("", Icon::Copy, "Copy properties", "CopyProperties", "Shortcut_Object_CopyProperties"), Item("", Icon::Check, "Paste properties", "PasteProperties", "Shortcut_Object_PasteProperties"), Group(),
+        Sub(Icon::Scale, "Apply", "ApplyMenu"), Sub(Icon::FlipNormals, "Mirror", "MirrorMenu"), Item("", Icon::Vertex, "Origin to the middle", "OriginToGeometry", "Shortcut_Object_Origin"),
         Item("", Icon::Import, "Drop to the surface below", "DropToFloor", "Shortcut_Object_Drop"), Group(),
-        Item("", Icon::FlipNormals, "Mirror X", "MirrorX", "Shortcut_Object_MirrorX"), Item("", Icon::FlipNormals, "Mirror Y", "MirrorY", "Shortcut_Object_MirrorY"), Item("", Icon::FlipNormals, "Mirror Z", "MirrorZ", "Shortcut_Object_MirrorZ"), Group(),
         Item("", Icon::Smooth, "Shade smooth", "ShadeSmooth", "Shortcut_Object_ShadeSmooth"), Item("", Icon::Face, "Shade flat", "ShadeFlat", "Shortcut_Object_ShadeFlat")});
 }
 // ---- Areas -----------------------------------------------------------------
@@ -433,9 +552,12 @@ Node Header(std::vector<Node> items) {
     return row.Size(0, 26);
 }
 Node HeaderIcon(const char* name, const char* icon, const char* className, const char* function, const char* tip) {
+    // Names are for buttons that the program enables or marks. All others are instances of the template.
+    if (!*name) return Use("HeaderButton").With("Icon", "Icon", BppValue(icon)).Text("Action", std::string(className) + "." + function).Tip(tip).Size(28, 22).Pad({1, 2, 1, 2});
     return Flat(name, Picture("", icon, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, className, function).Tip(tip).Size(28, 22).Pad({1, 2, 1, 2});
 }
 Node HeaderText(const char* name, const char* text, const char* className, const char* function) {
+    if (!*name) return Use("HeaderWord").Text("Label", text).Text("Action", std::string(className) + "." + function).Pad({1, 2, 1, 2});
     return Flat(name, Text("", text, 12, Colors::Soft)).Set("ContentPadding", FMargin(8, 0, 8, 0)).On(Slot::OnClicked, className, function).Pad({1, 2, 1, 2});
 }
 void AreaPages() {
@@ -452,18 +574,26 @@ void AreaPages() {
     auto info = Node("HorizontalBox", "ViewInfo").At({0, 0, 1, 0}, {float(ModeWidth + 24), 10, 14, 24});
     info.Data.VisibilityState = Visibility::HitTestInvisible;
     // The scene behind the text may be as bright as the sky.
-    info.Add({Panel("", {.02f, .025f, .035f, .72f}, {9, 0, 10, 0}, 6).Add({Box().Add({
+    info.Add({Panel("", {.02f, .025f, .035f, .93f}, {9, 0, 10, 0}, 6).Add({Box().Add({
         Picture("ViewIcon", Icon::Camera, 16, Colors::Ink).Pad({0, 0, 8, 0}), Text("ViewTitle", "Perspective", 12, Colors::Ink).Pad({0, 0, 22, 0}), Text("ViewHint", "", 12, Colors::Soft)})})});
     canvas.Add({axis("AxisX", Colors::AxisX), axis("AxisY", Colors::AxisY), axis("AxisZ", Colors::AxisZ), std::move(info)}).Add(EditModeWidgets());
+    Node tabs("SegmentedControl", "DocumentTabs");
+    tabs.Set("Options", BppValue(std::string("Level\nPrefab"))).Set("FontSize", BppValue(12.0f)).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ViewportPanel", "DocumentChosen").At({0, 1, 0, 1}, {12, -36, 200, 24}).Collapsed();
+    canvas.Add({std::move(tabs)});
     const auto menu = [](const char* name, const char* text, const char* function) { return HeaderText(name, text, "ViewportPanel", function); };
+    const auto small = [](const char* name, const char* icon, const char* action, const char* command) { return Use("HeaderButton", name).With("Icon", "Icon", BppValue(icon)).Text("Action", action).Text("Command", command).Size(28, 22).Pad({1, 2, 1, 2}); };
+    canvas.Add({Panel("SidePanel", Colors::Raised, {10, 8, 10, 10}, 7).Set("OutlineThickness", BppValue(1.0f)).Set("OutlineColor", Colors::Line).At({1, 0, 1, 0}, {-246, 42, 236, 240}).Collapsed().Add({Column("SideRows")})});
     Node shading("SegmentedControl", "Shading");
-    shading.Set("Options", BppValue(std::string("Lit\nUnlit\nNormals"))).Set("FontSize", BppValue(12.0f)).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ViewportPanel", "ShadingChosen").Size(186, 22).Middle().Pad({0, 0, 6, 0});
+    shading.Set("Options", BppValue(std::string("Lit\nUnlit\nNormals"))).Set("FontSize", BppValue(12.0f)).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ViewportPanel", "ShadingChosen").Size(186, 22).Middle().Pad({4, 0, 4, 0});
     Page("ViewportPanel", "3D Viewport", "AreaPanel", Column().Add({
-        Header({menu("ViewMenuButton", "View", "OpenViewMenu"), menu("SelectMenuButton", "Select", "OpenSelectMenu"), menu("AddMenuButton", "Add", "OpenAddMenu"), Space(), std::move(shading)}),
+        Header({menu("ViewMenuButton", "View", "OpenViewMenu"), menu("SelectMenuButton", "Select", "OpenSelectMenu"), menu("AddMenuButton", "Add", "OpenAddMenu"), menu("HandlesButton", "Handles", "OpenHandles").Tip("Handles, axes and pivot"), Line(true).Pad({5, 6, 5, 6}),
+            small("SnapSwitch", Icon::Snap, "StudioUI.ToggleSnap", "Transform.Snap"),
+            Flat("SnapButton", Box().Add({Text("SnapText", "Steps", 12, Colors::Soft), Picture("", Icon::Expand, 12, Colors::Muted).Pad({4, 0, 0, 0})})).Set("ContentPadding", FMargin(5, 0, 4, 0)).Click("OpenSnapMenu").Tip("What snapping does: steps or other things, for moving, turning and scaling").Pad({0, 2, 1, 2}),
+            Space(), small("SearchButton", Icon::Search, "StudioUI.OpenCommandPalette", "View.Commands"), std::move(shading), small("SideButton", Icon::Details, "StudioUI.ToggleViewPanel", "View.Side")}),
         std::move(canvas.Fill())}));
     // ---- Outliner
     Page("OutlinerPanel", "Outliner", "AreaPanel", Column().Add({
-        Header({Search("OutlinerSearch", "Search objects", "OutlinerPanel", "SearchObjects").Size(0, 22).Middle().Fill(), Text("ObjectCount", "0", 11, Colors::Muted).Pad({10, 0, 8, 0})}),
+        Header({Search("OutlinerSearch", "Search objects", "OutlinerPanel", "SearchObjects").Size(0, 22).Middle().Fill(), Text("ObjectCount", "0", 11, Colors::Muted).Pad({10, 0, 4, 0}), HeaderIcon("FilterButton", Icon::Filter, "OutlinerPanel", "OpenFilter", "Filter, order and folders")}),
         Panel("", Colors::Panel, {6, 2, 6, 6}).Fill().Add({List("Outliner", "OutlinerPanel", "SelectionChanged", "ObjectActivated", 24).Set("MultiSelect", BppValue(true))})}));
     Page("DetailsPanel", "Details", "StudioWidget", Details());
     PlainColors("DetailsPanel");
@@ -485,6 +615,51 @@ void AreaPages() {
         Header({std::move(files), HeaderIcon("SaveButton", Icon::Save, "TextPanel", "Save", "Save  (Ctrl+S)").Pad({5, 2, 1, 2}), HeaderIcon("", Icon::Add, "StudioUI", "NewScript", "New C++ class"),
             Text("Notice", "", 12, Colors::Muted).Set("Justification", BppValue(2)).Size(200, 15).Pad({6, 0, 6, 0})}),
         Box().Fill().Add({Node("SizeBox", "NumberHost").Size(48, 0), Node("SizeBox", "TextHost").Fill()})}));
+    // ---- Material editor. The nodes and the field for code are created by MaterialPanel.
+    Node shapes("ComboBoxString", "ShapeChoice");
+    shapes.Set("ForegroundColor", Colors::Ink).Set("FontSize", BppValue(12.0f)).On(Slot::OnSelectionChanged, "MaterialPanel", "ShapeChosen").Tip("Shape of the preview").Size(0, 24).Pad({8, 6, 8, 6});
+    Page("MaterialPanel", "Material editor", "AreaPanel", Column().Add({
+        Header({Flat("ChooseButton", Box().Add({Text("NameText", "Choose a material", 12, Colors::Ink), Picture("", Icon::Expand, 12, Colors::Muted).Pad({5, 0, 0, 0})})).Set("ContentPadding", FMargin(8, 0, 6, 0)).On(Slot::OnClicked, "MaterialPanel", "ChooseMaterial").Tip("Choose a material of the project").Pad({1, 2, 5, 2}),
+            HeaderIcon("", Icon::Add, "MaterialPanel", "ChooseNew", "New material, function or instance"), HeaderIcon("SaveButton", Icon::Save, "MaterialPanel", "Save", "Save  (Ctrl+S)"),
+            HeaderIcon("", Icon::Undo, "MaterialPanel", "Undo", "Undo a change of the nodes  (Ctrl+Z)"), HeaderIcon("", Icon::Redo, "MaterialPanel", "Redo", "Redo  (Ctrl+Y)"),
+            HeaderText("", "Add node", "MaterialPanel", "AddNode").Tip("Space or a right click opens the same list"), HeaderText("", "Assign", "MaterialPanel", "Assign").Tip("Save and give the material to the selected objects"),
+            Text("Notice", "", 12, Colors::Muted).Set("Justification", BppValue(2)).Fill().Pad({6, 5, 8, 0})}),
+        Box().Fill().Add({
+            Node("SizeBox", "SideBox").Size(252, 0).Add({Panel("", Colors::Panel).Add({Column().Add({
+                Node("Image", "PreviewPicture").Size(0, 252).Collapsed(), std::move(shapes),
+                Node("ScrollBox", "Scroll").Fill().Add({Column("Rows").Pad({8, 0, 8, 4}),
+                    Node("ColorPicker", "NodeColor").Set("ShowAlpha", BppValue(false)).On(Slot::OnValueChanged, "MaterialPanel", "ColorChanged").Size(0, 150).Pad({8, 4, 8, 6}).Collapsed(),
+                    Node("SizeBox", "CodeHost").Size(0, 170).Pad({8, 4, 8, 6}).Collapsed()})})})}),
+            Node("SizeBox", "CanvasHost").Fill()})}));
+    // ---- Graph editor: behavior trees and other assets made of nodes.
+    Page("GraphPanel", "Graph editor", "AreaPanel", Column().Add({
+        Header({Flat("ChooseButton", Box().Add({Text("NameText", "Choose an asset", 12, Colors::Ink), Picture("", Icon::Expand, 12, Colors::Muted).Pad({5, 0, 0, 0})})).Set("ContentPadding", FMargin(8, 0, 6, 0)).On(Slot::OnClicked, "GraphPanel", "ChooseAsset").Tip("Choose a behavior tree or another asset with nodes").Pad({1, 2, 5, 2}),
+            HeaderIcon("", Icon::Add, "GraphPanel", "ChooseNew", "New asset with nodes"), HeaderIcon("SaveButton", Icon::Save, "GraphPanel", "Save", "Save  (Ctrl+S)"),
+            HeaderIcon("", Icon::Undo, "GraphPanel", "Undo", "Undo  (Ctrl+Z)"), HeaderIcon("", Icon::Redo, "GraphPanel", "Redo", "Redo  (Ctrl+Y)"),
+            HeaderText("", "Add node", "GraphPanel", "AddNode").Tip("Space or a right click opens the same list"),
+            Flat("", Text("UseText", "Use", 12, Colors::Soft)).Set("ContentPadding", FMargin(8, 0, 8, 0)).On(Slot::OnClicked, "GraphPanel", "Use").Tip("Save it and give it to the active object").Pad({1, 2, 1, 2}),
+            Text("Notice", "", 12, Colors::Muted).Set("Justification", BppValue(2)).Fill().Pad({6, 5, 8, 0})}),
+        Box().Fill().Add({
+            Node("SizeBox", "SideBox").Size(252, 0).Add({Panel("", Colors::Panel).Add({Node("ScrollBox", "Scroll").Fill().Add({Column("Rows").Pad({8, 6, 8, 4})})})}),
+            Node("SizeBox", "CanvasHost").Fill()})}));
+    // ---- Animation editor. The time line, the curves and the nodes are created by AnimationPanel.
+    {
+        const auto icon = [](const char* name, const char* iconName, const char* picture, const char* function, const char* tip) { return Flat(name, Picture(iconName, picture, 16, Colors::Soft)).Set("ContentPadding", FMargin(0)).On(Slot::OnClicked, "AnimationPanel", function).Tip(tip).Size(30, 26).Pad({1, 0, 1, 0}); };
+        Page("AnimationPanel", "Animation editor", "AreaPanel", Column().Add({
+            Header({Flat("ChooseButton", Box().Add({Text("NameText", "Choose an animation", 12, Colors::Ink), Picture("", Icon::Expand, 12, Colors::Muted).Pad({5, 0, 0, 0})})).Set("ContentPadding", FMargin(8, 0, 6, 0)).On(Slot::OnClicked, "AnimationPanel", "ChooseAsset").Tip("Choose an animation or animation graph").Pad({1, 2, 5, 2}),
+                HeaderIcon("", Icon::Add, "AnimationPanel", "ChooseNew", "New animation or animation graph"), HeaderIcon("SaveButton", Icon::Save, "AnimationPanel", "Save", "Save  (Ctrl+S)"),
+                HeaderIcon("", Icon::Undo, "AnimationPanel", "Undo", "Undo  (Ctrl+Z)"), HeaderIcon("", Icon::Redo, "AnimationPanel", "Redo", "Redo  (Ctrl+Y)"),
+                HeaderText("", "Add", "AnimationPanel", "AddThing").Tip("Event, curve, node, state or place"), HeaderText("", "Assign", "AnimationPanel", "Assign").Tip("Save and give it to the active character"),
+                Flat("BackButton", Box().Add({Picture("", Icon::Left, 14, Colors::Accent).Pad({0, 0, 5, 0}), Text("BackText", "Back", 12, Colors::Ink)})).Set("ContentPadding", FMargin(7, 0, 8, 0)).On(Slot::OnClicked, "AnimationPanel", "Back").Tip("Back to the nodes").Pad({6, 2, 2, 2}).Collapsed(),
+                Text("Notice", "", 12, Colors::Muted).Set("Justification", BppValue(2)).Fill().Pad({6, 5, 8, 0})}),
+            Box().Fill().Add({
+                Node("SizeBox", "SideBox").Size(252, 0).Add({Panel("", Colors::Panel).Add({Column().Add({
+                    Node("Image", "PreviewPicture").Size(0, 252).Collapsed(),
+                    Box().Size(0, 32).Pad({6, 3, 6, 3}).Add({icon("", "", Icon::Home, "ToStart", "Go to the start"), icon("PlayButton", "PlayIcon", Icon::Pause, "TogglePlay", "Play or pause  (Space)"), icon("LoopButton", "", Icon::Refresh, "ToggleLoop", "Repeat"),
+                        icon("BonesButton", "", Icon::List, "ToggleBones", "Show the bones"), icon("", "", Icon::Character, "ChooseCharacter", "Choose the character"), Number("SpeedBox", 0, 4, .05, 2, nullptr).On(Slot::OnValueChanged, "AnimationPanel", "SpeedChanged").Tip("Speed of the preview").Fill().Pad({5, 1, 0, 1})}),
+                    Node("ScrollBox", "Scroll").Fill().Add({Column("Rows").Pad({8, 0, 8, 4})})})})}),
+                Column().Fill().Add({Node("SizeBox", "MainHost").Fill(1.6f), Node("SizeBox", "LowerHost").Fill(1)})})}));
+    }
     // ---- Console
     Page("ConsolePanel", "Console", "AreaPanel", Column().Add({
         Header({Search("FilterBox", "Filter", "ConsolePanel", "FilterChanged").Size(0, 22).Middle().Fill(), HeaderText("", "Clear", "ConsolePanel", "Clear").Tip("Remove all lines").Pad({6, 2, 2, 2})}),
@@ -494,33 +669,26 @@ void AreaPages() {
 }
 /** Menus of areas, borders, workspaces and of the header of the viewport. */
 void AreaMenus() {
-    const auto run = [](const char* icon, const char* text, const char* command) {
-        auto item = Item("", icon, text, "", (std::string("Shortcut_") + command).c_str());
-        std::string name = command;
-        std::replace(name.begin(), name.end(), '_', '.');
-        item.Data.Events.clear();
-        return item.On(Slot::OnClicked, "AreaManager", "Invoke", {BppValue(name)});
-    };
-    const auto area = [](const char* name, const char* icon, const char* text, const char* function, const char* argument = nullptr, const char* textName = "") {
-        auto button = Flat(name, Box().Add({Picture("", icon, 16, Colors::Accent).Pad({0, 0, 11, 0}), Text(textName, text, 13, Colors::Ink).Fill()}));
-        return button.Set("ContentHorizontal", BppValue(0)).Set("ContentPadding", FMargin(10, 3, 10, 3)).On(Slot::OnClicked, "AreaManager", function, argument ? std::vector<BppValue>{BppValue(argument)} : std::vector<BppValue>{}).Size(0, 30);
+    const auto run = [](const char* icon, const char* text, const char* command) { return Item("", icon, text, "", (std::string("Shortcut_") + command).c_str()); };
+    const auto area = [](const char* name, const char* icon, const char* text, const char* function, const char* argument = nullptr) {
+        return Item(name, icon, text, std::string("AreaManager.") + function + (argument ? "(" + std::string(argument) + ")" : ""));
     };
     const auto caption = [](const char* name, const char* text) { return Text(name, text, 11, Colors::Muted, true).Pad({10, 4, 10, 6}); };
     const auto editor = [&](const char* id, const char* icon, const char* text) { return area(("Editor_" + std::string(id)).c_str(), icon, text, "ChooseEditor", id); };
     Menu("EditorMenu", "Editors", {200, 200}, {
         caption("", "Scene"), editor("Viewport", Icon::Monitor, "3D Viewport"), editor("Outliner", Icon::List, "Outliner"), editor("Properties", Icon::Details, "Properties"), Group(),
-        caption("", "Files"), editor("Content", Icon::Drawer, "Content Browser"), editor("Text", Icon::Code, "Text Editor"), Group(),
+        caption("", "Files"), editor("Content", Icon::Drawer, "Content Browser"), editor("Text", Icon::Code, "Text Editor"), editor("Material", Icon::Material, "Material Editor"), editor("Animation", Icon::Play, "Animation Editor"), editor("Graph", Icon::Modifier, "Graph Editor"), Group(),
         caption("", "Developer"), editor("Console", Icon::Console, "Console"), editor("Statistics", Icon::Chart, "Statistics")});
     Menu("AreaMenu", "Area", {200, 200}, {
         area("SplitVerticalButton", Icon::SplitVertical, "Split left and right", "SplitVertical"), area("SplitHorizontalButton", Icon::SplitHorizontal, "Split above and below", "SplitHorizontal"), Group(),
         area("JoinLeftButton", Icon::Left, "Join with the left area", "JoinArea", "Left"), area("JoinRightButton", Icon::Next, "Join with the right area", "JoinArea", "Right"),
         area("JoinTopButton", Icon::Up, "Join with the area above", "JoinArea", "Top"), area("JoinBottomButton", Icon::Down, "Join with the area below", "JoinArea", "Bottom"), Group(),
-        area("SwapButton", Icon::Swap, "Swap with the next area", "SwapNext"), area("FloatButton", Icon::Float, "Float above the others", "ToggleFloating", nullptr, "FloatText"),
-        area("", Icon::Maximize, "Maximize", "ToggleMaximize", nullptr, "MaximizeText").Tip("The same key restores all areas"), Group(),
+        area("SwapButton", Icon::Swap, "Swap with the next area", "SwapNext"), area("FloatButton", Icon::Float, "Float above the others", "ToggleFloating"),
+        area("MaximizeButton", Icon::Maximize, "Maximize", "ToggleMaximize").Tip("The same key restores all areas"), Group(),
         area("CloseButton", Icon::Close, "Close area", "CloseArea")});
     Menu("BorderMenu", "Border", {200, 200}, {
         area("", Icon::SplitVertical, "Split left and right", "SplitVertical"), area("", Icon::SplitHorizontal, "Split above and below", "SplitHorizontal"), Group(),
-        area("FirstButton", Icon::Merge, "Join: keep the first area", "BorderKeepFirst", nullptr, "FirstText"), area("SecondButton", Icon::Merge, "Join: keep the second area", "BorderKeepSecond", nullptr, "SecondText"), Group(),
+        area("FirstButton", Icon::Merge, "Join: keep the first area", "BorderKeepFirst"), area("SecondButton", Icon::Merge, "Join: keep the second area", "BorderKeepSecond"), Group(),
         area("", Icon::Swap, "Swap areas", "BorderSwap")});
     Menu("WorkspaceMenu", "Workspace", {200, 40}, {
         caption("Caption", "Workspace"), area("", Icon::Rename, "Rename", "RenameWorkspace"), area("", Icon::Copy, "Duplicate", "DuplicateWorkspace"), area("", Icon::Reset, "Reset the areas", "ResetWorkspace"),
@@ -530,6 +698,8 @@ void AreaMenus() {
     Menu("ViewMenu", "View", {200, 200}, {
         run(Icon::Home, "Reset view", "Camera_Reset"), run(Icon::Grid, "Show all objects", "Camera_FrameAll"), run(Icon::Focus, "Focus on the selection", "Selection_Focus"), Group(),
         run(Icon::Plane, "Perspective or orthographic", "Camera_Ortho"), run(Icon::Monitor, "Front", "Camera_Front"), run(Icon::Monitor, "Right", "Camera_Right"), run(Icon::Monitor, "Top", "Camera_Top"), run(Icon::Monitor, "Opposite side", "Camera_Opposite"), Group(),
+        run(Icon::Physics, "Show colliders", "View_Colliders"), run(Icon::Physics, "Physics debugger", "View_Physics"), run(Icon::Character, "Show bones", "View_Bones"), run(Icon::Grid, "Show navigation mesh", "View_Navigation"), run(Icon::Eye, "Paths and senses", "View_Characters"), Group(),
+        run(Icon::Shading, "Kinds of view", "View_Modes"), run(Icon::Monitor, "Shape of the picture", "View_Frame"), run(Icon::Grid, "Grid", "View_Grid"), run(Icon::Monitor, "Safe frames", "View_SafeFrames"), run(Icon::Scale, "Ruler", "View_Ruler"), Group(),
         run(Icon::Camera, "Look through a camera", "Camera_Preview"), run(Icon::Maximize, "Maximize the area", "Area_Maximize")});
     Menu("SelectMenu", "Select", {200, 200}, {
         run(Icon::Select, "All", "Selection_All"), run(Icon::Close, "Nothing", "Selection_None"), Item("", Icon::Select, "Rectangle", "BoxSelect", "Shortcut_Selection_Box"), Group(),
@@ -537,6 +707,9 @@ void AreaMenus() {
     Node name("EditableTextBox", "NameBox");
     name.Data.HintText = "Name";
     name.Set("BackgroundColor", Colors::Field).Set("SelectAllOnFocus", BppValue(true)).Set("MaxLength", BppValue(40)).On(Slot::OnTextCommitted, "WorkspaceWindow", "NameEntered").Size(0, 32).Pad({0, 10, 0, 0});
+    Window("UnsavedWindow", "Save changes?", Icon::Save, {470, 270}, Column().Pad({20, 18, 20, 16}).Add({
+        Text("", "These have changes that are not saved:", 13, Colors::Soft), Text("Names", "", 13, Colors::Ink).Fill().Align(H::HAlign_Fill, V::VAlign_Top).Pad({0, 10, 0, 0}),
+        Box().Size(0, 32).Add({Action("", "", "", "Do not save").On(Slot::OnClicked, "StudioUI", "AnswerSaving", {BppValue(2)}).Tip("The changes are lost"), Space(), Action("", "", "", "Cancel").On(Slot::OnClicked, "StudioUI", "AnswerSaving", {BppValue(0)}).Pad({0, 0, 8, 0}), Action("", "", "", "Save", true).On(Slot::OnClicked, "StudioUI", "AnswerSaving", {BppValue(1)})})}));
     Window("WorkspaceWindow", "Rename workspace", Icon::Layout, {420, 190}, Column().Pad({20, 18, 20, 16}).Add({
         Text("", "Name of the workspace", 13, Colors::Soft), name, Space(),
         Box().Size(0, 32).Add({Space(), Action("CancelButton", "", "", "Cancel").On(Slot::OnClicked, "WorkspaceWindow", "Close").Pad({0, 0, 8, 0}), Action("ApplyButton", "", "", "Rename", true).On(Slot::OnClicked, "WorkspaceWindow", "Apply")})}));
@@ -549,23 +722,49 @@ void MainPage() {
 void Menus() {
     constexpr float top = TitleHeight + 2;
     Menu("FileMenu", "File", {116, top}, {
-        Item("ProjectsButton", Icon::Folder, "Projects", "OpenProjects", "Shortcut_Project_Open"), Item("GameButton", Icon::Monitor, "Game settings", "OpenGameSettings", "Shortcut_Project_Game"), Item("HudEditorButton", Icon::Edit, "HudEditor", "OpenHudEditor"), Group(),
-        Item("OpenButton", Icon::Open, "Open saved level", "LoadScene", "Shortcut_Scene_Open"), Item("SaveButton", Icon::Save, "Save level", "SaveScene", "Shortcut_Scene_Save"), Item("SaveAsButton", Icon::Copy, "Save level as", "SaveSceneAs", "Shortcut_Scene_SaveAs"), Group(),
+        Item("ProjectsButton", Icon::Folder, "Projects", "OpenProjects", "Shortcut_Project_Open"), Item("GameButton", Icon::Monitor, "Game settings", "OpenGameSettings", "Shortcut_Project_Game"), Group(),
+        Item("NewButton", Icon::Add, "New level", "NewLevel", "Shortcut_Scene_New"), Item("DocumentsButton", Icon::Scene, "Levels and prefabs", "OpenDocuments", "Shortcut_Scene_Documents"), Item("CopiesButton", Icon::Refresh, "Copies of the editor", "OpenBackups"), Item("ProjectCopiesButton", Icon::Refresh, "Copies of the project", "OpenProjectCopies"), Item("CheckButton", Icon::Check, "Check the assets", "CheckAssets"),
+        Item("OpenButton", Icon::Open, "Open saved level", "LoadScene", "Shortcut_Scene_Open"), Item("SaveButton", Icon::Save, "Save level", "SaveScene", "Shortcut_Scene_Save"), Item("SaveAsButton", Icon::Copy, "Save level as", "SaveSceneAs", "Shortcut_Scene_SaveAs"), Item("SaveAllButton", Icon::Save, "Save everything", "SaveEverything", "Shortcut_Scene_SaveAll"), Group(),
         Item("ImportButton", Icon::Import, "Import", "OpenImport", "Shortcut_View_Import"), Item("ExportButton", Icon::Export, "Export", "OpenExport", "Shortcut_Scene_Export"), Item("SaveAssetButton", Icon::Mesh, "Save selection as asset", "SaveSelectionAsAsset"), Item("ConvertButton", Icon::Refresh, "Convert old files", "ConvertOldFiles"), Group(), Item("TexturesButton", Icon::Picture, "Textures", "OpenLibrary", "Shortcut_View_Textures"), Group(),
         Item("SettingsButton", Icon::Settings, "Settings", "OpenSettings", "Shortcut_View_Settings"), Item("KeysButton", Icon::Keyboard, "Key bindings", "OpenKeyBindings", "Shortcut_View_Keys"),
         Item("HelpButton", Icon::Help, "Help", "OpenHelp", "Shortcut_View_Help"), Group(), Item("ExitButton", Icon::Exit, "Exit", "Exit", "Shortcut_Window_Exit")});
     Menu("AddMenu", "Add", {168, top}, {
-        Item("MeshButton", Icon::Mesh, "Mesh", "ToggleMeshMenu", "", true), Item("LightButton", Icon::Light, "Light", "ToggleLightMenu", "", true), Item("CameraButton", Icon::Camera, "Camera", "ToggleCameraMenu", "", true), Group(),
+        Sub(Icon::Mesh, "Mesh", "MeshMenu", "MeshButton"), Sub(Icon::Light, "Light", "LightMenu", "LightButton"), Sub(Icon::Camera, "Camera", "CameraMenu", "CameraButton"), Group(), Item("LandscapeButton", Icon::Plane, "Landscape", "AddLandscape"), Item("PlantsButton", Icon::World, "Plants", "AddPlants"), Item("PathButton", Icon::Edge, "Path or road", "AddPath"), Group(),
         Item("DemoButton", Icon::Physics, "Physics demo", "PhysicsDemo")});
     constexpr float side = 168 + 234;
     Menu("MeshMenu", "Mesh", {side, top}, {
         Item("", Icon::Cube, "Cube", "AddCube"), Item("", Icon::Sphere, "Sphere", "AddSphere"), Item("", Icon::Plane, "Plane", "AddPlane"), Item("", Icon::Cylinder, "Cylinder", "AddCylinder"),
         Item("", Icon::Cone, "Cone", "AddCone"), Item("", Icon::Torus, "Torus", "AddTorus"), Item("", Icon::Capsule, "Capsule", "AddCapsule")});
-    Menu("LightMenu", "Light", {side, top + 30}, {Item("", Icon::Light, "Point light", "AddPointLight"), Item("", Icon::Light, "Warm light", "AddWarmLight"), Item("", Icon::Light, "Cool light", "AddCoolLight")});
+    Menu("LightMenu", "Light", {side, top + 30}, {Item("", Icon::Light, "Point light", "AddPointLight"), Item("", Icon::Light, "Warm light", "AddWarmLight"), Item("", Icon::Light, "Cool light", "AddCoolLight"), Item("", Icon::Light, "Spot light", "AddSpotLight"), Item("", Icon::Light, "Area light", "AddAreaLight"),
+        Group(), Item("", Icon::Material, "Reflection probe", "AddReflectionProbe"), Item("", Icon::Texture, "Look volume", "AddLookVolume")});
     Menu("CameraMenu", "Camera", {side, top + 60}, {Item("", Icon::Camera, "Camera", "AddCamera"), Item("", Icon::CameraWide, "Wide angle", "AddWideCamera"), Item("", Icon::CameraTele, "Telephoto", "AddTeleCamera")});
     Menu("ContentMenu", "Content", {200, 400}, {
-        Text("Caption", "Content", 11, Colors::Muted, true).Pad({10, 4, 10, 6}), Item("NewScriptButton", Icon::Code, "New C++ class", "NewScript"), Item("RenameButton", Icon::Rename, "Rename class", "RenameScript"),
-        Item("DeleteButton", Icon::Delete, "Move class to trash", "DeleteScript"), Group(), Item("NewFolderButton", Icon::NewFolder, "New folder", "NewFolder"), Item("ImportButton", Icon::Import, "Import", "OpenImport"), Group(), Item("ExportButton", Icon::Export, "Export asset", "ExportAsset"), Item("TrashButton", Icon::Delete, "Move asset to trash", "TrashAsset"), Item("SaveAssetButton", Icon::Mesh, "Save selection as asset", "SaveSelectionAsAsset"), Item("SaveMaterialButton", Icon::Material, "Save material", "SaveMaterialAsAsset"), Group(), Item("RefreshButton", Icon::Refresh, "Refresh", "Rescan")});
+        Text("Caption", "Content", 11, Colors::Muted, true).Set("Ellipsis", BppValue(true)).Size(200, 20).Pad({10, 4, 10, 4}),
+        Item("RenameButton", Icon::Rename, "Rename", "RenameContentItem"),
+        Item("DeleteButton", Icon::Delete, "Delete", "DeleteContentItem").Tip("Move to project trash"),
+        Item("CopyAssetButton", Icon::Copy, "Duplicate", "DuplicateAsset"),
+        Item("EditMaterialButton", Icon::Material, "Edit material", "EditMaterial"),
+        Item("EditPrefabButton", Icon::Cube, "Edit prefab", "EditPrefab"),
+        Item("UsesButton", Icon::List, "Show uses", "ShowAssetUses"),
+        Item("ExportButton", Icon::Export, "Export", "ExportAsset"), Group(),
+        Sub(Icon::Add, "Add", "ContentAddMenu", "ContentAddButton"),
+        Item("RefreshButton", Icon::Refresh, "Refresh", "Rescan")});
+    Menu("ContentAddMenu", "Add", {430, 496}, {
+        Item("NewFolderButton", Icon::NewFolder, "Folder", "NewFolder"),
+        Item("NewScriptButton", Icon::Code, "C++ class", "NewScript"),
+        Item("NewHudButton", Icon::Monitor, "HUD / UserWidget", "NewHud"),
+        Item("ImportButton", Icon::Import, "Import files", "OpenImport"), Group(),
+        Item("LevelButton", Icon::Scene, "Level", "NewLevel"),
+        Item("MaterialButton", Icon::Material, "Material", "NewContentMaterial"),
+        Item("FunctionButton", Icon::Code, "Material function", "NewContentFunction"),
+        Item("InstanceButton", Icon::Copy, "Material instance", "InstanceMaterial"),
+        Item("AnimationButton", Icon::Play, "Animation or graph", "NewContentAnimation"),
+        Item("BehaviorButton", Icon::Modifier, "Behavior tree", "NewContentBehavior"),
+        Item("ProceduralButton", Icon::World, "Procedural graph", "NewContentProcedural"),
+        Text("SelectionLabel", "FROM SELECTION", 11, Colors::Muted, true).Pad({10, 8, 10, 4}),
+        Item("SaveAssetButton", Icon::Mesh, "Mesh asset", "SaveSelectionAsAsset"),
+        Item("SaveMaterialButton", Icon::Material, "Material from mesh", "SaveMaterialAsAsset"),
+        Item("PrefabButton", Icon::Cube, "Prefab", "SavePrefab")});
 }
 void Windows() {
     Window("SettingsWindow", "Settings", Icon::Settings, {940, 640}, Box().Add({
@@ -592,7 +791,7 @@ void Windows() {
     name.Data.HintText = "Name";
     name.Set("BackgroundColor", Colors::Field).Set("SelectAllOnFocus", BppValue(true)).Size(0, 32).Pad({0, 10, 0, 0});
     Node kind("SegmentedControl", "Kind");
-    kind.Set("Options", BppValue("Object\nCharacter\nWhole game\nWindow")).Set("ForegroundColor", Colors::Ink).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ScriptWindow", "KindChanged").Size(0, 30).Pad({0, 12, 0, 0});
+    kind.Set("Options", BppValue("Object\nCharacter\nWhole game")).Set("ForegroundColor", Colors::Ink).Set("BackgroundColor", Colors::Field).Set("SelectedColor", Colors::AccentDark).On(Slot::OnSelectionChanged, "ScriptWindow", "KindChanged").Size(0, 30).Pad({0, 12, 0, 0});
     Window("ScriptWindow", "New C++ class", Icon::Code, {520, 290}, Column().Pad({20, 18, 20, 16}).Add({
         Text("Info", "", 13, Colors::Soft), name, kind, Text("KindInfo", "", 12, Colors::Muted).Pad({0, 8, 0, 0}), Text("Notice", "", 12, Colors::Danger).Pad({0, 8, 0, 0}), Space(),
         Box().Size(0, 32).Add({Space(), Action("CancelButton", "", "", "Cancel").On(Slot::OnClicked, "ScriptWindow", "Close").Pad({0, 0, 8, 0}), Action("ApplyButton", "ApplyText", "", "Create", true).On(Slot::OnClicked, "ScriptWindow", "Apply")})}), "Title");
@@ -619,7 +818,7 @@ void ProjectWindows() {
             Text("", "New project", 15, Colors::Ink, true), label("Name"), name, label("Folder"),
             Box().Size(0, 32).Add({field("FolderBox", "ProjectWindow").Fill(), Action("FolderButton", "", "", "...").Set("ContentPadding", FMargin(2)).On(Slot::OnClicked, "ProjectWindow", "ChooseFolder").Tip("Choose a folder").Size(38, 0).Pad({8, 0, 0, 0})}),
             label("Start with"), choice, Text("TemplateInfo", "", 12, Colors::Muted).Pad({0, 6, 0, 0}),
-            check("CopyLibraries", "", "Copy the DLLs the game uses into the project").Pad({0, 14, 0, 0}), check("CopyContent", "CopyContentText", "Take scripts and assets from Engine/Content").Pad({0, 6, 0, 0}), Space(),
+            check("CopyLibraries", "", "Install physics and game libraries automatically").Pad({0, 14, 0, 0}), check("CopyContent", "CopyContentText", "Take scripts and assets from Engine/Content").Pad({0, 6, 0, 0}), Space(),
             Text("", "New folder of the project", 12, Colors::Muted), Text("PathText", "", 12, Colors::Soft).Pad({0, 3, 0, 0}),
             Text("Notice", "", 12, Colors::Danger).Set("AutoWrapText", BppValue(true)).Size(0, 30).Pad({0, 6, 0, 6}),
             Box().Size(0, 32).Add({Space(), Action("CreateButton", "", "", "Create project", true).On(Slot::OnClicked, "ProjectWindow", "CreateProject")})})}));
@@ -631,7 +830,9 @@ void ProjectWindows() {
         row("Title of the window", field("TitleBox", "GameWindow")), row("First level", level),
         row("Size of the window", Box().Add({number("Width", 320), Text("", "x", 13, Colors::Muted).Pad({10, 0, 10, 0}), number("Height", 240)})),
         check("Fullscreen", "", "Fullscreen").On(Slot::OnCheckStateChanged, "GameWindow", "Changed").Pad({0, 4, 0, 0}),
-        check("CopyLibraries", "", "Copy the DLLs the game uses into the project").On(Slot::OnCheckStateChanged, "GameWindow", "Changed").Pad({0, 8, 0, 0}), Space(), Line().Pad({0, 0, 0, 12}),
+        check("CopyLibraries", "", "Keep physics and game libraries up to date").On(Slot::OnCheckStateChanged, "GameWindow", "Changed").Pad({0, 8, 0, 0}),
+        Action("InstallLibrariesButton", "", Icon::Refresh, "Install or repair libraries").On(Slot::OnClicked, "GameWindow", "InstallLibraries").Size(0, 30).Pad({0, 8, 0, 0}),
+        Space(), Line().Pad({0, 0, 0, 12}),
         Text("", "Makes a folder with the game, its assets and all DLLs. It runs on computers without the engine.", 12, Colors::Muted).Set("AutoWrapText", BppValue(true)).Size(0, 32).Pad({0, 0, 0, 12}),
         Box().Size(0, 32).Add({
             Action("PlayButton", "", Icon::Gamepad, "Play in own window").On(Slot::OnClicked, "GameWindow", "Play").Pad({0, 0, 8, 0}), Action("FolderButton", "", Icon::Folder, "Show folder").Click("ShowProjectFolder"), Space(),
@@ -659,7 +860,7 @@ void Rows() {
             .Set("ContentHorizontal", BppValue(0)).Set("ContentVertical", BppValue(0)).Set("ContentPadding", FMargin(5, 5, 5, 5)).On(Slot::OnClicked, "ContentTile", "Open")}));
 }
 
-/** @brief Pages that were made with "+" in HudEditor belong to the user. */
+/** @brief Preserve user pages from previous layouts. */
 size_t KeepOwnPages(const FHudDocument& old) {
     // Pages of older versions that the editor no longer has.
     static const std::set<std::string> removed = {"InputWindow", "InputHeading", "InputRow"};
@@ -689,6 +890,8 @@ int main() {
         wchar_t path[32768]{};
         GetModuleFileNameW(nullptr, path, 32768);
         if (!fs::exists("Engine/assets")) fs::current_path(fs::path(path).parent_path().parent_path());
+        Templates();
+        const auto templates = document.Classes.size();
         MainPage();
         AreaPages();
         AreaMenus();
@@ -698,6 +901,8 @@ int main() {
         ProjectWindows();
         Rows();
         DetailParts();
+        // The window of the editor stays the first tab, because the preview of HudEditor starts with it.
+        std::rotate(document.Classes.begin(), document.Classes.begin() + std::ptrdiff_t(templates), document.Classes.end());
         const auto ownPages = nextId;
         const std::string file = "Engine/assets/hud/hud.hud";
         size_t kept = 0;

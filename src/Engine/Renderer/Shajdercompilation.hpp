@@ -26,7 +26,9 @@
 std::vector<uint32_t> Shejdercompile(
     const std::string& source,
     shaderc_shader_kind kind,
-    const std::string& filename
+    const std::string& filename,
+    const std::string& defines = {},
+    std::string* error = nullptr
 );
 
 /**

@@ -21,7 +21,8 @@
 #include "Core/Events/Events.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Hud/hud.hpp"
-#include "Engine/Hud/WidgetLibrary.hpp"
+#include "Engine/Hud/HudInstance.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include "PWidget/Pannels.hpp"
 
 #include <windows.h>
@@ -52,8 +53,8 @@ namespace {
 
 constexpr uint32_t kInitialWidth = 1280;
 constexpr uint32_t kInitialHeight = 720;
-constexpr uint32_t kMinWindowWidth = 300;
-constexpr uint32_t kMinWindowHeight = 400;
+constexpr uint32_t kMinWindowWidth = 800;
+constexpr uint32_t kMinWindowHeight = 520;
 constexpr uint32_t kFramesInFlight = 3;
 
 // Design viewport shared with the runtime HUD.
@@ -268,6 +269,22 @@ struct EditorState;
 extern EditorState GEditor;
 
 struct EditorState {
+    float leftWidth=248, rightWidth=300, paletteHeight=306;
+    int paletteScroll=0, paletteMax=0, paletteDrag=-1, splitter=0;
+    FVector2D palettePointer{};
+    std::vector<std::pair<uint32_t,FRect>> treeRows;
+    float TreeTop() const { return kTitleBarHeight+std::clamp(paletteHeight,152.f,std::max(152.f,float(windowH)-kTitleBarHeight-144)); }
+    void StartPanelDrag(int split, int type=-1, std::string ref={}) {
+        dragClass=std::move(ref);
+        CommitInlineEdit();
+        CloseMenu();
+        splitter=split;
+        paletteDrag=type;
+        auto [x,y]=GetMousePosition();
+        palettePointer={float(x),float(y)};
+        if(GController.EnginePtr) SetCapture(GController.EnginePtr->window);
+        hudDirty=true;
+    }
     uint32_t windowW = kInitialWidth;
     uint32_t windowH = kInitialHeight;
 
@@ -320,6 +337,7 @@ struct EditorState {
     std::string statusMessage;
     bool hudDirty = true;
 
+    #include "Instances.inl"
     #include "Windows.inl"
     #include "Selection.inl"
     #include "TreeDrag.inl"
@@ -348,9 +366,7 @@ struct EditorState {
 
     float GetPropertiesPanelWidth() const {
 
-        const float ideal = static_cast<float>(windowW) * 0.28f;
-        const float maxAllowed = std::max(140.0f, static_cast<float>(windowW) * 0.55f);
-        return std::clamp(ideal, 155.0f, std::min(265.0f, maxAllowed));
+        return std::clamp(rightWidth,210.f,std::max(210.f,float(windowW)-TreeWidth()-200));
     }
 
     FRect GetWorkspaceRect() const {
@@ -371,7 +387,7 @@ struct EditorState {
 
         // Keep a fixed margin around the design viewport.
         const float minX = -kPanMargin;
-        const float maxX = kDesignWidth + kPanMargin - visW;
+        const float maxX = FrameSize().X + kPanMargin - visW;
         if (minX <= maxX) {
             camPanX = std::clamp(camPanX, minX, maxX);
         } else {
@@ -379,7 +395,7 @@ struct EditorState {
         }
 
         const float minY = -kPanMargin;
-        const float maxY = kDesignHeight + kPanMargin - visH;
+        const float maxY = FrameSize().Y + kPanMargin - visH;
         if (minY <= maxY) {
             camPanY = std::clamp(camPanY, minY, maxY);
         } else {
@@ -424,7 +440,7 @@ struct EditorState {
 
     FRect GetParentDesignRectFor(const EditorNode& node) const {
         if (const auto* parent = FindNode(node.parentId)) return ContentRect(*parent);
-        return FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight);
+        return FRect(0.0f, 0.0f, layoutSize.X, layoutSize.Y);
     }
 
     /** @brief Resize the widget while preserving its anchor mode. */
@@ -573,12 +589,18 @@ struct EditorState {
         return node;
     }
 
-    uint32_t CreateWidget(WidgetType type, uint32_t parentId, float designX, float designY) {
+    uint32_t CreateWidget(WidgetType type, uint32_t parentId, float designX, float designY, bool drop=false, const std::string& ref={}) {
         ComputeAllNodeRects();
         EditorNode node = DefaultNode(type);
-        if(type==WidgetType::UserWidget)return 0;
+        if(type==WidgetType::UserWidget){
+            if(!CanEmbed(ref)){statusMessage="Cannot insert a missing or recursive widget";hudDirty=true;return 0;}
+            SetProperty(node,"@class",BppValue(ref));
+            node.name=UniqueName(ref,0);
+            node.color={1,1,1,1};
+            node.visibility=BPP::Visibility::SelfHitTestInvisible;
+        }
         // Without a chosen parent the widget appears at the mouse.
-        const bool atMouse=!parentId;
+        const bool atMouse=drop||!parentId;
         if(!parentId)parentId=DefaultParent();
         if(parentId&&!CanAppend(parentId)){statusMessage="Choose a panel that accepts children";hudDirty=true;return 0;}
         node.id = AllocateId();
@@ -587,7 +609,7 @@ struct EditorState {
         node.parentId = parentId;
         const FRect parentRect = (parentId != 0 && FindNode(parentId))
             ? FindNode(parentId)->designRect
-            : FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight);
+            : FRect(0.0f, 0.0f, layoutSize.X, layoutSize.Y);
 
         if(parentId&&parentId==DocumentId()){
             node.pos={0,0};node.size={0,0};node.anchors={0,0,1,1};
@@ -596,10 +618,14 @@ struct EditorState {
             node.size.X = std::min(node.size.X, std::max(32.0f, parentRect.Width - 32.0f));
             node.size.Y = std::min(node.size.Y, std::max(24.0f, parentRect.Height - 32.0f));
         } else {
-            node.pos.X = std::round(std::clamp(designX - parentRect.X, 0.0f, std::max(0.0f, kDesignWidth - node.size.X)));
-            node.pos.Y = std::round(std::clamp(designY - parentRect.Y, 0.0f, std::max(0.0f, kDesignHeight - node.size.Y)));
+            node.pos.X = std::round(std::clamp(designX - parentRect.X, 0.0f, std::max(0.0f, parentRect.Width - node.size.X)));
+            node.pos.Y = std::round(std::clamp(designY - parentRect.Y, 0.0f, std::max(0.0f, parentRect.Height - node.size.Y)));
         }
 
+        if (drop && snapping && gridSize>0 && parentId!=DocumentId()) {
+            node.pos.X=std::round(node.pos.X/gridSize)*gridSize;
+            node.pos.Y=std::round(node.pos.Y/gridSize)*gridSize;
+        }
         if(auto* p=FindNode(parentId);p&&p->type==WidgetType::WidgetSwitcher)
             p->activeIndex=int(std::count_if(nodes.begin(),nodes.end(),[&](auto& child){return child.parentId==parentId;}));
         nodes.push_back(std::move(node));
@@ -673,7 +699,8 @@ struct EditorState {
             ScrollTabs(delta);return;
         }
         if(lastMouseX<TreeWidth()&&lastMouseY>=kTitleBarHeight){
-            treeScroll=std::clamp(treeScroll+(delta>0?-3:3),0,treeMax);hudDirty=true;return;
+            if(lastMouseY<TreeTop()) paletteScroll=std::clamp(paletteScroll+(delta>0?-2:2),0,paletteMax);
+            else treeScroll=std::clamp(treeScroll+(delta>0?-3:3),0,treeMax);hudDirty=true;return;
         }
         const float propW = GetPropertiesPanelWidth();
         if (propW > 0.0f && lastMouseX >= windowW-propW && lastMouseY >= static_cast<float>(kTitleBarHeight)) {
@@ -702,6 +729,14 @@ struct EditorState {
     }
 
     void HandleMouseMove(int x, int y) {
+        if(splitter||paletteDrag>=0){
+            palettePointer={float(x),float(y)};
+            if(splitter==1) leftWidth=std::clamp(float(x),164.f,std::max(164.f,float(windowW)-GetPropertiesPanelWidth()-200));
+            if(splitter==2){rightWidth=float(windowW)-x;rightWidth=GetPropertiesPanelWidth();}
+            if(splitter==3){paletteHeight=float(y)-kTitleBarHeight;paletteHeight=TreeTop()-kTitleBarHeight;}
+            hudDirty=true;
+            return;
+        }
         if(branchId){
             branchPointer={float(x),float(y)};
             if(std::abs(x-branchStart.X)>=4||std::abs(y-branchStart.Y)>=4)branchMoving=true;
@@ -711,6 +746,8 @@ struct EditorState {
         const float fy = static_cast<float>(y);
 
 
+        const bool help=SizeButton().Contains({fx,fy});
+        if(help!=sizeHelp){sizeHelp=help;hudDirty=true;}
         // Close context menu if cursor moves > 30px away from all menu edges
         if (menuOpen) {
             float dist = DistanceToRect(menuRect, fx, fy);
@@ -722,7 +759,7 @@ struct EditorState {
             }
         }
 
-        // Middle-mouse panning clamped to target game window (1920x1080)
+        // Middle-mouse panning uses the current preview bounds.
         if (isPanning) {
             const float dxDesign = (fx - panStartMouseX) / camZoom;
             const float dyDesign = (fy - panStartMouseY) / camZoom;
@@ -740,6 +777,28 @@ struct EditorState {
     }
 
     void HandleLeftUp(int x, int y) {
+        if(splitter||paletteDrag>=0){
+            const int type=paletteDrag;
+            const auto ref=std::move(dragClass);
+            paletteDrag=-1;
+            splitter=0;
+            if(GController.EnginePtr && GetCapture()==GController.EnginePtr->window) ReleaseCapture();
+            hudDirty=true;
+            const FVector2D point{float(x),float(y)};
+            if(type<0){if(writeCode)RememberFile(filePath);return;}
+            if(GetWorkspaceRect().Contains(point)){
+                ComputeAllNodeRects();
+                uint32_t parent=0;
+                for(auto id:HitTestNodesScreen(point.X,point.Y)) if(CanAppend(id)){parent=id;break;}
+                const auto p=ScreenToDesign(point.X,point.Y);
+                CreateWidget(WidgetType(type),parent,p.X,p.Y,true,ref);
+            }else for(const auto& [id,rect]:treeRows) if(rect.Contains(point)){
+                CreateWidget(WidgetType(type),id==1?0:id,0,0,false,ref);
+                break;
+            }
+            Track();
+            return;
+        }
         if(branchId){FinishBranch(float(x),float(y));return;}
         FinishMarquee();
         EndGesture();
@@ -747,19 +806,24 @@ struct EditorState {
 
     bool SaveToFile(const std::string& path) {
         CommitInlineEdit();
+        if (BPP::IsProjectHud(path) && !SyncProjectPages()) return false;
         EnsureWidgetIds();
         const auto document = Document();
         std::error_code error;
         // Keep the previous version, so a save can always be taken back.
-        if (std::filesystem::exists(path, error)) {
+        if (std::filesystem::exists(std::filesystem::u8path(path), error)) {
             std::filesystem::create_directories("build/Backup", error);
             for (const auto& file : {path, BPP::HudNamesPath(path)})
-                BPP::CopyFileOver(file, std::filesystem::path("build/Backup") / std::filesystem::path(file).filename());
+                BPP::CopyFileOver(std::filesystem::u8path(file), std::filesystem::path("build/Backup") / std::filesystem::u8path(file).filename());
+        }
+        if (BPP::IsProjectHud(path)) {
+            try { ScriptFiles::UpdateHudBindings(document); }
+            catch(const std::exception& error){statusMessage=error.what();LOG_ERR(statusMessage);hudDirty=true;return false;}
         }
         const bool ok = BPP::SaveHudDocument(path, document);
-        statusMessage = ok ? "Saved " + std::filesystem::path(path).filename().string() + " and " + std::filesystem::path(BPP::HudNamesPath(path)).filename().string() : "Save ERR";
+        statusMessage = ok ? "Saved " + std::filesystem::u8path(path).filename().u8string() + " and " + std::filesystem::u8path(BPP::HudNamesPath(path)).filename().u8string() : "Save ERR";
         if (ok) {
-            if (writeCode) WriteClassFiles();
+            if (writeCode && !FProject::Get().IsOpen()) WriteClassFiles();
             savedNodes = nodes;
             savedPages = pages;
             RememberClasses();
@@ -1018,7 +1082,7 @@ BPP::HudDraw BuildEditorHud() {
                UiCol(15, 17, 22), -20);
 
     // Design viewport frame.
-    const FRect designFrame = GEditor.DesignToScreenRect(FRect(0.0f, 0.0f, kDesignWidth, kDesignHeight));
+    const FRect designFrame = GEditor.DesignToScreenRect(FRect(0.0f, 0.0f, GEditor.FrameSize().X, GEditor.FrameSize().Y));
     b.RectFill(designFrame, BPP::FLinearColor{0.012f,0.016f,0.023f,1.f}, -10);
     b.RectOutline(designFrame, 2.0f, UiCol(66, 76, 96), -9);
 
@@ -1035,6 +1099,7 @@ BPP::HudDraw BuildEditorHud() {
     BuildCanvasOverlay(b);
 
     BuildSidebars(b,w,h);
+    BuildSizeControls(b,ws);
 
     // 5. Title bar + Save button + Close button (always on top, synced with ibox)
     b.currentPanelIdx = b.BeginHitPanel(FRect(0.0f, 0.0f, w, static_cast<float>(kTitleBarHeight)), 500);
@@ -1047,7 +1112,8 @@ BPP::HudDraw BuildEditorHud() {
     const unsigned activePage=GEditor.page;
     auto& first=GEditor.firstTab;
     first=std::min(first,unsigned(std::max<size_t>(pages.size(),1)-1));
-    float right=w-106.f;
+    const bool project=FProject::Get().IsOpen();
+    float right=w-(project?56.f:81.f);
     auto width=[&](unsigned index){
         EditorNode label;label.type=WidgetType::TextBlock;label.fontSize=11.f;
         label.text=GEditor.Title(pages[index]);
@@ -1072,7 +1138,7 @@ BPP::HudDraw BuildEditorHud() {
         b.UiButton(FRect(x,37,size,20),GEditor.Title(page),
             page==activePage?UiCol(32,112,119):UiCol(42,49,62),404,
             [page]{GEditor.SwitchPage(page);},11.f);
-        b.InvisibleRightClickButton({x,37,size,20},406,b.currentPanelIdx,[page]{
+        if(!project)b.InvisibleRightClickButton({x,37,size,20},406,b.currentPanelIdx,[page]{
             GEditor.SwitchPage(page);GEditor.namingPage=page;
             GEditor.StartInlineEdit("renameTab",GEditor.Title(page),false);
         });
@@ -1080,14 +1146,13 @@ BPP::HudDraw BuildEditorHud() {
     }
     b.UiButton({right+2,37,22,20},"<",UiCol(42,49,62),404,[]{GEditor.ScrollTabs(120);},11,true);
     b.UiButton({right+27,37,22,20},">",UiCol(42,49,62),404,[]{GEditor.ScrollTabs(-120);},11,true);
-    b.UiButton({right+52,37,22,20},"+",UiCol(32,112,119),404,[]{GEditor.CloseMenu();GEditor.StartInlineEdit("newTab","",false);},13,true);
-    b.UiButton({right+77,37,22,20},"-",!GEditor.page?UiCol(42,49,62):UiCol(133,57,62),404,[]{GEditor.DeleteWindow();},13,true);
-    if(GEditor.activeEditKey=="newTab"||GEditor.activeEditKey=="renameTab"){
+    if(!project)b.UiButton({right+52,37,22,20},"-",!GEditor.page?UiCol(42,49,62):UiCol(133,57,62),404,[]{GEditor.DeleteWindow();},13,true);
+    if(GEditor.activeEditKey=="renameTab"){
         b.RectFill({0,36,right,23},UiCol(26,60,78),408);
-        b.Label({10,39,right-12,19},std::string(GEditor.activeEditKey=="newTab"?"New class deriving from UserWidget: ":"Rename: ")+GEditor.EditDisplay(60)+"    [Enter / Esc]",12,UiCol(235,240,245),409);
+        b.Label({10,39,right-12,19},std::string("Rename: ")+GEditor.EditDisplay(60)+"    [Enter / Esc]",12,UiCol(235,240,245),409);
     }
     const int zoomPct = static_cast<int>(std::round(GEditor.camZoom * 100.0f));
-    std::string titleText = std::filesystem::path(GEditor.filePath).filename().string() + (GEditor.IsModified() ? " *" : "") + "   " + std::to_string(zoomPct) + "%";
+    std::string titleText = std::filesystem::u8path(GEditor.filePath).filename().u8string() + (GEditor.IsModified() ? " *" : "") + "   " + std::to_string(zoomPct) + "%";
     if (!GEditor.statusMessage.empty()) titleText += "   " + GEditor.statusMessage;
     const float saveX = std::max(0.0f, w - static_cast<float>(kCloseButtonWidth + kSaveButtonWidth + 10));
     const float titleWidth = std::max(1.0f, ToolbarLeft(w) - 16.0f);
@@ -1198,6 +1263,11 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
 
     while (engine.flags != Event::WindowClose && !windowshuldclose) {
         NwxPollEvents();
+        if(!preview && !GEditor.InGesture() && !GEditor.branchId && FProject::Get().IsOpen()){
+            const auto request=reinterpret_cast<uintptr_t>(RemovePropW(engine.window,L"BPP.RequestHudPage"));
+            if(request && BPP::IsProjectHud(GEditor.filePath) && GEditor.SyncProjectPages() && request<=GEditor.pages.size())
+                GEditor.SwitchPage(unsigned(request-1));
+        }
 
         if (minimalized) {
             Sleep(10);
@@ -1336,11 +1406,15 @@ void RunRenderLoop(BppEngine& engine, BPP::HudDraw& hud) {
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // hudeditor.exe [game.bppproject] [page.hud]. Pages of a game are kept in Content/UI of its project.
-    std::string startFile;
+    std::string startFile, requestedClass;
     int argumentCount = 0;
     if (auto** arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
         std::error_code ignored;
         for (int i = 1; i < argumentCount; ++i) {
+            if (std::wstring(arguments[i]) == L"--class" && i+1<argumentCount) {
+                requestedClass=std::filesystem::path(arguments[++i]).u8string();
+                continue;
+            }
             const auto file = std::filesystem::absolute(arguments[i], ignored);
             if (std::string error; file.extension() != FProject::Extension) startFile = file.u8string();
             else if (!FProject::Get().Open(file.u8string(), error)) MessageBoxW(nullptr, std::filesystem::u8path(error).c_str(), L"BPP HUD Editor", MB_ICONWARNING);
@@ -1348,10 +1422,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         LocalFree(arguments);
     }
     if (startFile.empty() && FProject::Get().IsOpen()) {
-        std::error_code error;
-        for (std::filesystem::recursive_directory_iterator it(std::filesystem::u8path(FProject::Get().Content()), error), end; !error && it != end; it.increment(error))
-            if (it->path().extension() == ".hud") { startFile = it->path().generic_u8string(); break; }
-        if (startFile.empty()) std::filesystem::create_directories(EditorState::HudFolder(), error);
+        startFile=FProject::Get().Content("UI/ProjectHUD.hud");
     } else if (startFile.empty()) startFile = kDefaultHudSavePath;
     wchar_t exePath[32768]{};
     if(GetModuleFileNameW(nullptr,exePath,32768)) { std::error_code ec; std::filesystem::current_path(std::filesystem::path(exePath).parent_path(),ec); }
@@ -1390,11 +1461,26 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // Restore the previous layout.
     GEditor.writeCode = true;
     GEditor.LoadRecentFiles();
-    if (startFile.empty() || !GEditor.Open(EditorState::ProjectPath(startFile))) {
+    if (startFile.empty() || !GEditor.Open(EditorState::ProjectPath(std::filesystem::u8path(startFile)))) {
+        if(FProject::Get().IsOpen()) {
+            MessageBoxW(engine.window,L"Open or create a HUD in Content Browser.",L"BPP HUD Editor",MB_ICONWARNING);
+            NwxDestroyWindow(engine.window);
+            NwxDestroy();
+            return 1;
+        }
         GEditor.NewDocument();
         if (!FProject::Get().IsOpen() && !std::filesystem::exists(kDefaultHudSavePath)) GEditor.filePath = kDefaultHudSavePath;
     }
 
+    if(BPP::IsProjectHud(startFile)){
+        const auto title=L"BPP HUD Editor - "+std::filesystem::u8path(BPP::ProjectHudFile()).wstring();
+        SetWindowTextW(engine.window,title.c_str());
+    }
+    if(!requestedClass.empty()){
+        const auto target=GEditor.FindPage(requestedClass);
+        if(target!=UINT32_MAX) GEditor.SwitchPage(target);
+        else GEditor.statusMessage="Unknown HUD class: "+requestedClass;
+    }
     BPP::HudDraw hud = BuildEditorHud();
     GEditor.hudDirty = false;
 

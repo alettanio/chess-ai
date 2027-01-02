@@ -115,7 +115,7 @@ if not exist BppBuildTool.exe (
     echo [INFO] Kompilacja BppBuildTool.exe
     set "FILES="
     for %%F in (tools\BuildTool\*.cpp) do set "FILES=!FILES! %%F"
-    g++ -std=c++17 -O1 -static -Itools !FILES! -o BppBuildTool.exe
+    g++ -std=c++17 -O1 -static -Itools -Isrc !FILES! -o BppBuildTool.exe
     if errorlevel 1 exit /b 1
 )
 rem Podpowiadanie kodu w VS Code potrzebuje tych plikow.

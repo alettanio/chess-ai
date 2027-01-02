@@ -96,18 +96,26 @@ bool Hidden(uint id) {
 
 void main() {
     uint gID = gl_GlobalInvocationID.x;
-    if (gID >= pc.totalObjects) return;
-    bool drawn = commands[gID].instanceCount != 0u;
-    bool waits = commands[pc.totalObjects + gID].instanceCount != 0u;
-    bool translucent = commands[pc.totalObjects * 2u + gID].instanceCount != 0u;
+    uint total = pc.totalObjects & 0x1FFFFFFFu, first = gID, glass = gID;
+    if (gID >= total) return;
+    bool drawn = false, waits = false, translucent = false;
+    // Every object is in one of the groups of compute.comp.
+    uint kinds = (pc.totalObjects & 0x40000000u) != 0u ? 2u : 1u, halves = (pc.totalObjects & 0x20000000u) != 0u ? 2u : 1u;
+    for (uint kind = 0u; kind < kinds && !(drawn || waits || translucent); kind++) for (uint part = 0u; part < halves && !(drawn || waits || translucent); part++) {
+        first = total * (kind * 5u + part * 3u) + gID;
+        glass = total * (kind * 5u + 2u) + gID;
+        drawn = commands[first].instanceCount != 0u;
+        waits = commands[total + first].instanceCount != 0u;
+        translucent = commands[glass].instanceCount != 0u;
+    }
     if (!drawn && !waits && !translucent) return;
 
     if (!Hidden(gID)) return;
 
     // Hidden objects are tested first in the next frame. Those that were drawn already stay in this picture.
     states[gID] &= ~16u;
-    commands[pc.totalObjects + gID].instanceCount = 0u;
-    commands[pc.totalObjects * 2u + gID].instanceCount = 0u;
+    commands[total + first].instanceCount = 0u;
+    commands[glass].instanceCount = 0u;
     if (!drawn) {
         atomicAdd(stats.hidden, 1u);
         atomicAdd(stats.hiddenTriangles, commands[gID].indexCount / 3u);

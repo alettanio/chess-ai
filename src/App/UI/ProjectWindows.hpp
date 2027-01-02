@@ -86,6 +86,8 @@ public:
     BPP::TextBlock* PackageText = nullptr;
     ~GameWindow() override;
     BppFunction()
+    void InstallLibraries();
+    BppFunction()
     void Changed();
     BppFunction()
     void Play();

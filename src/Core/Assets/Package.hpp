@@ -8,6 +8,7 @@
  *
  *     header (64 bytes) | chunks, each at a multiple of 16 | table with names, types and places of all chunks
  */
+#include "Core/Uuid.hpp"
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -23,7 +24,7 @@
 #endif
 
 /** New types are appended, because files store the number. */
-enum class EAssetType : uint32_t { None, Texture, Mesh, Material, Model, Scene, Sound, Count };
+enum class EAssetType : uint32_t { None, Texture, Mesh, Material, Model, Scene, Sound, Prefab, Data, Skeleton, Animation, AnimationGraph, BehaviorTree, Landscape, Procedural, Count };
 /** @brief Name of a type for people, for example "Texture". */
 BPP_CORE const char* AssetTypeName(EAssetType type);
 
@@ -79,6 +80,8 @@ struct FAssetChunk { uint64_t Offset = 0, Stored = 0, Bytes = 0, Hash = 0; EPack
 struct FAssetRecord {
     std::string Name;                   ///< Unique within the package. The main asset has the name of the file.
     EAssetType Type = EAssetType::None;
+    /** Stays the same when the file is renamed, moved or saved again. */
+    FUuid Id;
     std::vector<std::string> Uses;      ///< Other assets it needs. ":Name" is one of the same package.
     std::vector<uint8_t> Meta;          ///< Small values, readable without a chunk.
     std::vector<FAssetChunk> Chunks;
@@ -111,7 +114,7 @@ public:
     bool Copy(const FPackageReader& from, const FAssetRecord& record);
     /** @brief Add everything that another writer has collected. */
     void Append(const FPackageWriter& other) { for (const auto& item : other.items) Place(item.record) = item; }
-    /** @brief Write through a temporary file, so a crash never leaves half a package. */
+    /** @brief Write through a temporary file, so a crash never leaves half a package. Assets that the old file had keep their numbers. */
     bool Save(const std::string& path) const;
     size_t Num() const { return items.size(); }
 private:

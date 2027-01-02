@@ -56,11 +56,13 @@ public:
     void Tick(float seconds, bool focused);
     void BeforeStep(float step) { if (world) world->FixedTick(step); }
     void AfterStep() { if (world) world->AfterStep(); }
+    void AfterAnimations() { if (world) world->AfterAnimations(); }
     float Dilation() const { return world ? world->Dilation() : 1.f; }
     UWorld* World() const { return world.get(); }
 
     /** False after Shift+F1 or a click outside of the view. The keys belong to the editor then. */
     bool Focus = true;
+    bool EditorView = false;
     /** Continue a running game with new code. False starts it again instead. */
     bool KeepRunning = true;
     /** Build when a script is saved. */
@@ -76,6 +78,8 @@ public:
     /** Classes appeared or disappeared. */
     std::function<void()> OnClassesChanged;
     const std::vector<FScriptError>& Errors() const { return errors; }
+    /** @brief Why the scripts could not be loaded, for example because the engine is newer. Empty without a problem. */
+    const std::string& Problem() const { return problem; }
 private:
     BPP::SceneEditor::Scene& scene;
     BppEngine& engine;
@@ -97,6 +101,9 @@ private:
     void Build();
     void FinishBuild();
     bool LoadModule();
+    /** @brief True when a game DLL was built with the same classes as this program. */
+    static bool Fits(const std::filesystem::path& file);
+    std::string problem;
     /** @brief Returns the classes, so they can come back when the new module does not load. */
     std::vector<BppClass*> UnregisterClasses(HMODULE owner);
     void Start();

@@ -1,0 +1,24 @@
+#version 450
+// The picture at half the size, and then half of that. Used for mirrors, glow and the measured brightness.
+#include "tonemap.glsl"
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants { ivec2 size; vec2 texel, used; float first; } pc;    // texel and used part of the source
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 load(vec2 uv) { vec3 c = textureLod(source, clamp(uv, pc.texel * 0.5, pc.used - pc.texel * 0.5), 0.0).rgb; return pc.first > 0.5 ? restore(c) : c; }
+vec4 group(vec3 a, vec3 b, vec3 c, vec3 d) {
+    vec3 color = (a + b + c + d) * 0.25;
+    // One very bright pixel would flicker as a large spot.
+    float w = pc.first > 0.5 ? 1.0 / (1.0 + brightness(color)) : 1.0;
+    return vec4(color * w, w);
+}
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.size) * pc.used, t = pc.texel;
+    vec3 a = load(uv + t * vec2(-2, -2)), b = load(uv + t * vec2(0, -2)), c = load(uv + t * vec2(2, -2)), d = load(uv + t * vec2(-2, 0)), e = load(uv), f = load(uv + t * vec2(2, 0)),
+        g = load(uv + t * vec2(-2, 2)), h = load(uv + t * vec2(0, 2)), i = load(uv + t * vec2(2, 2)), j = load(uv + t * vec2(-1, -1)), k = load(uv + t * vec2(1, -1)), l = load(uv + t * vec2(-1, 1)), m = load(uv + t * vec2(1, 1));
+    vec4 sum = group(j, k, l, m) * 0.5 + (group(a, b, d, e) + group(b, c, e, f) + group(d, e, g, h) + group(e, f, h, i)) * 0.125;
+    imageStore(target, at, vec4(sum.rgb / sum.a, 1.0));
+}

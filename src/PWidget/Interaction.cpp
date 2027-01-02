@@ -46,7 +46,8 @@ FReply Button::OnMouseButtonDown(const FPointerEvent& event) {
     PressPosition = event.Position;
     OnPressed.Broadcast();
     if (ClickMethod == EButtonClickMethod::MouseDown) OnClicked.Broadcast();
-    return FReply::Handled().CaptureMouse().SetFocus();
+    auto reply = FReply::Handled().CaptureMouse().SetFocus();
+    return DragPayload ? reply.BeginDrag() : reply;
 }
 FReply Button::OnMouseButtonUp(const FPointerEvent& event) {
     if (event.Button != 0) return FReply::Unhandled();

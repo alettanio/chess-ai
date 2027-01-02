@@ -1,0 +1,77 @@
+#version 450
+// Every frame sees the scene from a slightly different place inside of a pixel. Together they give smooth edges, and
+// more detail than one frame has when the scene is drawn smaller than the window.
+#include "tonemap.glsl"
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(set = 0, binding = 1) uniform sampler2D velocity;
+layout(set = 0, binding = 2) uniform sampler2D depthImage;
+layout(set = 0, binding = 3) uniform sampler2D history;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants {
+    mat4 back;              // screen of this frame to the screen of the last one, for what does not move itself
+    ivec2 size, sceneSize;
+    vec2 jitter;            // in pixels of the scene
+    vec2 historyUsed;
+    float valid, keep;
+} pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 toYCoCg(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0.0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }
+vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+/** Sharper than the usual filter, so the picture does not become soft after many frames. */
+vec3 catmullRom(vec2 uv) {
+    vec2 full = vec2(textureSize(history, 0)), p = uv * full, c = floor(p - 0.5) + 0.5, f = p - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    vec2 a = (c - 1.0) / full, b = (c + w2 / w12) / full, d = (c + 2.0) / full, low = 0.5 / full, high = pc.historyUsed - 0.5 / full;
+    a = clamp(a, low, high); b = clamp(b, low, high); d = clamp(d, low, high);
+    vec3 sum = textureLod(history, vec2(b.x, a.y), 0.0).rgb * w12.x * w0.y + textureLod(history, vec2(a.x, b.y), 0.0).rgb * w0.x * w12.y + textureLod(history, b, 0.0).rgb * w12.x * w12.y
+        + textureLod(history, vec2(d.x, b.y), 0.0).rgb * w3.x * w12.y + textureLod(history, vec2(b.x, d.y), 0.0).rgb * w12.x * w3.y;
+    float total = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    return max(sum / total, 0.0);
+}
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.size), place = uv * vec2(pc.sceneSize) + pc.jitter;
+    ivec2 middle = clamp(ivec2(floor(place)), ivec2(0), pc.sceneSize - 1);
+    float scale = float(pc.sceneSize.x) / float(pc.size.x), blur = clamp(scale, 0.5, 1.0);
+    vec3 sum = vec3(0.0), mean = vec3(0.0), square = vec3(0.0), low = vec3(1e9), high = vec3(-1e9);
+    float total = 0.0, nearest = 1e9, trust = 0.0;
+    ivec2 front = middle;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        ivec2 q = clamp(middle + ivec2(x, y), ivec2(0), pc.sceneSize - 1);
+        vec3 c = toYCoCg(texelFetch(scene, q, 0).rgb);
+        vec2 d = (vec2(q) + 0.5 - place) / blur;
+        float w = exp(-2.29 * dot(d, d));
+        sum += c * w;
+        total += w;
+        trust = max(trust, w);
+        mean += c;
+        square += c * c;
+        low = min(low, c);
+        high = max(high, c);
+        // Movement is taken from the nearest surface, so the edge of a moving object moves with it.
+        float z = texelFetch(depthImage, q, 0).r;
+        if (z < nearest) { nearest = z; front = q; }
+    }
+    vec3 now = sum / max(total, 1e-4);
+    vec2 way = texelFetch(velocity, front, 0).rg;
+    if (way.x > 5.0) {
+        // Nothing wrote its movement here, for example the sky. Only the camera moves then.
+        vec4 p = pc.back * vec4(uv * 2.0 - 1.0, nearest > 9e4 ? 1.0 : 0.0, 1.0);
+        way = nearest > 9e4 ? uv - (p.xy / p.w * 0.5 + 0.5) : vec2(0.0);
+    }
+    vec2 before = uv - way;
+    if (pc.valid < 0.5 || any(lessThan(before, vec2(0.0))) || any(greaterThan(before, vec2(1.0)))) { imageStore(target, at, vec4(fromYCoCg(now), 1.0)); return; }
+    vec3 old = toYCoCg(catmullRom(before * pc.historyUsed));
+    mean /= 9.0;
+    vec3 spread = sqrt(max(square / 9.0 - mean * mean, 0.0)) * 1.25;
+    vec3 from = max(mean - spread, low), to = min(mean + spread, high);
+    // The old color may only be one that is around here now. Otherwise it belongs to something that has gone.
+    vec3 center = (from + to) * 0.5, reach = (to - from) * 0.5 + 1e-4, away = old - center, ratio = abs(away / reach);
+    float most = max(ratio.x, max(ratio.y, ratio.z));
+    if (most > 1.0) old = center + away / most;
+    float speed = length(way * vec2(pc.size)), part = mix(1.0 - pc.keep, 0.2, clamp(speed / 40.0, 0.0, 1.0));
+    part *= clamp(trust * 1.2, 0.15, 1.0);
+    imageStore(target, at, vec4(max(fromYCoCg(mix(old, now, part)), 0.0), 1.0));
+}

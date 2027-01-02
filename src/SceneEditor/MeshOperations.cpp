@@ -535,6 +535,17 @@ std::vector<uint32_t> EditMesh::EdgeRing(uint32_t edge, std::vector<uint32_t>* s
     if (closed) *closed = ring.closed;
     return result;
 }
+std::vector<glm::vec3> EditMesh::LoopCutLines(uint32_t edge, int cuts) const {
+    std::vector<glm::vec3> lines;
+    const auto ring = FindRing(*this, edge);
+    if (ring.faces.empty() || cuts < 1 || (ring.closed && ring.edges.size() < 3)) return lines;
+    const auto at = [&](size_t i, int k) {
+        const auto& [e, a] = ring.edges[i % ring.edges.size()];
+        return glm::mix(vertices[a].pos, vertices[edges[e].a == a ? edges[e].b : edges[e].a].pos, float(k) / float(cuts + 1));
+    };
+    for (size_t i = 0; i < ring.faces.size(); ++i) for (int k = 1; k <= cuts; ++k) { lines.push_back(at(i, k)); lines.push_back(at(i + 1, k)); }
+    return lines;
+}
 bool EditMesh::LoopCut(uint32_t edge, int cuts, float slide) {
     const auto ring = FindRing(*this, edge);
     // Two faces that share both edges would get the same new edge twice.
@@ -872,7 +883,41 @@ bool EditMesh::DissolveRegions(const std::vector<uint32_t>& region, size_t count
     RemoveUnused(touched);
     return true;
 }
-bool EditMesh::Dissolve(ESelect mode) {
+bool EditMesh::DeleteOnlyFaces() {
+    if (!Selected().faces) return false;
+    Builder out;
+    std::vector<std::pair<uint32_t, uint32_t>> wires;
+    for (uint32_t f = 0; f < faces.size(); ++f) {
+        if (!faces[f].selected) { out.Add(CornersOf(*this, f), faces[f].smooth, false); continue; }
+        for (uint32_t i = 0; i < faces[f].count; ++i) { const auto& e = edges[cornerEdge[faces[f].first + i]]; wires.push_back({e.a, e.b}); }
+    }
+    SetFaces(std::move(out.faces), std::move(out.corners));
+    std::set<uint64_t> known;
+    for (const auto& e : edges) known.insert(Key(e.a, e.b));
+    for (const auto& [a, b] : wires) if (known.insert(Key(a, b)).second) AddWire(a, b);
+    Connect();
+    SelectAll(false);
+    return true;
+}
+bool EditMesh::Collapse() {
+    Sets sets(vertices.size());
+    size_t joined = 0;
+    for (const auto& e : edges) if (e.selected) { sets.Join(e.a, e.b); ++joined; }
+    if (!joined) return false;
+    std::vector<uint32_t> target(vertices.size());
+    std::vector<glm::vec3> sum(vertices.size(), glm::vec3(0));
+    std::vector<uint32_t> count(vertices.size());
+    for (uint32_t v = 0; v < vertices.size(); ++v) { const auto root = target[v] = sets.Find(v); sum[root] += vertices[v].pos; ++count[root]; }
+    for (uint32_t v = 0; v < vertices.size(); ++v) if (count[v] > 1) vertices[v].pos = sum[v] / float(count[v]);
+    Weld(target);
+    SelectAll(false);
+    return true;
+}
+bool EditMesh::DissolveFlat(float degrees) { return Dissolve(ESelect::Edge, std::max(0.f, degrees)); }
+bool EditMesh::Dissolve(ESelect mode, float flat) {
+    // With an angle every edge between two faces of one plane is chosen, inside of the selection when there is one.
+    const bool whole = !Selected().faces;
+    const float same = std::cos(glm::radians(flat));
     Sets sets(faces.size());
     std::vector<char> inside(faces.size());
     // Vertices are renumbered, so positions of candidates are found through a mark.
@@ -889,7 +934,7 @@ bool EditMesh::Dissolve(ESelect mode) {
             if (first[c.vertex] == NoIndex) first[c.vertex] = f; else sets.Join(f, first[c.vertex]);
         }
     } else for (const auto& e : edges) {
-        const bool chosen = mode == ESelect::Edge ? e.selected : e.count == 2 && faces[e.faces[0]].selected && faces[e.faces[1]].selected;
+        const bool chosen = flat >= 0 ? e.count == 2 && (whole || (faces[e.faces[0]].selected && faces[e.faces[1]].selected)) && glm::dot(Normal(e.faces[0]), Normal(e.faces[1])) >= same : mode == ESelect::Edge ? e.selected : e.count == 2 && faces[e.faces[0]].selected && faces[e.faces[1]].selected;
         if (!chosen || e.count != 2) continue;
         if (mode == ESelect::Edge) candidate[e.a] = candidate[e.b] = 1;
         inside[e.faces[0]] = inside[e.faces[1]] = 1;
@@ -904,7 +949,16 @@ bool EditMesh::Dissolve(ESelect mode) {
     if (mode != ESelect::Face) {
         // A vertex between only two edges is not needed any more.
         valence.assign(vertices.size(), 0);
-        for (const auto& e : edges) { ++valence[e.a]; ++valence[e.b]; }
+        // Simplifying keeps every vertex where the outline turns.
+        std::vector<glm::vec3> way(flat >= 0 ? vertices.size() : 0, glm::vec3(0));
+        for (const auto& e : edges) {
+            ++valence[e.a]; ++valence[e.b];
+            if (way.empty()) continue;
+            const auto d = vertices[e.b].pos - vertices[e.a].pos;
+            const auto n = glm::dot(d, d) > 0 ? glm::normalize(d) : d;
+            way[e.a] += n; way[e.b] -= n;
+        }
+        if (!way.empty()) for (uint32_t v = 0; v < vertices.size(); ++v) if (glm::length(way[v]) > .02f) vertices[v].selected = false;
         std::vector<char> drop(vertices.size());
         std::vector<uint32_t> left(faces.size());
         std::vector<std::vector<uint32_t>> users(vertices.size());

@@ -1,5 +1,6 @@
 #pragma once
-#include "App/UI/StudioWidget.hpp"
+#include "App/UI/PropertyRows.hpp"
+#include "App/UI/Templates.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
 BppClass(Category="Studio")
@@ -21,6 +22,32 @@ BppClass(Category="Studio")
 class EditMenu : public StudioMenu {};
 BppClass(Category="Studio")
 class ObjectMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class VertexMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class EdgeMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class FaceMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class NormalsMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class MeshSelectMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class ApplyMenu : public StudioMenu {};
+BppClass(Category="Studio")
+class MirrorMenu : public StudioMenu {};
+/** @brief What snapping looks for and when it works, beside the switch in the header of the viewport. */
+BppClass(Category="Studio")
+class SnapMenu : public StudioMenu {
+public:
+    BppProperty(BindWidget)
+    BPP::VerticalBox* Rows = nullptr;
+    ~SnapMenu() override { RemoveFromParent(); rows.Clear(); }
+    void NativeOnInitialized() override;
+    void OnRefresh() override;
+private:
+    FPropertyList rows;
+};
 /** @brief Commands of the content browser at the mouse. */
 BppClass(Category="Studio")
 class ContentMenu : public StudioMenu {
@@ -28,16 +55,11 @@ public:
     BppProperty(BindWidget)
     BPP::TextBlock* Caption = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* RenameButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* DeleteButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* NewScriptButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* NewFolderButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* ExportButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* TrashButton = nullptr;
+    MenuItem* ContentAddButton = nullptr;
+    void OnRefresh() override;
+};
+BppClass(Category="Studio")
+class ContentAddMenu : public StudioMenu {
+public:
     void OnRefresh() override;
 };

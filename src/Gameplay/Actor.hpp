@@ -16,14 +16,18 @@
 #include "Core/Script.hpp"
 #include "Gameplay/Api.hpp"
 #include "Gameplay/Math.hpp"
+#include "Gameplay/References.hpp"
 #include "Core/Systems/Timers.hpp"
 #include "SceneEditor/SceneEditor.hpp"
 #include "Engine/Renderer/MeshSimplifier.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
 class AActor;
+class UActorComponent;
+class USceneComponent;
 class UWorld;
 using FMaterial = ObjectMaterial;
+using FLampSettings = BPP::SceneEditor::FLampSettings;
 using EMotion = BPP::Physics::Motion;
 using EPrimitive = BPP::SceneEditor::Primitive;
 using EBody = BPP::SceneEditor::EBodyKind;
@@ -33,9 +37,13 @@ struct FHitResult {
     bool bBlockingHit = false;
     FVector ImpactPoint, ImpactNormal;
     float Distance = 0;
+    /** Name of the surface from the physics material, for example "Metal". */
+    std::string Surface;
     /** Strength of a collision. 0 for a line. */
     float Impulse = 0;
     AActor* Actor = nullptr;
+    /** Part of the actor that was touched. Null for the object itself. */
+    class UPrimitiveComponent* Component = nullptr;
     AActor* GetActor() const { return Actor; }
 };
 /** @brief The world of the running game. Null while nothing plays. */
@@ -82,6 +90,8 @@ protected:
     /** @brief The object started to touch another one. */
     virtual void OnHit(AActor* Other, const FHitResult& Hit) { (void)Other; (void)Hit; }
     /** @brief Something entered or left. One of both objects is a trigger. */
+    /** @brief The object fell into pieces, see "Breaks" in Details and UWorld::BreakActor. It is hidden now. */
+    virtual void OnBroken() {}
     virtual void OnBeginOverlap(AActor* Other) { (void)Other; }
     virtual void OnEndOverlap(AActor* Other) { (void)Other; }
     /** @brief The left mouse button was pressed over the object. */
@@ -133,6 +143,7 @@ public:
     /** @brief Move with another actor from now on. Null ends it. */
     void AttachToActor(AActor* Parent);
     AActor* GetAttachParentActor() const;
+    std::vector<AActor*> GetAttachedActors() const;
 
     // ---- Look --------------------------------------------------------------
     void SetActorHiddenInGame(bool bHidden);
@@ -188,6 +199,24 @@ public:
     float GetLightIntensity() const;
     void SetLightColor(const BPP::FLinearColor& Color);
     void SetLightRange(float Range);
+    /** @brief Everything else about a lamp: cone, rectangle, shadows. For example auto L = GetLampSettings(); L.type = ELightType::Spot; L.shadows = true; SetLampSettings(L); */
+    void SetLampSettings(const FLampSettings& Settings);
+    FLampSettings GetLampSettings() const;
+    /** @brief Use a picture for a part of the surface: EMaterialMap::Normal, Roughness, Metallic and others. "Rust#1" reads the second channel. */
+    bool SetMaterialMap(EMaterialMap Map, const std::string& Texture);
+    /** @brief Change a parameter of a material made of nodes, for this object alone. False if the material has no such parameter. Fast enough for every frame. */
+    bool SetScalarParameter(const std::string& Name, float Value);
+    bool SetVectorParameter(const std::string& Name, const BPP::FLinearColor& Value);
+    bool SetTextureParameter(const std::string& Name, const std::string& Texture);
+    float GetScalarParameter(const std::string& Name) const;
+    BPP::FLinearColor GetVectorParameter(const std::string& Name) const;
+    void SetEmissionColor(const BPP::FLinearColor& Color);
+    /** @brief A thin layer of varnish, 0 to 1. */
+    void SetClearCoat(float Strength, float Roughness = .1f);
+    /** @brief The back of the surface is visible as well. */
+    void SetTwoSided(bool bTwoSided);
+    /** @brief Pixels of the texture with less opacity become holes. 0 switches it off. */
+    void SetAlphaCut(float Opacity);
     /** @brief Only for cameras, in degrees. */
     void SetFieldOfView(float Degrees);
 
@@ -227,6 +256,8 @@ public:
     // ---- Life --------------------------------------------------------------
     /** @brief Remove the object at the end of the frame. */
     void Destroy();
+    /** @brief The same for everything that is attached to it, for example all parts of a prefab. */
+    void DestroyWithChildren();
     /** @brief Destroy the object after some seconds. 0 stops the countdown. */
     void SetLifeSpan(float Seconds) { LifeSpan = Seconds; }
     float GetLifeSpan() const { return LifeSpan; }
@@ -248,6 +279,21 @@ public:
     void DisableInput() { bInputEnabled = false; if (InputComponent) InputComponent->bEnabled = false; }
     void EnableInput() { bInputEnabled = true; }
 
+    // ---- Components, see Components.hpp -------------------------------------
+    /** @brief Component that every actor of this class has. Call it in the constructor. */
+    template<class T> T* CreateDefaultSubobject(const std::string& Name) { return static_cast<T*>(MakeComponent(BppClassRegistry::Get().FindClass(typeid(T)), Name, true, [] { return static_cast<UActorComponent*>(new T()); })); }
+    /** @brief New component while the game runs. It has begun play when this returns. Null outside of the game. */
+    template<class T> T* AddComponent(const std::string& Name = {}) { return static_cast<T*>(MakeComponent(BppClassRegistry::Get().FindClass(typeid(T)), Name, false, [] { return static_cast<UActorComponent*>(new T()); })); }
+    /** @brief The same with the name of a class. Null when it is no component. */
+    UActorComponent* AddComponent(const std::string& ClassName, const std::string& Name);
+    /** @brief First component of a class or of one that derives from it. */
+    template<class T> T* GetComponentByClass() const { for (const auto& component : Components) if (auto* found = dynamic_cast<T*>(component.get()); found && !found->IsPendingKill()) return found; return nullptr; }
+    template<class T> std::vector<T*> GetComponents() const { std::vector<T*> all; for (const auto& component : Components) if (auto* found = dynamic_cast<T*>(component.get()); found && !found->IsPendingKill()) all.push_back(found); return all; }
+    UActorComponent* FindComponent(const std::string& Name) const;
+    size_t GetNumComponents() const { return Components.size(); }
+    /** @brief The object itself as a component. Everything without another parent is attached to it. */
+    USceneComponent* GetRootComponent() const;
+
     // ---- Shortcuts ---------------------------------------------------------
     /** @brief Timers stop by themselves together with the game. */
     FTimerManager& GetWorldTimerManager() const;
@@ -264,6 +310,7 @@ public:
     int GetIndex() const;
 private:
     friend class UWorld;
+    friend BPP_GAMEPLAY std::vector<AActor*> BPP::Gameplay::ScriptsOf(AActor* actor);
     UWorld* World = nullptr;
     AActor* Parent = nullptr;
     FTransform Attachment;
@@ -276,7 +323,10 @@ private:
     float TickInterval = 0, TickWait = -1, TickElapsed = 0, TickStep = 0;
     uint32_t TickDeferred = 0;
     std::vector<FTimerHandle> Timers;
+    std::vector<std::unique_ptr<UActorComponent>> Components;
+    mutable std::unique_ptr<USceneComponent> Root;
 
+    UActorComponent* MakeComponent(const BppClass* Class, const std::string& Name, bool bDefault, UActorComponent* (*Create)());
     std::vector<AActor*> Siblings() const;
     FTimerHandle StartTimer(std::function<void()> Function, float Seconds, bool bLoop);
     BPP::SceneEditor::Component* Component() const;
@@ -297,6 +347,8 @@ inline bool IsValid(const AActor* Actor) { return Actor && Actor->IsValid(); }
 namespace BPP::Gameplay {
 /** @brief True for classes that can be added to an object. */
 BPP_GAMEPLAY bool IsActorClass(const BppClass& Class);
+/** @brief True for components, which can be added to an object in the same way. */
+BPP_GAMEPLAY bool IsComponentClass(const BppClass& Class);
 /** @brief All properties with the values of a new object, by name. */
 BPP_GAMEPLAY std::vector<std::pair<std::string, BppValue>> DefaultValues(const BppClass& Class);
 }

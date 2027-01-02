@@ -1,4 +1,5 @@
 #include "App/UI/Windows.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include "Core/Text.hpp"
 #include "App/ScriptFiles.hpp"
 #include "App/UI/ContentTile.hpp"
@@ -135,14 +136,23 @@ void ScriptWindow::Setup(EAction next) {
     action = next;
     const auto& old = Studio().selectedScript;
     const auto folder = (action == EAction::Create ? Studio().ScriptFolder() : Studio().assetPath).filename().u8string();
-    const char* titles[] = {"New C++ class", "Rename class", "Move class to trash", "New folder", "Save level as"};
-    const char* buttons[] = {"Create", "Rename", "Move to trash", "Create", "Save"};
+    const char* titles[] = {"New C++ class", "Rename class", "Move class to trash", "New folder", "Save level as", "Rename or move", "Rename", "Move to trash", "New HUD class"};
+    const char* buttons[] = {"Create", "Rename", "Move to trash", "Create", "Save", "Rename", "Rename", "Move to trash", "Create"};
     Title->Text = titles[int(action)];
     ApplyText->Text = buttons[int(action)];
-    Info->Text = action == EAction::Rename ? "New name of " + old : action == EAction::Delete ? old + ".hpp and " + old + ".cpp move to the trash of the project" : action == EAction::Level ? "Name of the level. Scripts open it with OpenLevel" : "Created in " + folder;
+    Info->Text = action == EAction::Rename ? "New name of " + old : action == EAction::Delete ? old + ".hpp and " + old + ".cpp move to the trash of the project" : action == EAction::Asset ? "Name with the folder. Everything that uses the asset still finds it" : action == EAction::Level ? "Name of the level. Scripts open it with OpenLevel" : "Created in " + folder;
+    if (action == EAction::Hud) Info->Text = "UserWidget in Source/UI and layout in Content/UI";
     Notice->Text.clear();
-    NameBox->Text = action == EAction::Rename ? old : action == EAction::Level ? Studio().level : std::string();
-    SetShown(NameBox, action != EAction::Delete);
+    NameBox->Text = action == EAction::Rename ? old : action == EAction::Level ? Studio().level : action == EAction::Asset ? FAssets::NameOf(Studio().selectedAsset.u8string()) : std::string();
+    if (action == EAction::RenameEntry || action == EAction::TrashEntry) {
+        const auto& path = Studio().selectedAsset;
+        const bool directory = fs::is_directory(path);
+        NameBox->Text = (directory ? path.filename() : path.stem()).u8string();
+        Info->Text = action == EAction::TrashEntry ? "Move " + path.filename().u8string() +
+            (directory ? " and all its contents" : "") + " to project trash?" :
+            directory ? "Renaming a folder may break references to its contents." : "The file extension stays the same.";
+    }
+    SetShown(NameBox, action != EAction::Delete && action != EAction::TrashEntry);
     SetShown(Kind, action == EAction::Create);
     SetShown(KindInfo, action == EAction::Create);
     KindChanged();
@@ -157,9 +167,46 @@ void ScriptWindow::Apply() {
     const auto& name = NameBox->Text;
     studio.dirty = true;
     try {
+        if (action == EAction::TrashEntry) {
+            studio.TrashAsset();
+            Close();
+            return;
+        }
         if (action != EAction::Delete && name.empty()) throw std::runtime_error("Enter a name");
+        if (action == EAction::Hud || (action == EAction::Create && Kind->SelectedIndex == 3)) {
+            const auto page = name;
+            ScriptFiles::CreateHud(page);
+            const auto path = fs::u8path(BPP::ProjectHudFile());
+            studio.Navigate(path.parent_path());
+            Close();
+            studio.EditPage(path,page);
+            return;
+        }
+        if (action == EAction::RenameEntry) {
+            const auto path = studio.selectedAsset;
+            if (path.parent_path() != studio.assetPath || !ScriptFiles::Writable(studio.assetPath))
+                throw std::runtime_error("Choose a project file or folder");
+            if (name.find_first_of("/\\:*?\"<>|") != std::string::npos || name.back() == '.' || name.back() == ' ')
+                throw std::runtime_error("Enter a valid file name without a path");
+            auto target = path.parent_path() / fs::u8path(name);
+            if (!fs::is_directory(path)) target += path.extension();
+            if (target != path && fs::exists(target)) throw std::runtime_error("This name is taken");
+            if (target != path) fs::rename(path, target);
+            studio.selectedAsset.clear();
+            studio.ReloadAssets();
+            Close();
+            return;
+        }
         if (action == EAction::Folder || action == EAction::Level)
             for (const char c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != ' ' && !(c == '/' && action == EAction::Level && &c != &name.front() && &c != &name.back())) throw std::runtime_error("Use letters, digits, spaces, - and _");
+        if (action == EAction::Asset) {
+            const auto old = FAssets::NameOf(studio.selectedAsset.u8string());
+            if (old == name) { Close(); return; }
+            if (const auto problem = studio.MoveAsset(studio.selectedAsset, name); !problem.empty()) throw std::runtime_error(problem);
+            studio.Notify(old + " is " + name + " now", Slate::ENotification::Success);
+            Close();
+            return;
+        }
         if (action == EAction::Level) {
             if (const auto type = FAssets::TypeOf(FProject::Get().Content(name) + BPP::AssetExtension); type != EAssetType::None && type != EAssetType::Scene) throw std::runtime_error("Another asset has this name");
             else if (type == EAssetType::Scene && name != studio.level) throw std::runtime_error("This level exists already");
@@ -182,4 +229,13 @@ void ScriptWindow::Apply() {
         studio.ReloadAssets();
         Close();
     } catch (const std::exception& error) { Notice->Text = error.what(); }
+}
+void UnsavedWindow::OnRefresh() {
+    auto& studio = Studio();
+    const auto all = studio.DocumentNames();
+    std::string text;
+    size_t shown = 0, count = 0;
+    for (size_t i = 0; i < all.size(); ++i) if (studio.IsChanged(int(i)) && (!studio.ClosingOne() || int(i) == studio.CurrentDocument())) { ++count; if (shown < 6) { text += (text.empty() ? "" : "\n") + all[i].substr(0, all[i].size() - 2); ++shown; } }
+    if (count > shown) text += "\nand " + std::to_string(count - shown) + " more";
+    Names->Text = text;
 }

@@ -19,6 +19,8 @@ layout(std430, set = 0, binding = 0) readonly buffer ObjectDataBuffer {
 };
 
 // Three commands per object: solid objects, solid objects that appear after the occlusion test, translucent objects.
+// Then the first two again for materials with holes or a visible back, which have a pipeline of their own.
+// Levels with 32 bit indices use five more commands behind them. The highest bit of the number of indices marks such a level.
 layout(std430, set = 0, binding = 1) buffer IndirectBuffer {
     DrawIndexedIndirectCommand commands[];
 };
@@ -51,7 +53,7 @@ layout(std430, set = 0, binding = 4) buffer StatsBuffer {
 } stats;
 
 struct ObjectBounds {
-    vec3 low; uint turnsToCamera;
+    vec3 low; uint turnsToCamera;   // bit 0: an icon, above it the number of copies of an object with instances
     vec3 high; uint lod;    // bits 0-3: 1 + forced level, 4: smooth, 5: levels begin at a distance, 16-31: largest distance or 0
 };
 layout(std430, set = 0, binding = 7) readonly buffer BoundsBuffer {
@@ -80,7 +82,7 @@ mat3 rotationMatrix(vec3 deg) {
 
 void main() {
     uint gID = gl_GlobalInvocationID.x;
-    uint total = camera.totalObjects & 0x7FFFFFFFu;
+    uint total = camera.totalObjects & 0x1FFFFFFFu;
 
     if (gID >= total) {
         return;
@@ -95,8 +97,9 @@ void main() {
     bool visible = objects[gID].radius >= 0.0;
 
     // A box is tighter than the sphere, above all for walls and floors.
-    bool box = bounds[gID].turnsToCamera == 0u;
-    mat3 turn = rotationMatrix(objects[gID].rotation);
+    uint copies = bounds[gID].turnsToCamera >> 1;
+    bool box = (bounds[gID].turnsToCamera & 1u) == 0u;
+    mat3 turn = copies != 0u ? mat3(1.0) : rotationMatrix(objects[gID].rotation);
     vec3 middle = center + turn * ((bounds[gID].low + bounds[gID].high) * 0.5 * objects[gID].scale);
     vec3 halfSize = (bounds[gID].high - bounds[gID].low) * 0.5 * scale;
     for (int i = 0; i < 6; i++) {
@@ -135,6 +138,8 @@ void main() {
     if (camera.lodPixels <= 0.0) level = 0u;
     bool forced = (rule & 15u) != 0u;
     if (forced) level = (rule & 15u) - 1u;
+    // Missing levels repeat the last one. The first of them is the real one.
+    while (!forced && level > 0u && lods[gID * MaxLods + level].firstIndex == lods[gID * MaxLods + level - 1u].firstIndex && lods[gID * MaxLods + level].indexCount == lods[gID * MaxLods + level - 1u].indexCount) --level;
     MeshLod lod = lods[gID * MaxLods + level];
 
     // The vertices glide on the last third of the way to the next level, or on all of it when the level is short.
@@ -147,25 +152,28 @@ void main() {
         if (way != 0u) morph = (next.vertexOffset - lod.vertexOffset) / 2u << 15 | way;
     }
 
+    // The records of the copies begin here, see instance.glsl.
+    if (copies != 0u) morph = floatBitsToUint(objects[gID].rotation.x);
+
     // Objects that were hidden in the last frame wait for the occlusion test.
     bool tested = (camera.totalObjects & 0x80000000u) != 0u;
     bool translucent = (objects[gID].texturePair & 0x80000000u) != 0u && objects[gID].texturePair != 0xFFFFFFFFu;
     bool waits = tested && (state & 48u) != 48u;
     states[gID] = level | (visible ? 16u : 0u) | 32u;
 
-    for (uint i = 0u; i < 3u; i++) {
-        commands[total * i + gID].indexCount = lod.indexCount;
-        commands[total * i + gID].firstIndex = lod.firstIndex;
-        commands[total * i + gID].vertexOffset = lod.vertexOffset;
-        commands[total * i + gID].firstInstance = morph;     // see shader.vert
+    bool wide = (lod.indexCount & 0x80000000u) != 0u;
+    lod.indexCount &= 0x7FFFFFFFu;
+    bool special = (objects[gID].texturePair & 0x40000000u) != 0u && objects[gID].texturePair != 0xFFFFFFFFu;
+    uint own = translucent ? 2u : (special ? 3u : 0u) + (waits ? 1u : 0u);
+    uint each = (camera.totalObjects & 0x20000000u) != 0u ? 5u : 3u, kinds = (camera.totalObjects & 0x40000000u) != 0u ? 2u : 1u;
+    for (uint kind = 0u; kind < kinds; kind++) for (uint group = 0u; group < each; group++) {
+        // firstInstance: see shader.vert
+        commands[total * (kind * 5u + group) + gID] = DrawIndexedIndirectCommand(lod.indexCount, visible && group == own && wide == (kind == 1u) ? max(copies, 1u) : 0u, lod.firstIndex, lod.vertexOffset, morph);
     }
-    commands[gID].instanceCount = visible && !translucent && !waits ? 1u : 0u;
-    commands[total + gID].instanceCount = visible && !translucent && waits ? 1u : 0u;
-    commands[total * 2u + gID].instanceCount = visible && translucent ? 1u : 0u;
 
     if (visible) {
         atomicAdd(stats.visible, 1u);
-        atomicAdd(stats.triangles, lod.indexCount / 3u);
+        atomicAdd(stats.triangles, lod.indexCount / 3u * max(copies, 1u));
         atomicAdd(stats.levels[level], 1u);
     }
 }

@@ -1,10 +1,17 @@
 // Functions of the editor. Each one is reflected, so HudEditor can connect any button to it by name.
 #include "App/StudioUI.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include "App/Areas.hpp"
 #include "AssetTools/AssetTools.hpp"
 #include "Engine/Assets/Assets.hpp"
 #include "App/ScriptFiles.hpp"
+#include "App/UI/Icons.hpp"
 #include "App/UI/Menus.hpp"
+#include "App/UI/GraphPanel.hpp"
+#include "App/UI/MaterialPanel.hpp"
+#include "App/UI/AnimationPanel.hpp"
+#include "App/UI/PickerMenu.hpp"
+#include "SceneEditor/Bodies.hpp"
 #include "App/UI/SettingsWindow.hpp"
 #include "App/UI/Windows.hpp"
 #include "Core/Systems/Console.hpp"
@@ -51,8 +58,48 @@ void StudioUI::OpenContentMenu() {
     selectedScript = script;
     selectedAsset = asset;
     ToggleMenu("ContentMenu");
-    const auto [x, y] = GetMousePosition();
-    if (auto* menu = dynamic_cast<ContentMenu*>(FindPage("ContentMenu"))) { menu->OnRefresh(); menu->PlaceAt({float(x), float(y)}); }
+    if (auto* menu = dynamic_cast<ContentMenu*>(FindPage("ContentMenu"))) {
+        menu->RefreshCommands();
+        menu->OnRefresh();
+        menu->PlaceAt(UiMouse());
+    }
+}
+void StudioUI::OpenContentAddMenu() {
+    auto* parent = dynamic_cast<ContentMenu*>(FindPage("ContentMenu"));
+    if (parent && writableFolder) OpenSubmenu("ContentAddMenu", parent->ContentAddButton);
+}
+void StudioUI::NewContentMaterial() {
+    Begin();
+    if (areas->OpenMaterial({})) MaterialPanel::Current()->Create(false);
+}
+void StudioUI::NewContentFunction() {
+    Begin();
+    if (areas->OpenMaterial({})) MaterialPanel::Current()->Create(true);
+}
+void StudioUI::NewContentBehavior() {
+    Begin();
+    if (areas->OpenGraph({})) GraphPanel::Current()->Create(EAssetType::BehaviorTree);
+}
+void StudioUI::NewContentProcedural() {
+    Begin();
+    if (areas->OpenGraph({})) GraphPanel::Current()->Create(EAssetType::Procedural);
+}
+void StudioUI::NewContentAnimation() {
+    Begin();
+    if (areas->OpenAnimation({})) AnimationPanel::Current()->ChooseNew();
+}
+void StudioUI::RenameContentItem() {
+    if (!writableFolder) return;
+    if (!selectedScript.empty()) RenameScript();
+    else if (!selectedAsset.empty()) {
+        if (FAssets::TypeOf(selectedAsset.u8string()) != EAssetType::None) RenameAsset();
+        else OpenScript(int(ScriptWindow::EAction::RenameEntry));
+    }
+}
+void StudioUI::DeleteContentItem() {
+    if (!writableFolder) return;
+    if (!selectedScript.empty()) DeleteScript();
+    else if (!selectedAsset.empty()) OpenScript(int(ScriptWindow::EAction::TrashEntry));
 }
 void StudioUI::OpenSettings() { Begin(); OpenPage<SettingsWindow>(); }
 void StudioUI::OpenKeyBindings() { Begin(); if (auto* page = OpenPage<SettingsWindow>()) page->ShowCategory("Key Bindings"); }
@@ -61,18 +108,26 @@ void StudioUI::OpenLibrary() { Begin(); OpenPage<TextureWindow>(); }
 void StudioUI::OpenHelp() { Begin(); OpenPage<HelpWindow>(); }
 
 // ---- Scene -----------------------------------------------------------------
-void StudioUI::WriteScene(const std::string& name) {
+bool StudioUI::WriteScene(const std::string& name) {
     const bool ok = scene.Save(name);
+    if (ok) { auto& now = Document(); now.name = name; now.prefab = false; now.saved = scene.changes; WriteSession(false); }
     Notify(ok ? "Saved " + name : "The scene could not be saved", ok ? ENotification::Success : ENotification::Error);
     ReloadAssets();
+    return ok;
 }
-void StudioUI::SaveScene() { Begin(); WriteScene(level); }
+void StudioUI::SaveScene() { Begin(); SaveDocument(); }
 void StudioUI::LoadScene() { Begin(); ReadScene(level); }
 void StudioUI::SaveSceneAs() { Begin(); if (auto* page = OpenPage<ScriptWindow>()) { page->Setup(ScriptWindow::EAction::Level); slate.SetFocus(page->NameBox); } }
 void StudioUI::ReadScene(const std::string& name) {
     LeaveEditMode();
+    const auto file = FAssets::Get().Find(name, EAssetType::Scene);
+    const auto wanted = file.empty() ? name : FAssets::NameOf(file);
+    // Another level opens beside the present one. The level itself is read again.
+    const bool beside = !game.IsRunning() && !file.empty() && (Document().name != wanted || Document().prefab);
+    if (beside && !NewDocument(wanted, false)) return;
     const bool ok = scene.Load(name);
-    if (ok && !game.IsRunning() && name != "Autosave") level = FAssets::NameOf(FAssets::Get().Find(name, EAssetType::Scene));
+    if (ok && !game.IsRunning()) { level = wanted; Document().saved = scene.changes; WriteSession(false); }
+    if (!ok && beside) { Document().saved = scene.changes; CloseDocument(); }
     Notify(ok ? "Opened " + name : name + " could not be opened", ok ? ENotification::Success : ENotification::Error);
 }
 void StudioUI::Undo() { Begin(); status = (edit.Active() ? edit.Undo() : scene.Undo()) ? "Undo" : edit.Active() ? "Nothing to undo in Edit Mode. Tab returns to the scene" : "Nothing to undo"; }
@@ -82,7 +137,7 @@ void StudioUI::AddObject(Primitive kind, const std::function<void(Component&)>& 
     scene.Finish(false);
     scene.preview = -1;
     scene.Checkpoint();
-    if (!scene.Add(kind)) { Notify("Limit reached: 2048 objects and 8 lights", ENotification::Warning); return; }
+    if (!scene.Add(kind)) { Notify("Limit reached: 2048 objects and 256 lights", ENotification::Warning); return; }
     if (setup) setup(scene.components.back());
     status = "Added " + scene.names.back();
 }
@@ -96,6 +151,10 @@ void StudioUI::AddCapsule() { AddObject(Primitive::Capsule); }
 void StudioUI::AddPointLight() { AddObject(Primitive::Light); }
 void StudioUI::AddWarmLight() { AddObject(Primitive::Light, [](Component& c) { c.color = {1.f, .45f, .13f}; }); }
 void StudioUI::AddCoolLight() { AddObject(Primitive::Light, [](Component& c) { c.color = {.24f, .62f, 1.f}; }); }
+void StudioUI::AddSpotLight() { AddObject(Primitive::Light, [](Component& c) { c.lamp.type = ELightType::Spot; c.lamp.shadows = true; c.range = 12; }); }
+void StudioUI::AddAreaLight() { AddObject(Primitive::Light, [](Component& c) { c.lamp.type = ELightType::Area; c.lamp.shadows = true; c.lamp.softness = .3f; c.lamp.width = 2; c.range = 10; }); }
+void StudioUI::AddReflectionProbe() { AddObject(Primitive::Light, [](Component& c) { c.lamp.type = ELightType::Probe; }); }
+void StudioUI::AddLookVolume() { AddObject(Primitive::Light, [](Component& c) { c.lamp.type = ELightType::Look; PostPreset("Cinematic", c.lamp.look); }); }
 void StudioUI::AddCamera() { AddObject(Primitive::Camera); }
 void StudioUI::AddWideCamera() { AddObject(Primitive::Camera, [](Component& c) { c.fov = 80; }); }
 void StudioUI::AddTeleCamera() { AddObject(Primitive::Camera, [](Component& c) { c.fov = 25; }); }
@@ -109,7 +168,15 @@ void StudioUI::TogglePlay() {
     Begin();
     LeaveEditMode();
     if (game.IsWaiting()) { game.Stop(); status = "Play was cancelled"; return; }
-    if (!scene.HasPlayState()) { game.Play(); status = game.IsWaiting() ? "The game starts when the scripts are ready" : "Playing"; return; }
+    if (!scene.playing) {
+        if (auto* scale = settings.Find("p.TimeScale"); scale && scale->Get() <= 0) {
+            scale->Apply(scale->Default);
+            SettingsChanged();
+            Notify("Time scale was zero. Restored normal speed", ENotification::Info);
+        }
+    }
+    // A script without an end can only be stopped together with the editor.
+    if (!scene.HasPlayState()) { if (autosave) WriteBackup(); game.Play(); status = game.IsWaiting() ? "The game starts when the scripts are ready" : "Playing"; return; }
     scene.playing = !scene.playing;
     status = scene.playing ? "Playing" : "Paused";
 }
@@ -187,7 +254,17 @@ void StudioUI::Duplicate() {
     if (InViewport({x, y})) scene.Begin(Transform::Move, Local({x, y}));
     status = "Duplicated";
 }
-void StudioUI::DeleteSelection() { Begin(); if (edit.Active()) { edit.Mode() == ESelect::Vertex ? DeleteVertices() : edit.Mode() == ESelect::Edge ? DeleteEdges() : DeleteFaces(); return; } const int count = scene.DeleteSelected(); status = count ? "Deleted " + std::to_string(count) + (count == 1 ? " object" : " objects") : "The scene keeps at least one object"; }
+void StudioUI::DeleteSelection() {
+    Begin();
+    if (edit.Active()) {
+        // What is removed has to be chosen, as in the menu of the right button.
+        ToggleDeleteMenu();
+        return;
+    }
+    const int count = scene.DeleteSelected();
+    if (count) status = "Deleted " + std::to_string(count) + (count == 1 ? " object" : " objects");
+    else status = Moving() ? "Finish the transform first" : "Select an object first";
+}
 void StudioUI::SelectAll() {
     Begin();
     if (edit.Active()) { edit.Select([](auto& m) { m.SelectAll(true); }); return; }
@@ -205,7 +282,7 @@ void StudioUI::FocusSelection() {
     if (!edit.Active()) scene.Focus();
     else if (edit.Mesh().SelectionBounds(low, high) || edit.Mesh().Bounds(low, high)) {
         scene.camera.target = glm::vec3(edit.Model() * glm::vec4((low + high) * .5f, 1));
-        scene.camera.distance = std::max(.5f, glm::length((high - low) * edit.Scale()) * 1.8f);
+        scene.camera.distance = std::max(.02f, glm::length((high - low) * edit.Scale()) * 1.8f);
     }
 }
 void StudioUI::RemoveTexture() {
@@ -219,7 +296,7 @@ void StudioUI::RemoveTexture() {
 void StudioUI::BeginTransform(Transform kind) {
     if (edit.Active()) { BeginTool(kind == Transform::Move ? ETool::Move : kind == Transform::Rotate ? ETool::Rotate : ETool::Scale); return; }
     Begin();
-    if (!scene.Begin(kind, LocalMouse())) status = "Select an object first";
+    if (!scene.Begin(kind, LocalMouse())) status = scene.SelectionLocked() ? "The selection is locked" : "Select an object first";
 }
 void StudioUI::MoveTool() { BeginTransform(Transform::Move); }
 void StudioUI::RotateTool() { BeginTransform(Transform::Rotate); }
@@ -292,6 +369,15 @@ void StudioUI::ReloadAssets() {
         if (error) break;
         // Of the project itself only the folders for assets and scripts are shown.
         if (FProject::Get().IsOpen() && !showEngine && assetPath == assetRoot && path.filename() != "Content" && path.filename() != "Source") continue;
+        if (!directory && path.stem() == "ProjectHUD" && BPP::IsProjectHud((assetPath / "ProjectHUD.hud").u8string())) {
+            if (path.extension() == ".hud") {
+                BPP::FHudDocument doc;
+                if (BPP::LoadHudDocument(path.u8string(),doc) == BPP::HResult::SUCES) {
+                    for (const auto& page : doc.Classes) assets.push_back({path,false,false,page.ClassName});
+                    continue;
+                }
+            } else if (fs::exists(assetPath / "ProjectHUD.hud") && (path.extension() == ".names" || path.extension() == BPP::AssetExtension)) continue;
+        }
         bool pair = false;
         if (!directory && (path.extension() == ".cpp" || path.extension() == ".hpp")) {
             // A header and its source are one script.
@@ -303,8 +389,10 @@ void StudioUI::ReloadAssets() {
         assets.push_back({path, directory, pair});
     }
     if (error) status = "The folder cannot be read";
-    std::sort(assets.begin(), assets.end(), [](const auto& a, const auto& b) { return a.directory != b.directory ? a.directory > b.directory : a.path < b.path; });
+    std::sort(assets.begin(), assets.end(), [](const auto& a, const auto& b) { return a.directory != b.directory ? a.directory > b.directory : a.path == b.path ? a.hudClass < b.hudClass : a.path < b.path; });
     for (const auto& asset : assets) if (asset.directory) folders.push_back(asset);
+    // Every asset is noted at once, so it is found again when Windows moves its file.
+    FAssets::Get().List();
     if (!other.empty()) folders.push_back({other, true});
 }
 void StudioUI::OpenAsset(const fs::path& chosen) {
@@ -333,6 +421,7 @@ void StudioUI::OpenScript(int action) {
     if ((action == int(ScriptWindow::EAction::Rename) || action == int(ScriptWindow::EAction::Delete)) && script.empty()) { Notify("Right click a C++ class first", ENotification::Warning); return; }
     if (auto* page = OpenPage<ScriptWindow>()) { page->Setup(ScriptWindow::EAction(action)); slate.SetFocus(page->NameBox); }
 }
+void StudioUI::NewHud() { OpenScript(int(ScriptWindow::EAction::Hud)); }
 void StudioUI::NewScript() { OpenScript(int(ScriptWindow::EAction::Create)); }
 void StudioUI::RenameScript() { OpenScript(int(ScriptWindow::EAction::Rename)); }
 void StudioUI::DeleteScript() { OpenScript(int(ScriptWindow::EAction::Delete)); }
@@ -357,10 +446,12 @@ void StudioUI::UseAsset(const std::string& name, EAssetType type) {
     const bool mesh = scene.active >= 0 && IsMesh(scene.components[size_t(scene.active)].kind);
     if (type == EAssetType::Texture) { if (ApplyTexture(name) && FindPage("TextureWindow")) CloseWindow(); }
     else if (type == EAssetType::Scene) ReadScene(name);
-    else if (type == EAssetType::Model || type == EAssetType::Mesh) PlaceModel(name);
+    else if (type == EAssetType::Model || type == EAssetType::Mesh || type == EAssetType::Prefab) PlaceModel(name);
     else if (type == EAssetType::Sound) UGameplayStatics::PlaySound2D(name);
+    else if (type == EAssetType::Animation || type == EAssetType::AnimationGraph) areas->OpenAnimation(name);
+    else if (FindGraphKind(type)) areas->OpenGraph(name);
     else if (type == EAssetType::Material) {
-        if (!mesh) { Notify("Select a mesh to assign a material", ENotification::Warning); return; }
+        if (!mesh) { areas->OpenMaterial(name); return; }
         scene.Checkpoint();
         if (scene.ApplyMaterial(scene.active, name)) status = "Assigned " + name;
     }
@@ -371,7 +462,7 @@ void StudioUI::PlaceModel(std::string name) {
     scene.Finish(false);
     scene.preview = -1;
     scene.Checkpoint();
-    const auto parts = scene.AddModel(name, scene.camera.target);
+    const auto parts = FAssets::TypeOf(FAssets::Get().Find(name)) == EAssetType::Prefab ? scene.AddPrefab(name, scene.camera.target) : scene.AddModel(name, scene.camera.target);
     if (parts.empty()) { Notify("The model " + name + " cannot be placed. A scene has room for 2048 objects", ENotification::Warning); return; }
     scene.Select(-1, false);
     for (const int i : parts) scene.Select(i, true);
@@ -465,11 +556,194 @@ void StudioUI::SaveMaterialAsAsset() {
     ReloadAssets();
     Notify(name.empty() ? message : "Saved as " + name, name.empty() ? ENotification::Warning : ENotification::Success);
 }
+void StudioUI::SaveMaterialInto(const std::string& target) {
+    std::string message;
+    BeginChange();
+    const auto name = UAssetTools::SaveMaterial(scene, scene.active, target, message);
+    if (name.empty()) { Notify(message, ENotification::Warning); return; }
+    scene.ApplyMaterial(scene.active, name);
+    const int count = scene.UpdateMaterials(name);
+    ReloadAssets();
+    Notify("Saved into " + name + ". " + std::to_string(count) + (count == 1 ? " object follows it" : " objects follow it"), ENotification::Success);
+}
+void StudioUI::EditMaterial() {
+    const auto asset = selectedAsset;
+    Begin();
+    const bool chosen = !asset.empty() && FAssets::TypeOf(asset.u8string()) == EAssetType::Material;
+    areas->OpenMaterial(chosen ? FAssets::NameOf(asset.u8string()) : scene.active >= 0 ? scene.components[size_t(scene.active)].material : std::string());
+}
+void StudioUI::SplitWorld() {
+    Begin();
+    LeaveEditMode();
+    if (level.empty()) { Notify("Save the level first. Its cells get a folder beside it", ENotification::Warning); return; }
+    scene.Checkpoint();
+    const auto problem = scene.SplitIntoCells(level);
+    if (!problem.empty()) { Notify(problem, ENotification::Warning); return; }
+    physicsView |= ShowCells;
+    ReloadAssets();
+    Notify("The level has " + std::to_string(scene.partition.Cells.size()) + " cells now. They are prefabs, so a double click edits one. Save the level to keep them", ENotification::Success);
+    dirty = true;
+}
+void StudioUI::JoinWorld() {
+    Begin();
+    LeaveEditMode();
+    scene.Checkpoint();
+    const auto problem = scene.JoinCells();
+    if (!problem.empty()) Notify(problem, ENotification::Warning); else Notify("All objects are in the level again. The files of the cells stay until you delete them", ENotification::Success);
+    dirty = true;
+}
+void StudioUI::ToggleNavigation() { physicsView ^= ShowNavigation; dirty = true; }
+void StudioUI::OpenPhysicsViews() {
+    Begin();
+    std::vector<FPickerItem> items;
+    for (const auto& [name, bit, tip] : {std::tuple<const char*, uint32_t, const char*>{"Colliders", ShowColliders, "Gray stands, green falls, blue is moved by code, purple is a trigger"}, {"Contacts and forces", ShowContacts, "Arrows point where a contact pushes. Longer ones are stronger"}, {"Speed", ShowVelocity, "Yellow is the movement, purple the rotation"}, {"Middle of the mass", ShowMass, "The point around which a body turns"}, {"Joints", ShowJoints, "Places and axes that connect bodies"}, {"Sleeping bodies", ShowSleeping, "Bodies that rest are dark"}, {"Bones", ShowBones, "Skeletons of characters"}, {"Navigation mesh", ShowNavigation, "Ground on which characters without a player can walk. Every kind of ground has its color"}, {"Paths", ShowPaths, "Ways of characters while the game runs"}, {"Senses", ShowSenses, "Green is seen, red is a target, orange is where a target was last noticed"}, {"Cells of a large world", ShowCells, "Green is loaded, yellow is on its way, gray shows its simple model"}})
+        items.push_back({name, std::to_string(bit), physicsView & bit ? Icon::Check : Icon::Eye, bit < ShowNavigation ? "Show or hide" : bit == ShowCells ? "World" : "Characters without a player", tip});
+    items.push_back({"Everything", "127", Icon::Eye, "All", {}});
+    items.push_back({"Nothing", "0", Icon::Hidden, "All", {}});
+    OpenPicker("Physics debugger", std::move(items), [this](const std::string& bit) { const auto b = uint32_t(std::stoul(bit)); physicsView = b == 0 ? 0 : b == 127 ? physicsView | 127 : physicsView ^ b; dirty = true; });
+}
+void StudioUI::InstanceMaterial() {
+    const auto asset = selectedAsset;
+    Begin();
+    if (asset.empty() || FAssets::TypeOf(asset.u8string()) != EAssetType::Material) { Notify("Right click a material first", ENotification::Warning); return; }
+    std::string message;
+    const auto parent = FAssets::NameOf(asset.u8string()), name = UAssetTools::CreateMaterialInstance(parent, FAssets::Get().Free(parent + " instance"), message);
+    ReloadAssets();
+    Notify(name.empty() ? message : name + " follows " + parent + ". Use it on an object, change values and save into it", name.empty() ? ENotification::Error : ENotification::Success);
+}
+void StudioUI::ParentSelection() {
+    Begin();
+    if (scene.active < 0) { status = "Select objects first, the parent last"; return; }
+    const auto parent = scene.active;
+    int count = 0;
+    scene.Checkpoint();
+    for (int i = 0; i < int(scene.objects.size()); ++i) if (i != parent && scene.objects[size_t(i)].data.selected) count += scene.SetParent(i, parent);
+    status = count ? std::to_string(count) + " objects follow " + scene.names[size_t(parent)] : "Select the children first and the parent last";
+}
+void StudioUI::UnparentSelection() {
+    Begin();
+    int count = 0;
+    scene.Checkpoint();
+    for (int i = 0; i < int(scene.objects.size()); ++i) if (scene.objects[size_t(i)].data.selected && scene.ParentOf(i) >= 0) count += scene.SetParent(i, -1);
+    status = count ? std::to_string(count) + " objects are free" : "The selection has no parent";
+}
+void StudioUI::SelectChildren() {
+    Begin();
+    const int active_ = scene.active;
+    std::vector<int> all;
+    for (int i = 0; i < int(scene.objects.size()); ++i) if (scene.objects[size_t(i)].data.selected) for (const int k : scene.TreeOf(i)) all.push_back(k);
+    for (const int i : all) if (!scene.components[size_t(i)].hidden) scene.objects[size_t(i)].data.selected = 1;
+    if (active_ >= 0) scene.active = active_;
+    scene.dataDirty = true;
+}
+void StudioUI::SavePrefab() {
+    Begin();
+    LeaveEditMode();
+    // The active object is the root. Selected children of selected parents come along by themselves.
+    std::vector<int> roots;
+    if (scene.active >= 0) roots.push_back(scene.active);
+    for (int i = 0; i < int(scene.objects.size()); ++i) if (i != scene.active && scene.objects[size_t(i)].data.selected) roots.push_back(i);
+    if (roots.empty()) { Notify("Select objects first", ENotification::Warning); return; }
+    scene.Checkpoint();
+    const auto folder = ContentFolder();
+    const auto name = FAssets::Get().Free((folder.empty() ? "" : folder + "/") + scene.names[size_t(roots.front())]);
+    const auto problem = scene.SavePrefab(name, roots);
+    ReloadAssets();
+    Notify(problem.empty() ? "Saved the prefab " + name : problem, problem.empty() ? ENotification::Success : ENotification::Error);
+}
+void StudioUI::ApplyPrefab() {
+    Begin();
+    if (scene.active < 0) return;
+    scene.Checkpoint();
+    const auto name = scene.components[size_t(scene.active)].prefab.asset, problem = scene.ApplyToPrefab(scene.active);
+    ReloadAssets();
+    Notify(problem.empty() ? "The prefab " + name + " has the changes now" : problem, problem.empty() ? ENotification::Success : ENotification::Warning);
+}
+void StudioUI::RevertPrefab() { Begin(); if (scene.active < 0) return; scene.Checkpoint(); status = scene.RevertToPrefab(scene.active) ? "The instance is like its prefab again" : "The prefab does not exist"; }
+void StudioUI::UnpackPrefab() { Begin(); if (scene.active < 0) return; scene.Checkpoint(); status = scene.UnpackPrefab(scene.active) ? "The objects are ordinary ones now" : "This object belongs to no prefab"; }
+std::string StudioUI::MoveAsset(const fs::path& file, const std::string& name) {
+    auto& project = FProject::Get();
+    const auto old = FAssets::NameOf(file.u8string());
+    const auto type = FAssets::TypeOf(file.u8string());
+    if (old == name) return {};
+    if (type == EAssetType::Scene || type == EAssetType::Prefab) {
+        for (const auto& doc : documents)
+            if (doc.name == name && doc.prefab == (type == EAssetType::Prefab)) return "That name is already open in another tab";
+    }
+    if (const auto problem = FAssets::Get().Move(old, name); !problem.empty()) return problem;
+    if (type == EAssetType::Scene || type == EAssetType::Prefab) {
+        for (auto& doc : documents)
+            if (doc.name == old && doc.prefab == (type == EAssetType::Prefab)) doc.name = name;
+    }
+    if (type == EAssetType::Scene) {
+        if (level == old) level = name;
+        if (project.Settings.StartLevel == old) {
+            project.Settings.StartLevel = name;
+            if (project.IsOpen() && !project.Save()) Notify("Level moved, but the start level could not be saved", ENotification::Error);
+        }
+    }
+    selectedAsset.clear();
+    ReloadAssets();
+    return {};
+}
+bool StudioUI::DropInFolder(const std::string& file, const fs::path& folder) {
+    const auto source = fs::u8path(file).lexically_normal();
+    const auto content = fs::absolute(fs::u8path(FProject::Get().Content())).lexically_normal().parent_path();
+    const auto inside = [&](const fs::path& dir) {
+        const auto relative = dir.lexically_relative(content);
+        return !relative.empty() && *relative.begin() != ".." && ScriptFiles::Writable(dir);
+    };
+    if (showEngine || !writableFolder || source.parent_path() != assetPath || source.extension() != BPP::AssetExtension ||
+        !inside(source.parent_path()) || !inside(folder)) {
+        Notify("Move project assets only between Content folders", ENotification::Warning);
+        return false;
+    }
+    if (source.parent_path() == folder) return true;
+    const auto name = (folder / source.stem()).lexically_relative(content).generic_u8string();
+    if (const auto problem = MoveAsset(source, name); !problem.empty()) {
+        Notify(problem, ENotification::Warning);
+        return false;
+    }
+    Notify("Moved to Content/" + name, ENotification::Success);
+    return true;
+}
+void StudioUI::RenameAsset() {
+    const auto asset = selectedAsset;
+    Begin();
+    selectedAsset = asset;
+    if (asset.empty() || !writableFolder) { Notify("Right click an asset of the project first", ENotification::Warning); return; }
+    if (auto* page = OpenPage<ScriptWindow>()) { page->Setup(ScriptWindow::EAction::Asset); slate.SetFocus(page->NameBox); }
+}
+void StudioUI::DuplicateAsset() {
+    const auto asset = selectedAsset;
+    Begin();
+    if (asset.empty()) return;
+    const auto name = FAssets::NameOf(asset.u8string()), copy = FAssets::Get().Free(name), problem = FAssets::Get().Duplicate(name, copy);
+    ReloadAssets();
+    Notify(problem.empty() ? "Copied to " + copy : problem, problem.empty() ? ENotification::Success : ENotification::Warning);
+}
+void StudioUI::ShowAssetUses() {
+    const auto asset = selectedAsset;
+    Begin();
+    if (asset.empty()) return;
+    const auto name = FAssets::NameOf(asset.u8string());
+    std::vector<FPickerItem> items;
+    for (const auto& use : FAssets::Get().Referencers(name)) items.push_back({use, use, Icon::File, "Needed by", "This package uses " + name});
+    for (const auto& use : FAssets::Get().Dependencies(name)) items.push_back({use, use, Icon::File, "Needs", FAssets::Get().Find(use).empty() ? "This asset is missing" : name + " uses it"});
+    if (items.empty()) { Notify(name + " needs nothing, and no asset needs it. Scripts can use it by its name", ENotification::Info); return; }
+    OpenPicker("Uses of " + name, std::move(items), [this](const std::string& chosen) {
+        std::string file, part;
+        if (BPP::SplitAssetPath(FAssets::Get().Find(chosen), file, part)) Navigate(fs::absolute(fs::u8path(file)).lexically_normal().parent_path());
+    });
+}
 void StudioUI::TrashAsset() {
     const auto asset = selectedAsset;
     Begin();
     std::error_code error;
-    if (asset.empty() || !writableFolder || !fs::is_regular_file(asset, error)) { Notify("Right click an asset first", ENotification::Warning); return; }
+    if (asset.empty() || asset.parent_path() != assetPath || !ScriptFiles::Writable(assetPath) || !fs::exists(asset, error)) {
+        Notify("Right click a project file or folder first", ENotification::Warning);
+        return;
+    }
     const auto trash = fs::u8path(FProject::Get().Trash()) / (asset.stem().wstring() + L"-" + std::to_wstring(GetTickCount64()));
     fs::create_directories(trash, error);
     fs::rename(asset, trash / asset.filename(), error);

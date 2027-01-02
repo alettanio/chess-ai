@@ -6,6 +6,8 @@
  *   --smoke-test                                  draws 110 frames and ends
  */
 #include "Runtime/FrameLoop.hpp"
+#include "Runtime/CrashReport.hpp"
+#include "Engine/Renderer/VulkanErrors.hpp"
 #include "Core/Project.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/Profiler.hpp"
@@ -16,6 +18,7 @@
 #include "Slate/Application.hpp"
 #include "Slate/Notifications.hpp"
 #include <commctrl.h>
+#include <charconv>
 #include <filesystem>
 #include <stdexcept>
 namespace fs = std::filesystem;
@@ -29,19 +32,26 @@ LRESULT CALLBACK FrameProcedure(HWND window, UINT message, WPARAM first, LPARAM 
 
 class GameHost final : public FFrameHost {
 public:
-    GameHost(BppEngine& e, BPP::SceneEditor::Scene& s) : FFrameHost(e, s), slate(BPP::Viewport::Get(), e.window) {
+    GameHost(BppEngine& e, BPP::SceneEditor::Scene& s, bool playInOwnWindow) : FFrameHost(e, s), slate(BPP::Viewport::Get(), e.window) {
         FSettingBuilder rows(settings);
         MapGameCamera(rows, scene);
         MapGameImage(rows, engine, look);
         MapGamePhysics(rows, scene);
         MapGameFrameRate(rows, engine, look);
         settings.Load(FProject::Get().Config("Game.json"));
+        if (playInOwnWindow) look.Ambient = 0;
         slate.OnUnhandledKey = [this](const BPP::FKeyEvent& event) { return HandleKey(event); };
         input.BindMouseButton(EKeys::LeftMouseButton, IE_Pressed, [this](int32_t x, int32_t y) { if (!slate.OnMouseDown({float(x), float(y)}) && game.World()) game.World()->MousePressed(); dirty = true; });
         input.BindMouseButton(EKeys::LeftMouseButton, IE_Released, [this](int32_t x, int32_t y) { slate.OnMouseUp({float(x), float(y)}); });
         input.BindMouseMove([this](int32_t x, int32_t y) { slate.OnMouseMove({float(x), float(y)}); });
         input.BindMouseWheel([this](int32_t delta) { const auto [x, y] = GetMousePosition(); slate.OnMouseWheel({float(x), float(y)}, float(delta) / 120); });
-        game.LoadLevel = [this](const std::string& name) { return scene.Load(name); };
+        game.LoadLevel = [this, playInOwnWindow](const std::string& name) {
+            if (!scene.Load(name)) return false;
+            // Drop the editor's fallback sun before BeginPlay. Explicit sun and lamp
+            // settings, including later calls to SetSun, still belong to the game.
+            if (playInOwnWindow && !scene.environment.sunAlways) scene.environment.sunPower = 0;
+            return true;
+        };
         game.Notify = [](const std::string& text, BPP::Slate::ENotification kind) { if (kind == BPP::Slate::ENotification::Error) LOG_ERR(text); else LOG_OUT(text, true); };
         game.OnEnded = [this](const std::string& failure) {
             if (!failure.empty()) { LOG_ERR(failure); failed = true; if (!quiet) MessageBoxW(engine.window, fs::u8path(failure).c_str(), L"The game stopped", MB_ICONERROR); }
@@ -63,7 +73,7 @@ public:
     }
     bool GameHasKeys() const override { return GetForegroundWindow() == engine.window && !slate.WantsKeyboard(); }
     void ReloadInterface() override { BPP::InitHudFolder({}); }
-    bool TestFrame(int number) override { if (number == 60 && (!game.IsRunning() || scene.objects.empty())) failed = true; return number < 110; }
+    bool TestFrame(int number) override { if (number == 60 && (!game.IsRunning() || (scene.objects.empty() && engine.objectscount))) failed = true; return number < 110; }
 
     void SetFullscreen(bool on) {
         fullscreen = on;
@@ -103,17 +113,25 @@ int Fail(const std::string& text, bool quiet) {
 
 int main() {
     std::string file, level;
+    int preview = -1;
     bool smokeTest = false;
     const auto arguments = ProgramArguments();
     for (size_t i = 0; i < arguments.size(); ++i) {
         if (arguments[i] == "--smoke-test") smokeTest = true;
         else if (arguments[i] == "--level" && i + 1 < arguments.size()) level = arguments[++i];
+        else if (arguments[i] == "--camera-index" && i + 1 < arguments.size()) {
+            const auto& value = arguments[++i];
+            const auto end = value.data() + value.size();
+            const auto result = std::from_chars(value.data(), end, preview);
+            if (result.ec != std::errc{} || result.ptr != end) preview = -1;
+        }
         else file = fs::absolute(fs::u8path(arguments[i])).u8string();
     }
     EnterProgramFolder();
     Nwxinit();
     NwxSetWorkers(std::min(4u, NwxWorkerLimit()));
-    LOG_INITLOGGER(file.empty() ? "game.log" : "bpp-game.log");
+    LOG_INITLOGGER("latest.log");
+    InstallCrashReport("BPP game");
     auto& project = FProject::Get();
     if (std::string error; !project.Open(file.empty() ? "." : file, error)) return Fail(error, smokeTest);
 
@@ -122,7 +140,6 @@ int main() {
     if (!engine.window) { NwxDestroy(); return 1; }
     SetWindowSubclass(engine.window, FrameProcedure, 1, 0);
     BPP::SceneEditor::Scene scene;
-    scene.Initialize(UINT32_MAX);
     engine.objectscount = uint32_t(scene.objects.size());
     BPP::InitHudFolder({});
     bool initialized = false, failed = false;
@@ -133,13 +150,17 @@ int main() {
         initialized = true;
         LoadDefaultTexture(engine, scene);
         {
-            GameHost host(engine, scene);
+            // Studio passes its temporary level with --level. Packaged games use their own settings.
+            GameHost host(engine, scene, !level.empty() && !project.IsPackaged());
             host.quiet = smokeTest;
             host.SetFullscreen(project.Settings.bFullscreen && !smokeTest);
             if (level.empty()) level = project.Settings.StartLevel;
-            if (!scene.Load(level)) throw std::runtime_error("The level " + level + " is missing or damaged");
+            if (!host.game.LoadLevel(level)) throw std::runtime_error("The level " + level + " is missing or damaged");
+            if (preview >= 0 && size_t(preview) < scene.components.size() &&
+                scene.components[preview].kind == BPP::SceneEditor::Primitive::Camera) scene.preview = preview;
             for (auto& object : scene.objects) object.data.selected = 0;
             host.game.Open(false);
+            if (!host.game.Problem().empty()) throw std::runtime_error(host.game.Problem());
             host.game.Play();
             RunFrames(engine, hud, scene, host, smokeTest);
             failed = host.failed;
@@ -148,6 +169,9 @@ int main() {
         BPP::DestroyHud();
         engine.cleanup();
     } catch (const std::exception& e) {
+        WriteCrashReport(e.what());
+        FTaskGraph::Shutdown();
+        if (!smokeTest && dynamic_cast<const FDeviceLost*>(&e)) RestartProgram();
         if (initialized) { vkDeviceWaitIdle(engine.device); engine.cleanup(); } else NwxDestroyWindow(engine.window);
         Fail(e.what(), smokeTest);
         NwxDestroy();

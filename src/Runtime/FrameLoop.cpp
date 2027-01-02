@@ -5,14 +5,21 @@
 #include "Runtime/FrameLoop.hpp"
 #include "AssetTools/AssetTools.hpp"
 #include "Core/Project.hpp"
+#include "Gameplay/AI.hpp"
+#include "Gameplay/WorldPartition.hpp"
+#include "SceneEditor/Bodies.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Core/Systems/FileWatcher.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Core/Systems/TaskGraph.hpp"
 #include "Core/Systems/Timers.hpp"
+#include "Engine/Materials/MaterialLibrary.hpp"
 #include "Engine/Assets/Assets.hpp"
 #include "PWidget/Pannels.hpp"
 #include "Slate/Notifications.hpp"
+#include "Core/MessageBus.hpp"
+#include "Engine/Renderer/VulkanErrors.hpp"
+#include "Runtime/CrashReport.hpp"
 #include <shellapi.h>
 #include <algorithm>
 #include <cstring>
@@ -22,6 +29,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+using namespace BPP::SceneEditor;
 
 namespace {
 constexpr uint32_t kFramesInFlight = 3;
@@ -58,7 +66,8 @@ public:
         const bool changed=std::memcmp(&view,&seen,sizeof view)!=0;
         std::memcpy(static_cast<void*>(&seen),&view,sizeof view);
         // Pages with an own frame rate count frames. Textures, levels of detail and hidden objects need some frames to settle.
-        if(pending||changed||scene.playing||ui.game.IsRunning()||engine.nextHudRefresh!=UINT64_MAX)left=16;
+        const bool moving=scene.posesMoved||engine.isCompilingMaterials()||(engine.objbuffers.graphs||engine.preview.active)&&FMaterialLibrary::Get().IsAnimated();
+        if(pending||changed||moving||scene.playing||ui.game.IsRunning()||engine.nextHudRefresh!=UINT64_MAX)left=16;
         if(left>0){--left;return false;}
         Pause(8);
         return true;
@@ -73,7 +82,7 @@ private:
     static bool InFront(){DWORD process=0;GetWindowThreadProcessId(GetForegroundWindow(),&process);return process==GetCurrentProcessId();}
 };
 
-void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEditor::Scene& scene, const FFrameHost& ui, CullingView& culling) {
+void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEditor::Scene& scene, const FFrameHost& ui, CullingView& culling, float seconds) {
     auto& planes = culling.planes;
     UniformBufferObject ubo{};
     ubo.view = scene.View();
@@ -85,17 +94,14 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEdit
         const auto& data=scene.objects[i].data;
         if(scene.components[i].kind==BPP::SceneEditor::Primitive::Camera&&glm::length(data.position-scene.camera.Position())<data.radius*1.2f)ubo.sceneInfo.z=int(i)+1;
     }
-    for(size_t i=0;i<scene.components.size() && ubo.sceneInfo.x<8;++i){
-        const auto& c=scene.components[i];
-        if(c.hidden||c.kind!=BPP::SceneEditor::Primitive::Light)continue;
-        int n=ubo.sceneInfo.x++;
-        ubo.lightPositionRange[n]={scene.objects[i].data.position,c.range};
-        ubo.lightColorPower[n]={c.color,c.power};
-    }
+    scene.CollectLights(glm::vec3(glm::inverse(ubo.view)[3]),engine.lamps,engine.probes,engine.post);
     const auto& e=scene.environment;
+    engine.skyPicture=e.picture.empty()?UINT32_MAX:FAssets::Get().Texture(e.picture);
+    engine.skyTurn=e.pictureTurn;
+    engine.frameSeconds=seconds;
     ubo.sunDirection=glm::vec4(e.ToSun(),e.sunPower);
     ubo.sunColor=glm::vec4(e.sunColor,e.sunAlways?0.f:1.f);
-    ubo.skyTop=glm::vec4(e.skyTop,e.sky?1.f:0.f);
+    ubo.skyTop=glm::vec4(e.skyTop,e.sky||engine.skyPicture!=UINT32_MAX?1.f:0.f);
     ubo.skyHorizon=glm::vec4(e.horizon,e.sunSize);
     ubo.skyGround=glm::vec4(e.ground,0);
     ubo.fogColor=glm::vec4(e.fogColor,e.fog);
@@ -133,6 +139,7 @@ void updateUniformBuffer(uint32_t frame, BppEngine& engine, const BPP::SceneEdit
 }
 
 void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& scene, FFrameHost& ui, bool smokeTest) {
+    const FScriptWatch watch;
     bool shadersChanged=false,hudChanged=false;
     const auto hudFile=[&](const std::string& path){hudChanged|=path.size()>4&&path.compare(path.size()-4,4,".hud")==0;};
     FFileWatcher hudFiles("Engine/assets/hud",hudFile,false),projectFiles(FProject::Get().Content(),hudFile);
@@ -149,10 +156,18 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
     FrameSaver saver;
     float accumulator=0;
     auto previousTick=std::chrono::steady_clock::now();
-    while (engine.flags != Event::WindowClose && !windowshuldclose) {
+    const auto ends = [&] {
+        if (engine.flags != Event::WindowClose && !windowshuldclose) return false;
+        if (smokeTest || ui.MayClose()) return true;
+        engine.flags.Clear(Event::WindowClose);
+        windowshuldclose = 0;
+        return false;
+    };
+    while (!ends()) {
         FProfiler::Get().BeginFrame();
         NwxPollEvents();
-        if (engine.flags == Event::WindowClose || windowshuldclose) break;
+        GlobalMessages().Flush();
+        if (ends()) break;
         if (minimalized) { Sleep(16); continue; }
         if (engine.flags == Event::WindowResize || engine.flags == Event::WindowSize || engine.flags == Event::WindowExitResize) {
             uint32_t width{}, height{}; GetWindowSize(engine.window, &width, &height);
@@ -180,7 +195,7 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
             shadersChanged=false;
             if(*CVarHotReload){
                 if(engine.reloadShaders())BPP::Slate::FNotificationManager::Get().Add("Shaders reloaded",BPP::Slate::ENotification::Success);
-                else BPP::Slate::FNotificationManager::Get().Add("A shader has an error. See bpp-engine.log",BPP::Slate::ENotification::Error);
+                else BPP::Slate::FNotificationManager::Get().Add("A shader has an error. See latest.log",BPP::Slate::ENotification::Error);
             }
         }
         if(hudChanged){
@@ -209,8 +224,22 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
                 accumulator-=step;
             }
         }else accumulator=0;
+        // During a game the actors carry their children.
+        if(!game.IsRunning())scene.UpdateHierarchy();
+        {
+            const float aspect=float(std::max(1u,engine.editorViewport.extent.width))/float(std::max(1u,engine.editorViewport.extent.height));
+            BPP::SceneEditor::Scene::FAnimationView view;
+            const auto toWorld=glm::inverse(scene.View());
+            view.camera=glm::vec3(toWorld[3]);
+            view.projection=scene.Projection(aspect)*scene.View();
+            view.known=true;
+            scene.UpdateAnimations(scene.playing?dt:real,view);
+            if(game.IsRunning())game.AfterAnimations();
+        }
         if(FProfiler::Get().IsEnabled()){
             auto& profiler=FProfiler::Get();
+            profiler.SetCounter("Characters",scene.animationStats.characters);
+            profiler.SetCounter("Characters moved in this frame",scene.animationStats.updated);
             const auto& drawn=engine.sceneStats;
             for(int pass=0;pass<FGpuProfiler::Count;++pass)profiler.SetCounter(FGpuProfiler::Name(FGpuProfiler::Pass(pass)),engine.gpuProfiler.Milliseconds(FGpuProfiler::Pass(pass)));
             profiler.SetCounter("Visible objects",drawn.visible);
@@ -225,40 +254,62 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
             profiler.SetCounter("Awake bodies",physics.awake);
             profiler.SetCounter("Contacts",physics.contacts);
         }
+        // Parts of landscapes and their plants.
+        bool valuesChanged=false;
+        switch(scene.UpdateExtras(engine.extras)){
+            case BPP::SceneEditor::Scene::EExtras::Meshes:scene.geometryDirty=true;break;
+            case BPP::SceneEditor::Scene::EExtras::Values:valuesChanged=true;break;
+            default:break;
+        }
         // Levels of detail of large meshes are prepared in the background and appear when they are ready.
         if(engine.meshesReady())scene.geometryDirty=true;
         if(scene.movedMesh>=0){
             const auto moved=size_t(std::exchange(scene.movedMesh,-1));
             if(!scene.geometryDirty&&(moved>=scene.objects.size()||!engine.updateMesh(uint32_t(moved),scene.objects[moved].vertices)))scene.geometryDirty=true;
         }
+        for(const int moved:std::exchange(scene.softMeshes,{}))
+            if(!scene.geometryDirty&&(size_t(moved)>=scene.objects.size()||!engine.updateMesh(uint32_t(moved),scene.objects[size_t(moved)].vertices)))scene.geometryDirty=true;
         // Other distances for levels of detail need no new meshes.
         const bool lodChanged=std::exchange(scene.lodDirty,false);
         if(lodChanged&&!scene.geometryDirty&&!engine.updateLodSettings(scene.objects))scene.geometryDirty=true;
         // Skipped frames are not counted, because the graphics card has not finished anything in them.
-        if(!smokeTest&&saver.Rest(engine,scene,ui,lodChanged||scene.geometryDirty||scene.dataDirty||ui.dirty)){--engine.frameCounter;continue;}
+        if(valuesChanged&&!scene.geometryDirty)engine.updateExtras();
+        if(!smokeTest&&saver.Rest(engine,scene,ui,lodChanged||valuesChanged||scene.LandscapesBusy()||scene.geometryDirty||scene.dataDirty||ui.dirty)){--engine.frameCounter;continue;}
+        // Camera meshes are editor helpers. Cull them from both color and shadow passes,
+        // including cameras spawned during play, without clearing the active view target.
+        if (!game.EditorView && scene.HasPlayState() && (scene.geometryDirty || scene.dataDirty)) {
+            for (size_t i = 0; i < scene.components.size(); ++i) {
+                if (scene.components[i].kind != BPP::SceneEditor::Primitive::Camera) continue;
+                auto& data = scene.objects[i].data;
+                data.radius = -std::abs(data.radius);
+                data.selected = 0;
+            }
+        }
         if (scene.geometryDirty) {
             BPP_PROFILE_SCOPE("Rebuild scene");
             ui.Refresh(); engine.rebuildScene(scene.objects,hud);
+            scene.SendPoses(engine,true);
             scene.geometryDirty=scene.dataDirty=ui.dirty=false;
         } else {
             if(scene.dataDirty){engine.updateObjects(scene.objects);scene.dataDirty=false;ui.dirty=true;}
             if(ui.dirty){BPP_PROFILE_SCOPE("Build interface");ui.Refresh();engine.updateHud(hud);ui.dirty=false;}
         }
-        {BPP_PROFILE_SCOPE("Wait for GPU");vkWaitForFences(engine.device, 1, &engine.inFlightFences[frame], VK_TRUE, UINT64_MAX);}
+        scene.SendPoses(engine,false);
+        {BPP_PROFILE_SCOPE("Wait for GPU");CheckVulkan(vkWaitForFences(engine.device, 1, &engine.inFlightFences[frame], VK_TRUE, UINT64_MAX),"The last frame could not be finished");}
         uint32_t imageIndex{};
         const VkResult acquired = vkAcquireNextImageKHR(engine.device, engine.swapChain, UINT64_MAX,
             engine.imageAvailableSemaphores[frame], VK_NULL_HANDLE, &imageIndex);
         if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {engine.flags.Set(Event::WindowResize); continue; }
-        if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) break;
+        CheckVulkan(acquired, "The next frame could not begin");
         if (imageFences[imageIndex] != VK_NULL_HANDLE)
-            vkWaitForFences(engine.device, 1, &imageFences[imageIndex], VK_TRUE, UINT64_MAX);
+            CheckVulkan(vkWaitForFences(engine.device, 1, &imageFences[imageIndex], VK_TRUE, UINT64_MAX), "An earlier frame could not be finished");
         imageFences[imageIndex] = engine.inFlightFences[frame];
         vkResetFences(engine.device, 1, &engine.inFlightFences[frame]);
         
         ui.UpdateOverlay();
         BPP_PROFILE_SCOPE("Record and submit");
         CullingView culling;
-        updateUniformBuffer(frame, engine, scene, ui, culling);
+        updateUniformBuffer(frame, engine, scene, ui, culling, real);
 
         // Record the graphics commands for the acquired swapchain image this frame.
         VkCommandBuffer gfxCmd = engine.commandBuffers[imageIndex];
@@ -277,9 +328,7 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
         submit.signalSemaphoreCount = 1; 
         submit.pSignalSemaphores = &engine.renderFinishedSemaphores[imageIndex];
         
-        if (vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]) != VK_SUCCESS) {
-            throw std::runtime_error("Could not submit frame");
-        }
+        CheckVulkan(vkQueueSubmit(engine.graphicsQueue, 1, &submit, engine.inFlightFences[frame]), "The frame could not be drawn");
 
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount = 1; 
@@ -290,7 +339,7 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
         
         const VkResult shown = vkQueuePresentKHR(engine.presentQueue, &present);
         if (shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR) engine.flags.Set(Event::WindowResize);
-        else if (shown != VK_SUCCESS) LOG_ERR("could not present frame file main.cpp");
+        else CheckVulkan(shown, "The frame could not be shown");
         
         if(shown==VK_SUCCESS||shown==VK_SUBOPTIMAL_KHR){
             ui.FramePresented();
@@ -305,11 +354,32 @@ void RunFrames(BppEngine& engine, BPP::HudDraw& hud, BPP::SceneEditor::Scene& sc
 void FFrameHost::UpdateOverlay() {
     auto& overlay = engine.overlay;
     const auto* world = game.World();
-    if (!world) { overlay.Clear(); return; }
+    tools.clear();
+    ToolShapes(tools);
+    const bool moved = tools.size() != shownTools.size() || (!tools.empty() && std::memcmp(tools.data(), shownTools.data(), tools.size() * sizeof(OverlayShape)));
+    if (moved) shownTools = tools;
+    if (!world && !physicsView && tools.empty()) { overlay.Clear(); return; }
     // Lines and boxes drawn by scripts for tests.
-    if (shapeRevision != world->ShapeRevision()) {
+    if (physicsView || moved || (!world && overlay.shapes.empty())) {
+        overlay.shapes.clear();
+        if (world) world->CollectShapes(overlay.shapes);
+        if (physicsView & (ShowNavigation | ShowPaths | ShowSenses)) {
+            if (auto* ai = world ? UAISystem::Get() : nullptr) { ai->GetMesh(); ai->DebugShapes(physicsView, overlay.shapes); }
+            // Without a game nobody else keeps the mesh up to date.
+            else if (physicsView & ShowNavigation) scene.UpdateNavigation(1.f / 60);
+        }
+        if (physicsView & ShowCells && world) if (const auto* cells = UWorldPartition::Get()) cells->DebugShapes(overlay.shapes);
+        if (physicsView) scene.PhysicsShapes(physicsView, overlay.shapes);
+        overlay.shapes.insert(overlay.shapes.end(), tools.begin(), tools.end());
+        overlay.Changed();
+        shapeRevision = world && !physicsView ? world->ShapeRevision() : 0;
+    } else if (!world) {
+        // Nothing has changed.
+    } else if (shapeRevision != world->ShapeRevision()) {
         shapeRevision = world->ShapeRevision();
+        overlay.shapes.clear();
         world->CollectShapes(overlay.shapes);
+        overlay.shapes.insert(overlay.shapes.end(), tools.begin(), tools.end());
         overlay.Changed();
     }
     const auto size = engine.editorViewport.extent;

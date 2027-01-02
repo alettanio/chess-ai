@@ -69,12 +69,18 @@ Widget* FSlateApplication::Hit(const SLayer& layer, size_t index, FVector2D posi
     for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) if (auto* hit = Hit(layer, *child, position)) return hit;
     return widget->VisibilityState == Visibility::Visible && widget->IsInteractive() && node.geometry.Contains(position) && Accepts(layer, node) ? widget : nullptr;
 }
-Widget* FSlateApplication::WidgetAt(FVector2D position) const {
+Widget* FSlateApplication::Find(FVector2D position) const {
     const auto& layers = viewport.Draw().slateLayers;
     for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer)
         for (auto root = (*layer)->roots.rbegin(); root != (*layer)->roots.rend(); ++root)
             if (auto* hit = Hit(**layer, *root, position)) return hit;
     return nullptr;
+}
+namespace { FVector2D Units(FVector2D pixels) { const float s = InterfaceScale(); return {pixels.X / s, pixels.Y / s}; } }
+Widget* FSlateApplication::WidgetAt(FVector2D pixels) const { return Find(Units(pixels)); }
+bool FSlateApplication::IsInside(const Widget* widget, const Widget* page) const {
+    for (auto* at = const_cast<Widget*>(widget); at; at = Parent(at)) if (at == page) return true;
+    return false;
 }
 FRect FSlateApplication::GeometryOf(const Widget* widget) const {
     const auto* node = Node(const_cast<Widget*>(widget));
@@ -194,6 +200,7 @@ bool FSlateApplication::PopupKey(const FKeyEvent& event) {
 
 // ---- Mouse -----------------------------------------------------------------
 bool FSlateApplication::OnMouseDown(FVector2D position, int button) {
+    position = Units(position);
     Synchronize();
     mouse = position;
     toolTip = false;
@@ -217,7 +224,7 @@ bool FSlateApplication::OnMouseDown(FVector2D position, int button) {
         return true;
     }
     if (captured) return true;
-    auto* target = WidgetAt(position);
+    auto* target = Find(position);
     if (!target) { ClearFocus(); return false; }
     repaint = true;
     for (auto* widget = target; widget; widget = Parent(widget)) {
@@ -235,6 +242,7 @@ bool FSlateApplication::OnMouseDown(FVector2D position, int button) {
     return button == 0;
 }
 bool FSlateApplication::OnMouseUp(FVector2D position, int button) {
+    position = Units(position);
     Synchronize();
     mouse = position;
     if (dragging) { FinishDrag(true); return true; }
@@ -247,10 +255,11 @@ bool FSlateApplication::OnMouseUp(FVector2D position, int button) {
     ReleaseMouse();
     if (node) widget->OnMouseButtonUp(PointerFor(*node, position, button));
     Synchronize();
-    SetHovered(WidgetAt(position));
+    SetHovered(Find(position));
     return true;
 }
 bool FSlateApplication::OnMouseMove(FVector2D position) {
+    position = Units(position);
     Synchronize();
     mouse = position;
     if (dragSource && !dragging && std::abs(position.X - dragStart.X) + std::abs(position.Y - dragStart.Y) > 6) {
@@ -264,7 +273,7 @@ bool FSlateApplication::OnMouseMove(FVector2D position) {
     if (dragging) {
         repaint = true;
         Widget* accepted = nullptr;
-        for (auto* widget = WidgetAt(position); widget && !accepted; widget = Parent(widget))
+        for (auto* widget = Find(position); widget && !accepted; widget = Parent(widget))
             if (const auto* node = Node(widget); node && widget->OnDragOver(operation, PointerFor(*node, position, 0))) accepted = widget;
         if (dropTarget && dropTarget != accepted) dropTarget->OnDragLeave();
         dropTarget = accepted;
@@ -278,7 +287,7 @@ bool FSlateApplication::OnMouseMove(FVector2D position) {
         SetHovered(nullptr);
         return true;
     }
-    auto* target = captured ? captured : WidgetAt(position);
+    auto* target = captured ? captured : Find(position);
     SetHovered(target);
     if (!target) return false;
     if (!captured && std::abs(position.X - clickPosition.X) + std::abs(position.Y - clickPosition.Y) > 2) hoverTime = toolTip ? hoverTime : AnimationTime();
@@ -296,6 +305,7 @@ bool FSlateApplication::OnMouseMove(FVector2D position) {
     return true;
 }
 bool FSlateApplication::OnMouseWheel(FVector2D position, float notches) {
+    position = Units(position);
     Synchronize();
     Widget* owner;
     bool inside;
@@ -305,7 +315,7 @@ bool FSlateApplication::OnMouseWheel(FVector2D position, float notches) {
         if (inside) { owner->PopupScroll = std::max(0.0f, owner->PopupScroll - notches * owner->PopupItemHeight() * 3); repaint = true; }
         return true;
     }
-    auto* target = WidgetAt(position);
+    auto* target = Find(position);
     for (auto* widget = target; widget; widget = Parent(widget)) {
         const auto* node = Node(widget);
         if (!node || !widget->bIsEnabled) continue;
@@ -321,7 +331,10 @@ void FSlateApplication::FinishDrag(bool drop) {
     dragSource = nullptr;
     ReleaseMouse();
     repaint = true;
-    if (!target) return;
+    if (!target) {
+        if (drop && OnDropOutside) { const auto dropped = std::exchange(operation, {}); OnDropOutside(dropped, {mouse.X * InterfaceScale(), mouse.Y * InterfaceScale()}); Synchronize(); }
+        return;
+    }
     if (const auto* node = Node(target); drop && node) target->OnDrop(operation, PointerFor(*node, mouse, 0));
     else target->OnDragLeave();
     Synchronize();

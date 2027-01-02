@@ -85,13 +85,13 @@ void Special() {
     CHECK(Cook(plane, {0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0}).lodCount == 1);
     FShape fan;
     fan.vertices = {{{0, 0, 0}, n, {}}, {{0, 1, 0}, n, {}}};
-    for (int i = 0; i < 80; ++i) { fan.vertices.push_back({{std::cos(i * .07f), .5f, std::sin(i * .07f)}, n, {}}); for (const int k : {0, 1, i + 2}) fan.indices.push_back(uint16_t(k)); }
+    for (int i = 0; i < 80; ++i) { fan.vertices.push_back({{std::cos(i * .07f), .5f, std::sin(i * .07f)}, n, {}}); for (const int k : {0, 1, i + 2}) fan.indices.push_back(uint32_t(k)); }
     const auto cooked = Cook(fan.vertices, fan.indices);
     CHECK(cooked.lodCount >= 1 && cooked.lods[0].indexCount == fan.indices.size());
     // Separate triangles, as some files store them, are joined before they are simplified.
     const auto torus = Torus(24, 48);
     FShape soup;
-    for (const auto i : torus.indices) { soup.indices.push_back(uint16_t(soup.vertices.size())); soup.vertices.push_back(torus.vertices[i]); }
+    for (const auto i : torus.indices) { soup.indices.push_back(uint32_t(soup.vertices.size())); soup.vertices.push_back(torus.vertices[i]); }
     const auto joined = Cook(soup.vertices, soup.indices);
     CHECK(joined.lodCount >= 5 && joined.lods[1].indexCount < joined.lods[0].indexCount * .6f);
     CHECK_NEAR(TextureDensity(HardCube(4).vertices, HardCube(4).indices), 1, .01);

@@ -7,6 +7,7 @@
  *     GetWorld()->SpawnModel(Name, {0, 0, 0});
  *     UAssetTools::Export(Name, "C:/Models/Car.glb", Error);
  */
+#include "Engine/Materials/MaterialGraph.hpp"
 #include "AssetTools/ModelData.hpp"
 #include "SceneEditor/SceneEditor.hpp"
 
@@ -28,6 +29,12 @@ struct BPP_ASSET_TOOLS UAssetTools {
     static std::string SaveObjects(const BPP::SceneEditor::Scene& scene, std::vector<int> objects, const std::string& name, std::string& message);
     /** @brief Save the color, shine and texture of an object as a material. */
     static std::string SaveMaterial(const BPP::SceneEditor::Scene& scene, int object, const std::string& name, std::string& message);
+    /** @brief A material that follows another one. Values that are changed and saved later belong to it alone. Returns the name or an empty text. */
+    static std::string CreateMaterialInstance(const std::string& parent, const std::string& name, std::string& message);
+    /** @brief Write the nodes of a material or a material function. Other values of an existing asset stay. */
+    static bool SaveMaterialGraph(const std::string& name, const FMaterialGraph& graph, std::string& message);
+    /** @brief Write the parameters of a material made of nodes. An instance only stores those that differ from its parent. */
+    static bool SaveMaterialParameters(const std::string& name, const FJson& parameters, std::string& message);
     /** @brief Write .bc7, .wav and .scene files of older versions as packages. The old files move to the trash of the project. Returns their number. */
     static int ConvertOldFiles(std::string& message);
 

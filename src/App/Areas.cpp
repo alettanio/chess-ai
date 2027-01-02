@@ -8,6 +8,10 @@
 #include "App/UI/Icons.hpp"
 #include "App/UI/MainHud.hpp"
 #include "App/UI/TextPanel.hpp"
+#include "App/UI/AnimationPanel.hpp"
+#include "App/UI/GraphPanel.hpp"
+#include "App/UI/MaterialPanel.hpp"
+#include "Slate/Painter.hpp"
 #include <algorithm>
 using namespace BPP;
 using BPP::Slate::ENotification;
@@ -21,7 +25,7 @@ bool SideOf(const std::string& name, EAreaSide& side) {
     return false;
 }
 bool Inside(const FRect& r, FVector2D p) { return p.X >= r.X && p.Y >= r.Y && p.X < r.X + r.Width && p.Y < r.Y + r.Height; }
-FVector2D Mouse() { const auto [x, y] = GetMousePosition(); return {float(x), float(y)}; }
+FVector2D Mouse() { const auto [x, y] = GetMousePosition(); const float s = Slate::InterfaceScale(); return {float(x) / s, float(y) / s}; }
 }
 
 AreaManager::AreaManager(StudioUI& ui, bool saved) : studio(ui), persistent(saved), canvas(std::make_unique<AreaCanvas>()), preview(std::make_unique<AreaPreview>()) {
@@ -32,7 +36,7 @@ AreaManager::AreaManager(StudioUI& ui, bool saved) : studio(ui), persistent(save
         std::filesystem::rename(LayoutFile, std::string(LayoutFile) + ".damaged", ignored);
     }
 }
-AreaManager::~AreaManager() { Save(); Detach(); TextPanel::KeepUnsaved(); }
+AreaManager::~AreaManager() { Save(); Detach(); TextPanel::KeepUnsaved(); MaterialPanel::KeepUnsaved(); AnimationPanel::KeepUnsaved(); GraphPanel::KeepUnsaved(); }
 void AreaManager::Save() {
     if (persistent && changed && !layout.Save(LayoutFile)) LOG_ERR("Engine/Config/Layout.json could not be written");
     changed = false;
@@ -133,10 +137,16 @@ FRect AreaManager::LimitFloating(FRect r, const std::string& editor) const {
     r.Y = std::clamp(std::round(r.Y), 0.f, std::max(0.f, region.Height - r.Height));
     return r;
 }
+FVector2D AreaManager::NeededSize() const {
+    const auto least = Current().Maximized ? FVector2D(0, 0) : Current().Tree.MinSize();
+    return {least.X, least.Y + EditorHud::TopHeight + EditorHud::StatusHeight};
+}
 void AreaManager::Arrange() {
     using namespace EditorHud;
-    const auto size = studio.engine.swapChainExtent;
-    region = {0, float(TopHeight), float(size.width), std::max(0.f, float(size.height) - TopHeight - StatusHeight)};
+    studio.UpdateScale();
+    const float scale = Slate::InterfaceScale();
+    const auto size = studio.UiSize();
+    region = {0, float(TopHeight), size.X, std::max(0.f, size.Y - TopHeight - StatusHeight)};
     auto& workspace = Current();
     if (workspace.Maximized && EditorOf(workspace.Maximized).empty()) { workspace.Maximized = 0; rebuild = true; }
     workspace.Tree.Arrange(region);
@@ -146,8 +156,15 @@ void AreaManager::Arrange() {
     else if (const int id = workspace.Tree.FindEditor(ViewportEditor)) scene = body(workspace.Tree.Get(id).Rect);
     // The renderer always needs a view. Without one it draws a single pixel behind the areas.
     auto& view = studio.engine.editorViewport;
-    if (scene.Width >= 1 && scene.Height >= 1) view = {{int32_t(scene.X), int32_t(scene.Y)}, {uint32_t(scene.Width), uint32_t(scene.Height)}};
-    else { scene = {}; view = {{0, int32_t(std::min<uint32_t>(TopHeight, size.height ? size.height - 1 : 0))}, {1, 1}}; }
+    whole = scene;
+    // The picture of the scene has whole pixels, also while the interface around it is smaller or larger.
+    const float left = std::round(scene.X * scale), top = std::round(scene.Y * scale);
+    const auto pixels = studio.FitView({left, top, std::round((scene.X + scene.Width) * scale) - left, std::round((scene.Y + scene.Height) * scale) - top});
+    const auto window = studio.engine.swapChainExtent;
+    if (pixels.Width >= 1 && pixels.Height >= 1) {
+        view = {{int32_t(pixels.X), int32_t(pixels.Y)}, {uint32_t(pixels.Width), uint32_t(pixels.Height)}};
+        scene = {pixels.X / scale, pixels.Y / scale, pixels.Width / scale, pixels.Height / scale};
+    } else { scene = {}; view = {{0, int32_t(std::min<uint32_t>(TopHeight, window.height ? window.height - 1 : 0))}, {1, 1}}; }
     studio.dirty = true;
     // Places exist only for widgets that are on the canvas. After a change of the structure Rebuild() calls this function again.
     if (rebuild || !main) return;
@@ -261,7 +278,7 @@ void AreaManager::ShowEditor(const std::string& name) {
         const int view = workspace.Tree.FindEditor(ViewportEditor), beside = view ? view : workspace.Tree.Largest();
         const bool below = editor == "Content" || editor == "Console";
         const auto known = dockSizes.find(editor);
-        const float wanted = known != dockSizes.end() ? known->second : below ? 232.f : editor == "Text" ? 720.f : 330.f;
+        const float wanted = known != dockSizes.end() ? known->second : below ? 232.f : editor == "Text" ? 720.f : editor == "Material" || editor == "Animation" || editor == "Graph" ? 860.f : 330.f;
         id = workspace.Tree.Dock(beside, below ? EAreaSide::Bottom : editor == "Text" ? EAreaSide::Left : EAreaSide::Right, wanted, editor);
         if (!id) id = workspace.Tree.Dock(beside, below ? EAreaSide::Right : EAreaSide::Bottom, below ? type->MinWidth : type->MinHeight, editor);
         if (!id) {
@@ -295,6 +312,31 @@ void AreaManager::ToggleEditor(const std::string& name) {
 bool AreaManager::OpenText(const std::filesystem::path& path, int line) {
     auto* panel = dynamic_cast<TextPanel*>(FindPage("TextPanel"));
     return panel && panel->Open(path, line);
+}
+void AreaManager::ShowLarge(const char* editor) {
+        ShowEditor(editor);
+        // Nodes and keys need much room, so the editor takes at least half of the window when it opens.
+        if (const int id = Current().Tree.FindEditor(editor)) if (Current().Tree.Get(id).Rect.Height < 330 || Current().Tree.Get(id).Rect.Width < 560) Current().Maximized = id;
+        Modified();
+        Rebuild();
+}
+bool AreaManager::OpenAnimation(const std::string& name) {
+    // Both editors use the same small picture, so only one of them is open.
+    if (MaterialPanel::Current()) ToggleEditor("Material");
+    if (!AnimationPanel::Current()) ShowLarge("Animation");
+    auto* panel = AnimationPanel::Current();
+    return panel && (name.empty() || panel->Open(name));
+}
+bool AreaManager::OpenMaterial(const std::string& name) {
+    if (AnimationPanel::Current()) ToggleEditor("Animation");
+    if (!MaterialPanel::Current()) ShowLarge("Material");
+    auto* panel = MaterialPanel::Current();
+    return panel && (name.empty() || panel->Open(name));
+}
+bool AreaManager::OpenGraph(const std::string& name) {
+    if (!GraphPanel::Current()) ShowLarge("Graph");
+    auto* panel = GraphPanel::Current();
+    return panel && (name.empty() || panel->Open(name));
 }
 bool AreaManager::FocusConsole() {
     auto* panel = dynamic_cast<ConsolePanel*>(FindPage("ConsolePanel"));

@@ -1,0 +1,17 @@
+#version 450
+// Distance of every pixel along the view, for effects that look at the finished picture.
+#ifdef SAMPLES
+layout(set = 0, binding = 0) uniform sampler2DMS depthImage;
+#else
+layout(set = 0, binding = 0) uniform sampler2D depthImage;
+#endif
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants { ivec2 size; float a, b, perspective; } pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    float z = texelFetch(depthImage, at, 0).r;
+    imageStore(target, at, vec4(z >= 1.0 ? 1e5 : pc.perspective > 0.5 ? pc.b / (z + pc.a) : (pc.b - z) / pc.a));
+}

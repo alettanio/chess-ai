@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 
 namespace {
 struct FVertexKey {
-    uint32_t bits[8];
+    uint32_t bits[9];
     bool operator==(const FVertexKey& o) const { return !std::memcmp(bits, o.bits, sizeof bits); }
 };
 struct FVertexHash { size_t operator()(const FVertexKey& k) const { return size_t(BPP::HashBytes(k.bits, sizeof k.bits)); } };
@@ -21,7 +21,8 @@ struct FVertexHash { size_t operator()(const FVertexKey& k) const { return size_
 void FModelData::Finish(FMesh& mesh) {
     const bool normals = std::all_of(mesh.Vertices.begin(), mesh.Vertices.end(), [](const auto& v) { return glm::dot(v.Normal, v.Normal) > 1e-8f; });
     std::vector<FVertex> vertices;
-    std::vector<uint32_t> indices;
+    std::vector<uint32_t> indices, sources;
+    const bool points = mesh.Source.size() == mesh.Vertices.size() && !mesh.Source.empty();
     std::unordered_map<FVertexKey, uint32_t, FVertexHash> known;
     known.reserve(mesh.Vertices.size());
     for (size_t t = 0; t + 2 < mesh.Indices.size(); t += 3) {
@@ -37,7 +38,8 @@ void FModelData::Finish(FMesh& mesh) {
         float length = 0;
         for (int k = 0; k < 3; ++k) { const auto edge = corner[(k + 1) % 3].Position - corner[k].Position; length = std::max(length, glm::dot(edge, edge)); }
         if (!good || !(glm::dot(area, area) > 1e-12f * length * length)) continue;
-        for (auto& v : corner) {
+        for (int k = 0; k < 3; ++k) {
+            auto& v = corner[k];
             v.Normal = normals ? glm::normalize(v.Normal) : glm::normalize(area);
             if (!std::isfinite(v.Normal.x + v.Normal.y + v.Normal.z)) v.Normal = glm::normalize(area);
             if (!std::isfinite(v.UV.x + v.UV.y)) v.UV = {};
@@ -45,13 +47,61 @@ void FModelData::Finish(FMesh& mesh) {
             // Zero has two signs, which are the same place.
             const float values[8]{v.Position.x + 0.f, v.Position.y + 0.f, v.Position.z + 0.f, std::round(v.Normal.x * 1023) + 0.f, std::round(v.Normal.y * 1023) + 0.f, std::round(v.Normal.z * 1023) + 0.f, v.UV.x + 0.f, v.UV.y + 0.f};
             std::memcpy(key.bits, values, sizeof values);
+            const auto source = points ? mesh.Source[mesh.Indices[t + size_t(k)]] : 0;
+            key.bits[8] = source;
             const auto [entry, fresh] = known.try_emplace(key, uint32_t(vertices.size()));
-            if (fresh) vertices.push_back(v);
+            if (fresh) { vertices.push_back(v); if (points) sources.push_back(source); }
             indices.push_back(entry->second);
         }
     }
     mesh.Vertices = std::move(vertices);
     mesh.Indices = std::move(indices);
+    mesh.Source = std::move(sources);
+}
+FSkinVertex FModelData::Weights(std::vector<std::pair<int, float>> bones) {
+    FSkinVertex v;
+    bones.erase(std::remove_if(bones.begin(), bones.end(), [](const auto& b) { return b.first < 0 || b.first > 65535 || !(b.second > 0) || !std::isfinite(b.second); }), bones.end());
+    std::stable_sort(bones.begin(), bones.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (bones.size() > 4) bones.resize(4);
+    float sum = 0;
+    for (const auto& b : bones) sum += b.second;
+    if (!(sum > 0)) { v.Weights[0] = 65535; return v; }
+    int left = 65535;
+    for (size_t i = 0; i < bones.size(); ++i) { v.Joints[i] = uint16_t(bones[i].first); v.Weights[i] = uint16_t(bones[i].second / sum * 65535); left -= v.Weights[i]; }
+    // The numbers add up exactly, so a vertex never shrinks towards the origin.
+    v.Weights[0] = uint16_t(v.Weights[0] + left);
+    return v;
+}
+void FModelData::BindToRest(FMesh& mesh) const {
+    if (mesh.Skin.empty() || mesh.Joints.empty()) return;
+    std::vector<double> share(mesh.Joints.size(), 0);
+    for (const auto& v : mesh.Skin) for (int k = 0; k < 4; ++k) if (v.Joints[size_t(k)] < share.size()) share[v.Joints[size_t(k)]] += v.Weights[size_t(k)];
+    const auto most = size_t(std::max_element(share.begin(), share.end()) - share.begin());
+    const int bone = Skeleton.Find(mesh.Joints[most].Bone);
+    if (bone < 0) return;
+    FPose object;
+    Skeleton.ToObject(Skeleton.RestPose(), object);
+    Bake(mesh, object[size_t(bone)].Matrix() * mesh.Joints[most].ToBone);
+}
+std::shared_ptr<FSkinData> FModelData::MakeSkin(const FMesh& mesh) {
+    if (mesh.Source.size() != mesh.Vertices.size() || (mesh.Skin.empty() && mesh.Morphs.empty())) return nullptr;
+    auto skin = std::make_shared<FSkinData>();
+    skin->Joints = mesh.Joints;
+    if (!mesh.Skin.empty()) for (const auto s : mesh.Source) skin->Vertices.push_back(s < mesh.Skin.size() ? mesh.Skin[s] : FSkinVertex{{}, {65535, 0, 0, 0}});
+    for (const auto& m : mesh.Morphs) {
+        FSkinData::FMorph out;
+        out.Name = m.Name;
+        for (size_t v = 0; v < mesh.Source.size(); ++v) {
+            const auto s = mesh.Source[v];
+            const auto p = s < m.Position.size() ? m.Position[s] : glm::vec3(0), n = s < m.Normal.size() ? m.Normal[s] : glm::vec3(0);
+            if (glm::dot(p, p) + glm::dot(n, n) < 1e-12f) continue;
+            out.Vertices.push_back(uint32_t(v));
+            out.Position.push_back(p);
+            out.Normal.push_back(n);
+        }
+        skin->Morphs.push_back(std::move(out));
+    }
+    return skin;
 }
 bool FModelData::Place(FPart& part, const glm::mat4& m) {
     const glm::mat3 turn(m);
@@ -78,6 +128,8 @@ void FModelData::Bake(FMesh& mesh, const glm::mat4& m) {
         const auto n = normals * v.Normal;
         v.Normal = glm::dot(n, n) > 0 ? glm::normalize(n) : v.Normal;
     }
+    for (auto& morph : mesh.Morphs) { for (auto& p : morph.Position) p = linear * p; for (auto& n : morph.Normal) n = normals * n; }
+    if (!mesh.Joints.empty() && std::abs(size) > 1e-20f) { const auto back = glm::inverse(m); for (auto& j : mesh.Joints) j.ToBone = j.ToBone * back; }
     if (size < 0) for (size_t t = 0; t + 2 < mesh.Indices.size(); t += 3) std::swap(mesh.Indices[t + 1], mesh.Indices[t + 2]);
 }
 
@@ -118,7 +170,9 @@ bool ReadModelFile(const std::string& path, FModelData& model, std::string& erro
     std::vector<FModelData::FPart> parts;
     for (auto& part : model.Parts) if (part.Mesh >= 0 && !model.Meshes[size_t(part.Mesh)].Indices.empty()) parts.push_back(std::move(part));
     model.Parts = std::move(parts);
-    if (model.Parts.empty()) { error = "The file contains no triangles"; return false; }
+    // Files with movement alone are useful for a character that exists already.
+    if (model.Parts.empty() && model.Animations.empty()) { error = "The file contains no triangles"; return false; }
+    for (auto& clip : model.Animations) { clip.Sort(); clip.Reduce(); }
     return true;
 }
 bool WriteModelFile(const std::string& path, const FModelData& model, std::string& error) {

@@ -10,6 +10,7 @@
  *   BppFunction(Category="Scene", Hidden)              before a public method
  *   BppProperty(Min=0, Max=1)                          before a public member variable
  *   BppEnum()                                          before enum or enum class
+ *   BppStruct()                                         before a struct that is used as a property
  *
  * A comment placed directly above the marker becomes the tooltip.
  */
@@ -17,3 +18,4 @@
 #define BppFunction(...)
 #define BppProperty(...)
 #define BppEnum(...)
+#define BppStruct(...)

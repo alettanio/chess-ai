@@ -24,6 +24,8 @@ struct DragInput {
     glm::vec3 pivot{0};                     ///< World position that follows the mouse.
     glm::vec3 direction{0};                 ///< Only along this unit vector while no axis is chosen. 0 moves freely.
     const TypedNumber* typed = nullptr;
+    glm::mat3 axes{1};                      ///< Directions of the three axes, for example those of an object.
+    bool exact = false;                     ///< The mouse holds a handle beside the pivot. The place under it stays under it.
 };
 /** @brief Position in pixels. False behind the camera. */
 BPP_SCENE_EDITOR bool ProjectPoint(const Camera& camera, glm::vec2 size, glm::vec3 point, glm::vec2& pixel);
@@ -34,4 +36,8 @@ BPP_SCENE_EDITOR bool DragMove(const DragInput& input, float step, glm::vec3& of
 /** @brief Turn around the pivot, by default as seen from the camera. The step is in degrees. */
 BPP_SCENE_EDITOR glm::quat DragRotate(const DragInput& input, float step, float* degrees = nullptr);
 BPP_SCENE_EDITOR glm::vec3 DragScale(const DragInput& input, float step);
+/** @brief Turn that brings a point of the selection as close as possible to another point. False when one of them lies on the axis. */
+BPP_SCENE_EDITOR bool SnapRotate(const DragInput& input, glm::vec3 from, glm::vec3 to, glm::quat& turn, float* degrees = nullptr);
+/** @brief Factors that bring a point of the selection as close as possible to another point. */
+BPP_SCENE_EDITOR bool SnapScale(const DragInput& input, glm::vec3 from, glm::vec3 to, glm::vec3& factors);
 }

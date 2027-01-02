@@ -44,6 +44,10 @@ void Copy() {
 std::vector<uint32_t> InsertBranches(const std::vector<EditorNode>& source, uint32_t parent, FVector2D offset) {
     std::unordered_map<uint32_t, uint32_t> ids;
     std::vector<uint32_t> roots;
+    for(const auto& n:source) if(auto ref=BPP::HudClassRef(n.data); !ref.empty() && !CanEmbed(ref)){
+        statusMessage="Cannot paste a recursive or missing widget";
+        return {};
+    }
     for (auto n : source) {
         const auto old = n.id;
         const auto mapped = ids.find(n.parentId);

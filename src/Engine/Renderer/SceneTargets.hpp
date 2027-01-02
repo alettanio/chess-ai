@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/Api.hpp"
+#include "Engine/Renderer/PostProcess.hpp"
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <vector>
@@ -8,7 +9,9 @@
 struct FSceneQuality {
     uint32_t samples = 1;   ///< Samples per pixel (MSAA): 1, 2, 4 or 8. More than the card can do is reduced.
     float scale = 1;        ///< Pixels of the scene per pixel of the window and side. 2 is supersampling.
-    bool operator==(const FSceneQuality& o) const { return samples == o.samples && scale == o.scale; }
+    bool velocity = false;  ///< Every pixel also gets its movement. Only with one sample.
+    int precision = 2;      ///< Of the colors: 0 as the screen, 1 small numbers with a point, 2 full light without a limit.
+    bool operator==(const FSceneQuality& o) const { return samples == o.samples && scale == o.scale && velocity == o.velocity && precision == o.precision; }
     bool operator!=(const FSceneQuality& o) const { return !(*this == o); }
 };
 
@@ -50,13 +53,25 @@ public:
     VkImage DepthImage() const { return depth.image; }
     VkImageView DepthView() const { return depth.view; }
     VkFormat DepthFormat() const { return depthFormat; }
+    VkFormat ColorFormat() const { return sceneFormat; }
+    VkImageView ColorView() const { return color.view; }
+    /** @brief Movement of every pixel as a part of the picture, 10 where nothing was drawn. Null without FSceneQuality::velocity. */
+    VkImageView VelocityView() const { return velocity.view; }
+    VkExtent2D Size() const { return size; }
+    /** @brief Color outputs of the pipelines of the scene. */
+    uint32_t Attachments() const { return quality.velocity ? 2 : 1; }
 
-    /**
-     * @brief Show the scene in an area of the window. Call it inside of OutputPass.
-     * @param smooth Strength of FXAA: 0 off, 1 only edges, 2 also single pixels.
-     * @param sharpen 0 to 1.
-     */
-    void DrawOutput(VkCommandBuffer commands, VkRect2D area, float smooth, float sharpen) const;
+    /** Resources and values of the last pass. */
+    struct FOutputInput {
+        FPostResult picture;
+        FPassBinding glow;                  ///< Any image when there is no glow.
+        VkBuffer exposure = VK_NULL_HANDLE;
+        FOutputLook look;
+        float smooth = 0;                   ///< Strength of FXAA: 0 off, 1 only edges, 2 also single pixels.
+        float sharpen = 0;                  ///< 0 to 1.
+    };
+    /** @brief Show the picture in an area of the window. Call it inside of OutputPass. */
+    void DrawOutput(VkCommandBuffer commands, VkRect2D area, const FOutputInput& input, uint32_t frame);
 private:
     struct FImage { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
     bool CreateImage(FImage& out, VkFormat format, VkSampleCountFlagBits samples, VkImageUsageFlags usage, VkImageAspectFlags aspect);
@@ -69,14 +84,19 @@ private:
     FSceneQuality quality;
     float scale = 1;
     VkExtent2D size{};
-    FImage color, samples, depth;
+    FImage color, samples, depth, velocity;
+    VkFormat sceneFormat = VK_FORMAT_UNDEFINED;
     VkRenderPass passes[3]{}, outputPass = VK_NULL_HANDLE;
     VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> outputFramebuffers;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    static constexpr uint32_t Frames = 3;
+    VkDescriptorSet sets[Frames]{};
+    VkBuffer looks = VK_NULL_HANDLE;
+    VkDeviceMemory lookMemory = VK_NULL_HANDLE;
+    char* lookMap = nullptr;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };

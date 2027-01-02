@@ -8,7 +8,7 @@
 namespace fs = std::filesystem;
 
 const char* AssetTypeName(EAssetType type) {
-    static const char* const names[] = {"Unknown", "Texture", "Mesh", "Material", "Model", "Scene", "Sound"};
+    static const char* const names[] = {"Unknown", "Texture", "Mesh", "Material", "Model", "Scene", "Sound", "Prefab", "Data", "Skeleton", "Animation", "Animation graph", "Behavior tree", "Landscape", "Procedural graph"};
     static_assert(sizeof names / sizeof *names == size_t(EAssetType::Count));
     return names[type < EAssetType::Count ? size_t(type) : 0];
 }
@@ -16,7 +16,8 @@ const char* AssetTypeName(EAssetType type) {
 namespace BPP {
 namespace {
 constexpr uint64_t Magic = 0x5445535341505042ull;   // "BPPASSET"
-constexpr uint32_t CurrentVersion = 1;
+/** 2: every asset has a unique number. */
+constexpr uint32_t CurrentVersion = 2;
 constexpr uint64_t Alignment = 16, MaxChunk = 2ull << 30, MaxTable = 256ull << 20;
 struct FHeader {
     uint64_t magic = Magic;
@@ -87,7 +88,7 @@ bool FPackageReader::Open(const std::string& file) {
     const auto size = uint64_t(in.tellg());
     FHeader header;
     in.seekg(0);
-    if (size < sizeof header || !in.read(reinterpret_cast<char*>(&header), sizeof header) || header.magic != Magic || header.version != CurrentVersion || header.fileBytes != size ||
+    if (size < sizeof header || !in.read(reinterpret_cast<char*>(&header), sizeof header) || header.magic != Magic || !header.version || header.version > CurrentVersion || header.fileBytes != size ||
         header.tableBytes > MaxTable || header.tableStored > size || header.tableOffset > size - header.tableStored) return false;
     std::vector<uint8_t> stored, table(size_t(header.tableBytes));
     if (!ReadRange(in, header.tableOffset, size_t(header.tableStored), stored)) return false;
@@ -99,6 +100,8 @@ bool FPackageReader::Open(const std::string& file) {
         FAssetRecord record;
         record.Name = reader.Text();
         record.Type = reader.Get<EAssetType>();
+        // Files of version 1 get a number from their content, which is the same every time.
+        record.Id = header.version > 1 ? reader.Get<FUuid>() : FUuid::FromName(record.Name + "|" + std::to_string(header.tableHash));
         const auto uses = reader.Get<uint32_t>();
         for (uint32_t k = 0; k < uses && reader.Ok; ++k) record.Uses.push_back(reader.Text());
         record.Meta = reader.List<uint8_t>();
@@ -166,6 +169,14 @@ bool FPackageWriter::Copy(const FPackageReader& from, const FAssetRecord& record
 }
 bool FPackageWriter::Save(const std::string& path) const {
     std::error_code error;
+    FPackageReader old;
+    old.Open(path);
+    // The main asset is the first one, whatever its name is. All others are found by name.
+    const auto number = [&](size_t i) {
+        if (items[i].record.Id.IsValid()) return items[i].record.Id;
+        const auto* before = i ? old.Find(items[i].record.Name) : old.Find({});
+        return before && before->Type == items[i].record.Type ? before->Id : FUuid::New();
+    };
     const auto target = fs::u8path(path), temporary = fs::u8path(path + ".tmp");
     if (target.has_parent_path()) fs::create_directories(target.parent_path(), error);
     bool good = false;
@@ -190,6 +201,7 @@ bool FPackageWriter::Save(const std::string& path) const {
             for (size_t i = 0; i < chunks.size(); ++i) chunks[i].Offset = write(item.stored[i]);
             table.Text(item.record.Name);
             table.Put(item.record.Type);
+            table.Put(number(size_t(&item - items.data())));
             table.Put(uint32_t(item.record.Uses.size()));
             for (const auto& use : item.record.Uses) table.Text(use);
             table.List(item.record.Meta);

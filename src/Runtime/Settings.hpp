@@ -17,6 +17,7 @@ struct FSetting {
     std::function<void(double)> Set;
     bool Saved = true;                      ///< False when something else stores the value.
     bool Game = false;                      ///< Belongs to the game. Its project keeps the value, see Runtime/GameSettings.hpp.
+    bool Hidden = false;                    ///< Changed in another place than the settings window, but stored like all others.
     double Default = 0;                     ///< Value of the program before the settings file was read.
 
     bool IsDefault() const { const double difference = Get() - Default; return difference < 1e-4 && difference > -1e-4; }

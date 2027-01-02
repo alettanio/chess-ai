@@ -1,0 +1,23 @@
+#version 450
+// Measures how bright the picture is and follows it slowly, like an eye.
+#include "tonemap.glsl"
+layout(set = 0, binding = 0) uniform sampler2D picture;
+layout(std430, set = 0, binding = 1) buffer Exposure { float exposure, measured; } state;
+layout(push_constant) uniform Constants { vec2 used; float low, high, target, speed, level, start; } pc;
+layout(local_size_x = 1) in;
+
+void main() {
+    float sum = 0.0, total = 0.0;
+    for (int y = 0; y < 24; ++y) for (int x = 0; x < 40; ++x) {
+        vec2 uv = (vec2(x, y) + 0.5) / vec2(40, 24), p = uv * 2.0 - 1.0;
+        // The middle counts more, and complete darkness is no measurement.
+        float w = exp(-dot(p, p));
+        sum += log2(max(brightness(textureLod(picture, uv * pc.used, pc.level).rgb), 1e-4)) * w;
+        total += w;
+    }
+    float wanted = clamp(log2(pc.target) - sum / total, pc.low, pc.high);
+    state.measured = sum / total;
+    float now = pc.start > 0.5 || isnan(state.exposure) ? wanted : log2(max(state.exposure, 1e-6));
+    // The eye gets used to light faster than to darkness.
+    state.exposure = exp2(mix(now, wanted, 1.0 - exp(-pc.speed * (wanted < now ? 2.0 : 1.0))));
+}

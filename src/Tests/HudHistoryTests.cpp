@@ -121,8 +121,9 @@ int main(){
     e.ComputeAllNodeRects();
     auto r=e.DesignToScreenRect(e.FindNode(id)->designRect);
     e.OpenContextMenu(r.X+5,r.Y+5);
-    assert(e.menuItems.front().preview&&e.menuItems.front().preview->FunctionName=="OpenWindow");
-    e.PreviewAction(*e.menuItems.front().preview);
+    assert(!e.menuItems.empty() && e.menuItems.front().label=="Rename");
+    e.CloseMenu();
+    e.PreviewAction(e.FindNode(id)->eventBindings.at(slot));
     assert(e.page==1&&e.past.size()==before);
     assert(e.SaveToFile(temp)&&!e.IsModified());
     EditorState loaded;assert(loaded.LoadFromFile(temp));
@@ -218,6 +219,7 @@ int main(){
     {
         EditorState d;
         d.windowW=1440;d.windowH=900;d.camZoom=1;d.camPanX=d.camPanY=0;
+        d.gridSize=0; // Test unconstrained group dragging.
         d.AddWindow("Selection");
         auto root=d.CreateWidget(WidgetType::CanvasPanel,0,0,0);
         auto left=d.CreateWidget(WidgetType::Button,root,0,0);
@@ -262,35 +264,32 @@ int main(){
             assert(target&&DispatchUiHit(target,MouseDOWN,button,x,y));
             hud=BuildEditorHud();
         };
-        click(1154,45);
-        assert(GEditor.activeEditKey=="newTab");
-        GEditor.editBuffer="HUD Test";GEditor.CommitInlineEdit();
+        GEditor.AddWindow("HUD Test");
         hud=BuildEditorHud();
         auto wrapper=GEditor.DocumentId();
         assert(wrapper&&GEditor.nodes.size()==1&&GEditor.Title(GEditor.page)=="HUD Test");
-        click(600,300,2);
-        assert(GEditor.menuItems.size()==1&&GEditor.menuItems.front().isAdd);
-        auto add=GEditor.menuItems.front().rect;
-        click(int(add.X+9),int(add.Y+8));
-        for(auto& row:GEditor.subMenuItems)assert(row.first!=WidgetType::UserWidget);
-        auto canvas=GEditor.subMenuItems.front().second;
-        click(int(canvas.X+9),int(canvas.Y+8));
+        click(16,151);
+        assert(GEditor.paletteDrag==int(WidgetType::CanvasPanel));
+        GEditor.HandleMouseMove(600,300);
+        GEditor.HandleLeftUp(600,300);
+        hud=BuildEditorHud();
+        const int offset=int(GEditor.TreeTop())-60;
         assert(!GEditor.CanAppend(wrapper)&&GEditor.nodes.size()==2);
-        click(11,104);
+        click(11,104+offset);
         assert(GEditor.collapsed.count(wrapper));
-        click(11,104);
+        click(11,104+offset);
         assert(!GEditor.collapsed.count(wrapper));
-        click(75,127);
+        click(75,127+offset);
         assert(GEditor.selectedNodeId==GEditor.nodes.back().id);
         assert(GEditor.GetPropertiesPanelWidth()>0);
-        GEditor.HandleLeftUp(75,127);
+        GEditor.HandleLeftUp(75,127+offset);
         auto root=GEditor.selectedNodeId;
         auto branch=GEditor.CreateWidget(WidgetType::CanvasPanel,root,0,0);
         auto nested=GEditor.CreateWidget(WidgetType::Button,branch,0,0);
         auto destination=GEditor.CreateWidget(WidgetType::Border,root,0,0);
         GEditor.Track();
         hud=BuildEditorHud();
-        click(85,151);
+        click(85,151+offset);
         assert(GEditor.branchId==branch);
         assert(!GEditor.CanDropBranch(root,branch)&&!GEditor.CanDropBranch(branch,nested));
         auto target=GEditor.dropButtons.back();
@@ -346,7 +345,8 @@ int main(){
         named.ComputeAllNodeRects();
         const FRect sr=named.DesignToScreenRect(named.FindNode(panel)->designRect);
         named.OpenContextMenu(sr.X+2,sr.Y+2);
-        assert(std::any_of(named.menuItems.begin(),named.menuItems.end(),[&](const ContextMenuItem& item){return item.targetNodeId==panel&&item.label=="Properties: Inventory list";}));
+        assert(!named.menuItems.empty() && named.menuItems.front().label=="Rename");
+        assert(std::none_of(named.menuItems.begin(),named.menuItems.end(),[](const auto& item){return item.isAdd||item.isAddChildren||item.isProperties;}));
         named.CloseMenu();
         // A widget without an ID and a page is repaired while saving.
         EditorNode lost;lost.type=WidgetType::Image;lost.name="Repaired";
@@ -433,6 +433,177 @@ int main(){
         fs::remove_all(folder);
     }
 
+    {
+        namespace fs=std::filesystem;
+        const auto dir=fs::absolute("build/hud-sync-test");
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        std::string file,error;
+        assert(FProject::Create({"HudTest",dir.generic_u8string(),"",false,false},file,error));
+        assert(FProject::Get().Open(file,error));
+        ScriptFiles::CreateHud("FirstPanel");
+        { std::ofstream manual(fs::u8path(FProject::Get().Source("UI/FirstPanel.hpp")),std::ios::app);
+          manual<<"\n// User code must stay in the file\n"; }
+        EditorState edit;
+        assert(edit.Open(EditorState::ProjectPath(fs::u8path(BPP::ProjectHudFile()))));
+        assert(edit.FileMenu().size()==2);
+        auto id=edit.CreateWidget(WidgetType::Button,0,20,20);
+        edit.Track();
+        ScriptFiles::CreateHud("SecondPanel");
+        assert(edit.SyncProjectPages() && edit.pages.size()==2 && edit.FindNode(id));
+        edit.History(false);
+        assert(edit.pages.size()==2 && !edit.FindNode(id));
+        edit.History(true);
+        assert(edit.FindNode(id) && edit.SaveToFile(edit.filePath));
+        const auto textId=edit.CreateWidget(WidgetType::TextBlock,0,180,90);
+        auto* label=edit.FindNode(textId);
+        label->text="Default";
+        label->name="Caption";
+        edit.Expose(*label,true);
+        const auto meter=edit.CreateWidget(WidgetType::ProgressBar,0,100,150);
+        edit.Expose(*edit.FindNode(meter),true);
+        edit.SetPreviewSize(EditorState::SizeMode::Custom);
+        assert(edit.FrameSize().X==640 && edit.FindNode(edit.DocumentId())->designRect.Width==640);
+        edit.SetPreviewSize(EditorState::SizeMode::CustomScreen);
+        assert(edit.FrameSize().X==1920 && edit.layoutSize.X==640);
+        edit.SetPreviewSize(EditorState::SizeMode::Desired);
+        assert(edit.layoutSize.X==340 && edit.FrameSize().Y==170);
+        edit.SetPreviewSize(EditorState::SizeMode::DesiredScreen);
+        assert(edit.FrameSize().X==1920 && edit.layoutSize.X==340);
+        // Every tab has its own size. The other one still fills the screen.
+        edit.SwitchPage(1);
+        assert(edit.layoutSize.X==1920 && !edit.OnScreen());
+        edit.SetPreviewSize(EditorState::SizeMode::Custom);
+        edit.SwitchPage(0);
+        assert(edit.layoutSize.X==340 && edit.OnScreen());
+        edit.SetPreviewSize(EditorState::SizeMode::Fill);
+        edit.SwitchPage(1);
+        assert(edit.layoutSize.X==640);
+        edit.SetPreviewSize(EditorState::SizeMode::Fill);
+        edit.SwitchPage(0);
+        const auto box=edit.CreateWidget(WidgetType::Border,0,40,300);
+        edit.Expose(*edit.FindNode(box),true);
+        assert(!edit.CanEmbed("FirstPanel"));
+        edit.SwitchPage(1);
+        assert(edit.CanEmbed("FirstPanel"));
+        auto first=edit.CreateWidget(WidgetType::UserWidget,0,10,10,true,"FirstPanel");
+        auto second=edit.CreateWidget(WidgetType::UserWidget,0,500,10,true,"FirstPanel");
+        assert(first && second && !edit.CanAppend(first));
+        edit.SetProperty(*edit.FindNode(first),BPP::HudOverridePrefix(textId)+"Text",BppValue("Override"));
+        edit.SetProperty(*edit.FindNode(first),BPP::HudOverridePrefix(meter)+"Percent",BppValue(.25f));
+        edit.ComputeAllNodeRects();
+        auto caption=[](BPP::Widget* widget){
+            auto* instance=dynamic_cast<BPP::UserWidget*>(widget);
+            assert(instance);
+            auto* title=dynamic_cast<BPP::TextBlock*>(instance->GetWidgetFromName("Caption"));
+            assert(title);
+            return title->Text;
+        };
+        assert(caption(edit.treeNodes.at(first))=="Override" && caption(edit.treeNodes.at(second))=="Default");
+        edit.SwitchPage(0);
+        assert(!edit.CanEmbed("SecondPanel"));
+        assert(edit.SaveToFile(edit.filePath));
+        std::ifstream input(fs::u8path(FProject::Get().Source("UI/FirstPanel.hpp")));
+        std::string source((std::istreambuf_iterator<char>(input)),{});
+        assert(source.find("BPP::TextBlock* Caption = nullptr;")!=std::string::npos);
+        assert(source.find("// User code must stay in the file")!=std::string::npos);
+        input.close();
+        auto& library=BPP::FWidgetLibrary::Get();
+        assert(library.Load(BPP::ProjectHudPackage())==BPP::HResult::SUCES);
+        auto parent=BPP::CreateWidget(std::string("SecondPanel"));
+        assert(parent && parent->Content.allWidgets.size()==3);
+        assert(caption(parent->Content.allWidgets[1].get())=="Override");
+        assert(caption(parent->Content.allWidgets[2].get())=="Default");
+        auto* embedded=dynamic_cast<BPP::UserWidget*>(parent->Content.allWidgets[1].get());
+        assert(dynamic_cast<BPP::ProgressBar*>(embedded->GetWidgetFromName("ProgressBar"))->Percent==.25f);
+        parent.reset();
+        library.Clear();
+        EditorState read;
+        assert(read.LoadFromFile(BPP::ProjectHudPackage()) && read.pages.size()==2 && read.FindNode(id));
+        read.SwitchPage(read.FindPage("SecondPanel"));
+        assert(read.page==1 && read.DocumentId());
+        read.DeleteWindow();
+        assert(read.pages.size()==2);
+        read.splitter=1;read.HandleMouseMove(0,0);assert(read.TreeWidth()==164);
+        read.splitter=2;read.HandleMouseMove(int(read.windowW),0);assert(read.GetPropertiesPanelWidth()==210);
+        read.splitter=3;read.HandleMouseMove(0,0);assert(read.TreeTop()==kTitleBarHeight+152);
+        GEditor=EditorState{};
+        assert(GEditor.Open(edit.filePath));
+        GEditor.SwitchPage(1);
+        GEditor.Select(first,false);
+        auto hud=BuildEditorHud();
+        auto click=[&](int x,int y){
+            auto* target=HitTestUiTree(x,y,EUiHitFlags::LeftClick);
+            assert(target && DispatchUiHit(target,MouseDOWN,1,x,y));
+            hud=BuildEditorHud();
+        };
+        auto mode=GEditor.SizeButton();
+        click(int(mode.X+12),int(mode.Y+10));
+        assert(GEditor.menuItems.size()==5 && GEditor.menuItems.back().label=="Desired on screen");
+        auto custom=GEditor.menuItems[1].rect;
+        click(int(custom.X+9),int(custom.Y+8));
+        assert(GEditor.CustomMode() && !GEditor.OnScreen());
+        click(int(GEditor.TreeWidth()-46),kTitleBarHeight+14);
+        assert(GEditor.paletteTab=="UserWidgets");
+        click(40,151);
+        assert(GEditor.dragClass=="FirstPanel");
+        GEditor.HandleMouseMove(550,360);
+        GEditor.HandleLeftUp(550,360);
+        assert(BPP::HudClassRef(GEditor.FindNode(GEditor.selectedNodeId)->data)=="FirstPanel");
+        hud=BuildEditorHud();
+        bool found=false;
+        for(auto& widget:hud.allWidgets)if(auto* label=dynamic_cast<BPP::TextBlock*>(widget.get());label && label->Text=="Default"){
+            auto* slot=dynamic_cast<BPP::CanvasPanelSlot*>(label->Slot);
+            if(!slot || slot->LayoutData.Offsets.Left<GEditor.windowW-GEditor.GetPropertiesPanelWidth())continue;
+            click(int(slot->LayoutData.Offsets.Left+8),int(slot->LayoutData.Offsets.Top+6));
+            found=true;
+            break;
+        }
+        assert(found && GEditor.activeEditKey=="prop:"+BPP::HudOverridePrefix(textId)+"Text");
+        GEditor.editBuffer="Third";
+        GEditor.CommitInlineEdit();
+        GEditor.ComputeAllNodeRects();
+        assert(caption(GEditor.treeNodes.at(GEditor.selectedNodeId))=="Third");
+        assert(caption(GEditor.treeNodes.at(first))=="Override");
+        {
+            // A color that is set for a variable of an instance is visible on the canvas at once.
+            auto painted=[&](BPP::FLinearColor wanted){
+                hud=BuildEditorHud();
+                BPP::Slate::BuildHudGeometry(hud,{float(GEditor.windowW),float(GEditor.windowH)},nullptr,nullptr);
+                const auto* v=reinterpret_cast<const Vertex_hud*>(BPP::Slate::GetVertexData());
+                size_t count=0;
+                for(size_t i=0;i<BPP::Slate::GetVertexDataSizeBytes()/sizeof(Vertex_hud);++i)
+                    count+=std::abs(v[i].color.r-wanted.R)<.01f&&std::abs(v[i].color.g-wanted.G)<.01f&&std::abs(v[i].color.b-wanted.B)<.01f&&v[i].color.a>.9f&&v[i].pos.x>GEditor.TreeWidth()&&v[i].pos.x<GEditor.windowW-GEditor.GetPropertiesPanelWidth();
+                BPP::Slate::ClearCpuBuffers();
+                return count;
+            };
+            const BPP::FLinearColor red{.8f,.1f,.2f,1};
+            const auto variable=std::find_if(GEditor.nodes.begin(),GEditor.nodes.end(),[](const auto& n){return n.type==WidgetType::Border;});
+            assert(variable!=GEditor.nodes.end());
+            const auto source=variable->id;
+            const size_t before=painted(red);
+            GEditor.SetProperty(*GEditor.FindNode(first),BPP::HudOverridePrefix(source)+"BrushColor",BppValue(BPP::FormatColor(red)));
+            assert(painted(red)>before);
+            // The color of an outline without a width could not be seen. Choosing it gives the outline a width.
+            const BPP::FLinearColor yellow{1,1,.1f,1};
+            const auto outline=BPP::HudOverridePrefix(source)+"OutlineColor";
+            assert(!painted(yellow));
+            auto& instance=*GEditor.FindNode(first);
+            GEditor.SetProperty(instance,outline,BppValue(BPP::FormatColor(yellow)));
+            assert(!painted(yellow));
+            GEditor.ShowColor(*GEditor.FindNode(first),outline);
+            assert(painted(yellow)>=4);
+            // A width that was chosen already stays.
+            const auto width=BPP::HudOverridePrefix(source)+"OutlineThickness";
+            GEditor.SetProperty(*GEditor.FindNode(first),width,BppValue(5.f));
+            GEditor.ShowColor(*GEditor.FindNode(first),outline);
+            for(const auto& [key,value]:GEditor.FindNode(first)->data.Props)assert(key!=width||value.AsFloat()==5);
+            assert(Inspector::HexText(red)=="#CC1A33");
+        }
+        GEditor.CleanupBeforeExit();
+        FProject::Get().Close();
+        if(!std::getenv("BPP_KEEP_HUD_FIXTURE"))fs::remove_all(dir);
+    }
     std::cout<<"Classes, names, old files, tab scrolling, preview, bindings, drag, save/load and history verified.\n";
     NwxDestroy();
 }

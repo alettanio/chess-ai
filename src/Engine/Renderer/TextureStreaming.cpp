@@ -13,7 +13,8 @@
 namespace fs = std::filesystem;
 
 namespace {
-constexpr VkFormat Format = VK_FORMAT_BC7_SRGB_BLOCK;
+/** All of them have blocks of 16 bytes, so files and copies are the same. */
+VkFormat FormatOf(const FTextureInfo& info, bool numbers) { return info.bLight ? VK_FORMAT_BC6H_UFLOAT_BLOCK : numbers ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC7_SRGB_BLOCK; }
 constexpr uint32_t AlwaysResident = 64;         // Levels up to this size stay, so a texture never disappears.
 constexpr uint32_t FirstSize = 256;             // Size of the first picture. Larger levels follow when they are needed.
 constexpr uint32_t DropDelay = 180;             // Frames before unused levels are removed.
@@ -89,7 +90,7 @@ struct FTextureStreamer::FTexture {
     uint32_t unused = 0;                // frames in which the largest level was not needed
     std::shared_ptr<FLoad> load;
     FTask task;
-    bool failed = false;
+    bool failed = false, numbers = false;
     uint32_t Tail() const {
         uint32_t level = 0;
         while (level + 1 < info.Levels.size() && std::max(info.Levels[level].Width, info.Levels[level].Height) > AlwaysResident) ++level;
@@ -110,12 +111,13 @@ void FTextureStreamer::Destroy() {
     stats = {};
 }
 
-uint32 FTextureStreamer::Load(const std::string& path) {
-    const auto identity = Identity(path);
+uint32 FTextureStreamer::Load(const std::string& path, bool numbers) {
+    const auto identity = Identity(path) + (numbers ? "|numbers" : "");
     for (auto& [id, texture] : textures) if (texture->identity == identity) { ++texture->uses; return id; }
     auto texture = std::make_shared<FTexture>();
     texture->identity = identity;
     texture->name = texture->path = path;
+    texture->numbers = numbers;
     if (!ReadTextureInfo(path, texture->info)) {
         LOG_ERR("Texture file is missing, damaged or too short: " + path);
         return INVALID_IMAGE;
@@ -146,7 +148,7 @@ uint32 FTextureStreamer::Load(const std::string& path) {
         LOG_ERR("Texture file cannot be read: " + path);
         return INVALID_IMAGE;
     }
-    texture->id = heap->create(levels[texture->resident].Width, levels[texture->resident].Height, Format, count);
+    texture->id = heap->create(levels[texture->resident].Width, levels[texture->resident].Height, FormatOf(texture->info, numbers), count);
     if (texture->id == INVALID_IMAGE) { LOG_ERR("ImageHeap could not create BC7 image: " + path); return INVALID_IMAGE; }
     if (texture->load) {
         const auto work = texture->load;
@@ -219,7 +221,7 @@ void FTextureStreamer::Record(VkCommandBuffer commands, FTexture& texture, uint3
     const uint32_t oldLevels = heap->record(texture.id)->mips;
     if (!isNew) {
         // The commands of this frame still read the old image, so it has to live for one more frame.
-        if (!heap->recreate(texture.id, levels[level].Width, levels[level].Height, Format, frameCounter + 1, count)) return;
+        if (!heap->recreate(texture.id, levels[level].Width, levels[level].Height, FormatOf(texture.info, texture.numbers), frameCounter + 1, count)) return;
         for (auto& slot : changed) slot.push_back(texture.id);
     }
     const VkImage image = heap->image(texture.id);
@@ -271,7 +273,7 @@ void FTextureStreamer::Update(VkCommandBuffer commands, uint64_t frameCounter, c
             texture.resident = 0;
             opacityChanged |= !texture.info.bTranslucent;
             // Everything is copied again, as if the texture had just been loaded.
-            if (!heap->recreate(id, texture.info.Width, texture.info.Height, Format, frameCounter + 1, tail.count)) { texture.failed = true; continue; }
+            if (!heap->recreate(id, texture.info.Width, texture.info.Height, FormatOf(texture.info, texture.numbers), frameCounter + 1, tail.count)) { texture.failed = true; continue; }
             texture.first = std::move(tail.blocks);
             for (auto& slot : changed) slot.push_back(id);
             Record(commands, texture, 0, texture.first.data(), frameCounter, true);

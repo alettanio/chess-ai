@@ -1,0 +1,31 @@
+#version 460
+// Sorts the lamps into boxes of the view, so a pixel only looks at those that can reach it.
+#include "scene.glsl"
+#include "lighting.glsl"
+layout(std430, set = 2, binding = 0) writeonly buffer Target { uint list[]; };
+layout(local_size_x = 8, local_size_y = 9, local_size_z = 4) in;
+
+void main() {
+    uvec3 cell = gl_GlobalInvocationID;
+    if (any(greaterThanEqual(cell, Clusters))) return;
+    vec2 from = vec2(cell.xy) / vec2(Clusters.xy) * 2.0 - 1.0, to = vec2(cell.xy + 1u) / vec2(Clusters.xy) * 2.0 - 1.0;
+    float near = ubo.clusterInfo.x, far = ubo.clusterInfo.y;
+    float front = near * pow(far / near, float(cell.z) / float(Clusters.z)), back = near * pow(far / near, float(cell.z + 1u) / float(Clusters.z));
+    if (cell.z == 0u) front = 0.0;
+    bool perspective = ubo.eye.w > 0.5;
+    vec3 low = vec3(1e30), high = vec3(-1e30);
+    vec2 scale = vec2(1.0 / ubo.proj[0].x, 1.0 / ubo.proj[1].y), shift = perspective ? vec2(ubo.proj[2].xy) : -vec2(ubo.proj[3].xy);
+    for (int i = 0; i < 8; ++i) {
+        float z = (i & 4) == 0 ? front : back;
+        vec2 p = (vec2((i & 1) == 0 ? from.x : to.x, (i & 2) == 0 ? from.y : to.y) + shift) * scale * (perspective ? z : 1.0);
+        low = min(low, vec3(p, -z));
+        high = max(high, vec3(p, -z));
+    }
+    uint first = (cell.z * Clusters.y + cell.y) * Clusters.x + cell.x, count = 0u;
+    first *= ClusterStride;
+    for (uint i = 0u; i < uint(ubo.clusterInfo.w) && count + 1u < ClusterStride; ++i) {
+        vec3 place = (ubo.view * vec4(lights[i].place.xyz, 1.0)).xyz, nearest = clamp(place, low, high) - place;
+        if (dot(nearest, nearest) <= lights[i].place.w * lights[i].place.w) list[first + ++count] = i;
+    }
+    list[first] = count;
+}

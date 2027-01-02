@@ -24,24 +24,24 @@ Object Sphere(int rings, int segments) {
     }
     for (int y = 0; y < rings; ++y) for (int x = 0; x < segments; ++x) {
         const int a = y * (segments + 1) + x, b = a + segments + 1;
-        for (const int i : {a, a + 1, b, a + 1, b + 1, b}) o.indices.push_back(uint16_t(i));
+        for (const int i : {a, a + 1, b, a + 1, b + 1, b}) o.indices.push_back(uint32_t(i));
     }
     return o;
 }
 // Triangles without order, so results can be compared.
-std::multiset<std::array<uint16_t, 3>> Triangles(const std::vector<uint16_t>& indices) {
-    std::multiset<std::array<uint16_t, 3>> result;
+std::multiset<std::array<uint32_t, 3>> Triangles(const std::vector<uint32_t>& indices) {
+    std::multiset<std::array<uint32_t, 3>> result;
     for (size_t i = 0; i + 2 < indices.size(); i += 3) {
-        std::array<uint16_t, 3> t{indices[i], indices[i + 1], indices[i + 2]};
+        std::array<uint32_t, 3> t{indices[i], indices[i + 1], indices[i + 2]};
         std::rotate(t.begin(), std::min_element(t.begin(), t.end()), t.end());
         result.insert(t);
     }
     return result;
 }
 // Every edge between two positions must be used once in each direction.
-bool Closed(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices) {
+bool Closed(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
     std::map<std::array<long, 3>, int> ids;
-    const auto id = [&](uint16_t i) { const auto p = vertices[i].pos * 1e4f; return ids.try_emplace({std::lround(p.x), std::lround(p.y), std::lround(p.z)}, int(ids.size())).first->second; };
+    const auto id = [&](uint32_t i) { const auto p = vertices[i].pos * 1e4f; return ids.try_emplace({std::lround(p.x), std::lround(p.y), std::lround(p.z)}, int(ids.size())).first->second; };
     std::map<std::pair<int, int>, int> edges;
     for (size_t i = 0; i + 2 < indices.size(); i += 3) {
         const int v[3]{id(indices[i]), id(indices[i + 1]), id(indices[i + 2])};
@@ -54,7 +54,7 @@ bool Closed(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& in
 void Order() {
     auto o = Sphere(40, 60);
     std::mt19937 random(3);
-    std::vector<std::array<uint16_t, 3>> shuffled(o.indices.size() / 3);
+    std::vector<std::array<uint32_t, 3>> shuffled(o.indices.size() / 3);
     std::memcpy(shuffled.data(), o.indices.data(), o.indices.size() * 2);
     std::shuffle(shuffled.begin(), shuffled.end(), random);
     std::memcpy(o.indices.data(), shuffled.data(), o.indices.size() * 2);
@@ -83,7 +83,7 @@ void Levels() {
     for (uint32_t i = 0; i < mesh.lodCount; ++i) std::cout << " " << mesh.lods[i].indexCount / 3 << " (error " << mesh.lods[i].error << ")";
     std::cout << "\n";
     for (uint32_t i = 1; i < mesh.lodCount; ++i) {
-        const std::vector<uint16_t> level(mesh.indices.begin() + mesh.lods[i].firstIndex, mesh.indices.begin() + mesh.lods[i].firstIndex + mesh.lods[i].indexCount);
+        const std::vector<uint32_t> level(mesh.indices.begin() + mesh.lods[i].firstIndex, mesh.indices.begin() + mesh.lods[i].firstIndex + mesh.lods[i].indexCount);
         const std::vector<Vertex> vertices(mesh.vertices.begin() + mesh.lods[i].vertexOffset, mesh.vertices.end());
         CHECK(mesh.lods[i].indexCount < mesh.lods[i - 1].indexCount && mesh.lods[i].error > mesh.lods[i - 1].error);
         CHECK(Closed(vertices, level));
@@ -96,7 +96,7 @@ void Levels() {
     // Flat regions collapse without any error, and the border keeps its shape.
     Object grid;
     for (int y = 0; y <= 20; ++y) for (int x = 0; x <= 20; ++x) grid.vertices.push_back({{x / 20.f, 0, y / 20.f}, Pack({0, 1, 0}), {}});
-    for (int y = 0; y < 20; ++y) for (int x = 0; x < 20; ++x) { const int a = y * 21 + x; for (const int i : {a, a + 21, a + 1, a + 1, a + 21, a + 22}) grid.indices.push_back(uint16_t(i)); }
+    for (int y = 0; y < 20; ++y) for (int x = 0; x < 20; ++x) { const int a = y * 21 + x; for (const int i : {a, a + 21, a + 1, a + 1, a + 21, a + 22}) grid.indices.push_back(uint32_t(i)); }
     float error = 1;
     const auto flat = Simplify(grid.vertices, grid.indices, 0, .01f, &error);
     CHECK(flat.size() < grid.indices.size() / 4 && error < 1e-3f);

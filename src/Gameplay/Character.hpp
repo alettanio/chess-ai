@@ -2,6 +2,9 @@
 #include "Gameplay/World.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
+class AController;
+class UCharacterMovementComponent;
+
 /** @brief Actor that is moved by a player or by code. */
 BppClass(Category="Characters")
 class BPP_GAMEPLAY APawn : public AActor {
@@ -17,14 +20,22 @@ public:
     void AddControllerPitchInput(float Degrees) { control.Pitch = std::clamp(control.Pitch + Degrees, -89.f, 89.f); }
     FRotator GetControlRotation() const { return control; }
     void SetControlRotation(const FRotator& Rotation) { control = Rotation; }
+    /** @brief Who controls it, or null. See Framework.hpp. */
+    AController* GetController() const;
+protected:
+    virtual void PossessedBy(AController* Controller) { (void)Controller; }
+    virtual void UnPossessed() {}
 private:
+    friend class AController;
+    void Leave();
+    FObjectHandle controller;
     FVector wanted;
     FRotator control;
 };
 
 /**
  * @brief Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play.
- * Keys: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint. Change them in SetupInput with Input.AddAction and Input.AddAxis.
+ * Keys: MoveForward, MoveRight, Jump and Sprint. Call BindMouseLook in SetupInput to enable Turn and LookUp.
  */
 BppClass(Category="Characters")
 class BPP_GAMEPLAY ACharacter : public APawn {
@@ -43,6 +54,12 @@ public:
     /** Jumps without touching the ground, 2 is a double jump. */
     BppProperty(Min=0, Max=5, Category="Movement")
     int JumpMaxCount = 1;
+    /**
+     * Calculated movement instead of forces: stairs, slopes with a limit, crouching, swimming and lifts.
+     * See UCharacterMovementComponent, which gets the speeds of this character.
+     */
+    BppProperty(Category="Movement")
+    bool bAdvancedMovement = false;
     /** False for characters that are not moved by the player. */
     BppProperty(Category="Control")
     bool bPlayerControlled = true;
@@ -65,7 +82,14 @@ public:
     void Sprint();
     BppFunction(Category="Character")
     void StopSprinting();
-    bool IsFalling() const { return !IsOnGround(); }
+    /** @brief Only with the advanced movement. The key is C. */
+    BppFunction(Category="Character")
+    void Crouch();
+    BppFunction(Category="Character")
+    void StopCrouching();
+    /** @brief The component of the advanced movement, or null. */
+    UCharacterMovementComponent* GetCharacterMovement() const { return movement; }
+    bool IsFalling() const;
     bool IsSprinting() const { return sprinting; }
 
     void MoveForward(float Value);
@@ -73,6 +97,7 @@ public:
     void LookUp(float Value);
     void Turn(float Value);
 protected:
+    void BindMouseLook(FInputComponent& Input);
     void SetupInput(FInputComponent& Input) override;
     void BeginPlay() override;
     void Tick(float DeltaTime) override;
@@ -83,6 +108,7 @@ protected:
 private:
     FVector steer;
     bool sprinting = false, grounded = false;
+    UCharacterMovementComponent* movement = nullptr;
     int jumps = 0;
     float airTime = 0;
 };

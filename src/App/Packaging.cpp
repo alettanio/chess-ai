@@ -1,5 +1,8 @@
 #include "App/Packaging.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
+#include "Engine/Hud/WidgetLibrary.hpp"
 #include "Core/Files.hpp"
+#include "Core/LibraryImports.hpp"
 #include "Core/Logger/Logger.hpp"
 #include "Core/Project.hpp"
 #include "Core/Text.hpp"
@@ -13,30 +16,6 @@ namespace fs = std::filesystem;
 
 namespace Packaging {
 namespace {
-/** Names in the import table of a 64 bit program. Empty for everything else. */
-std::vector<std::string> Imports(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
-    if (!in) return {};
-    std::vector<char> data(size_t(in.tellg()));
-    in.seekg(0);
-    if (!in.read(data.data(), std::streamsize(data.size()))) return {};
-    const auto at = [&](size_t offset, auto& value) { if (offset > data.size() || data.size() - offset < sizeof value) return false; std::memcpy(&value, data.data() + offset, sizeof value); return true; };
-    IMAGE_DOS_HEADER dos;
-    IMAGE_NT_HEADERS64 head;
-    if (!at(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || !at(size_t(dos.e_lfanew), head) || head.Signature != IMAGE_NT_SIGNATURE || head.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return {};
-    std::vector<IMAGE_SECTION_HEADER> sections(head.FileHeader.NumberOfSections);
-    for (size_t i = 0; i < sections.size(); ++i) if (!at(size_t(dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + head.FileHeader.SizeOfOptionalHeader + i * sizeof(IMAGE_SECTION_HEADER), sections[i])) return {};
-    const auto offset = [&](DWORD address) { for (const auto& s : sections) if (address >= s.VirtualAddress && address - s.VirtualAddress < s.SizeOfRawData) return size_t(address - s.VirtualAddress + s.PointerToRawData); return data.size(); };
-    std::vector<std::string> names;
-    auto entry = offset(head.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-    for (IMAGE_IMPORT_DESCRIPTOR item; at(entry, item) && item.Name; entry += sizeof item) {
-        const auto start = offset(item.Name);
-        std::string name;
-        for (auto i = start; i < data.size() && data[i]; ++i) name += data[i];
-        if (!name.empty()) names.push_back(name);
-    }
-    return names;
-}
 fs::path WindowsFolder() { wchar_t path[MAX_PATH]{}; GetWindowsDirectoryW(path, MAX_PATH); return path; }
 bool Inside(const fs::path& file, const fs::path& folder) { return !BPP::Lower(file.generic_u8string()).rfind(BPP::Lower(folder.generic_u8string()) + "/", 0); }
 /** Copy when size or time differ. */
@@ -86,7 +65,7 @@ std::vector<fs::path> FindLibraries(const std::vector<fs::path>& programs, std::
     while (!waiting.empty()) {
         const auto program = waiting.back();
         waiting.pop_back();
-        for (const auto& name : Imports(program)) {
+        for (const auto& name : BPP::LibraryImports(program)) {
             const auto lower = BPP::Lower(name);
             // These names stand for parts of Windows. No file has them.
             if (!lower.rfind("api-ms-", 0) || !lower.rfind("ext-ms-", 0) || !known.insert(lower).second) continue;
@@ -101,9 +80,24 @@ std::vector<fs::path> FindLibraries(const std::vector<fs::path>& programs, std::
     return found;
 }
 std::string CopyLibraries() {
-    const auto folder = fs::u8path(FProject::Get().Binaries());
+    const auto& project = FProject::Get();
+    if (!project.IsOpen()) return "Open a project first";
+    const auto folder = fs::u8path(project.Binaries());
+    // An empty script DLL imports only the C runtime. Physics and gameplay
+    // are also used by the scene itself, even before the first script build.
+    std::vector<fs::path> roots;
+    std::error_code error;
+    for (const char* name : {"Physichs.dll", "Gameplay.dll"}) {
+        auto file = fs::absolute("Binaries") / name;
+        if (!fs::is_regular_file(file, error)) return std::string(name) + " is missing from the engine. Rebuild the engine first";
+        roots.push_back(file);
+    }
+    auto programs = roots;
+    if (fs::is_regular_file(folder / "Game.dll", error)) programs.push_back(folder / "Game.dll");
     std::vector<std::string> missing;
-    for (const auto& file : FindLibraries({folder / "Game.dll"}, missing))
+    auto files = FindLibraries(programs, missing);
+    files.insert(files.end(), roots.begin(), roots.end());
+    for (const auto& file : files)
         if (const auto target = folder / file.filename(); file != target && !Copy(file, target)) return file.filename().u8string() + " could not be copied";
     return missing.empty() ? std::string() : missing.front() + " was not found";
 }
@@ -129,7 +123,22 @@ std::string Package(const fs::path& parent) {
     for (const char* folder : {"Content", "Config", "Binaries", "Engine", "src"}) fs::remove_all(root / folder, error);
     if (error) return "The old files cannot be replaced. Is the game still running?";
     fs::create_directories(root, error);
-    bool good = Copy("BppGame.exe", program) && CopyFolder(source / "Content", root / "Content") && CopyFolder(source / "Config", root / "Config");
+    const auto hud = fs::u8path(BPP::ProjectHudFile());
+    const bool packHud = fs::is_regular_file(hud);
+    if (packHud) {
+        BPP::FHudDocument document;
+        if (BPP::LoadHudDocument(hud.u8string(),document)!=BPP::HResult::SUCES) return "Cannot read project HUD";
+        std::ifstream input(hud,std::ios::binary);
+        std::vector<uint8_t> bytes(fs::file_size(hud));
+        const auto output=root / "Content/UI" / fs::u8path(BPP::ProjectHudPackage()).filename();
+        if (!input.read(reinterpret_cast<char*>(bytes.data()),bytes.size()) || !BPP::PackProjectHud(bytes,output.u8string()))
+            return "Cannot package project HUD";
+    }
+    const auto contentFilter=[&](const fs::path& path) {
+        return !packHud || (path!="UI/ProjectHUD.hud" && path!="UI/ProjectHUD.names" &&
+            path!=fs::path("UI") / fs::u8path(BPP::ProjectHudPackage()).filename());
+    };
+    bool good = Copy("BppGame.exe", program) && CopyFolder(source / "Content", root / "Content",contentFilter) && CopyFolder(source / "Config", root / "Config");
     for (const auto& library : libraries) good = good && Copy(library, root / "Binaries" / library.filename());
     good = good && WriteLibraryList(root / "Binaries", libraries);
     // What the engine needs at run time. Scripts, sources and pages of the editor are not part of a game.

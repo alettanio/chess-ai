@@ -1,5 +1,6 @@
 #pragma once
 #include "App/UI/AreaPanel.hpp"
+#include "App/UI/PropertyRows.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
 /** @brief Widgets above the 3D view: mode, tools of Edit Mode, axis guides, hints and the selection rectangle. */
@@ -30,6 +31,26 @@ public:
     BPP::Button* AddMenuButton = nullptr;
     BppProperty(BindWidgetOptional)
     BPP::SegmentedControl* Shading = nullptr;
+    /** Switch for snapping and, beside it, what it does exactly. */
+    BppProperty(BindWidgetOptional)
+    BPP::UserWidget* SnapSwitch = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::Button* SnapButton = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::TextBlock* SnapText = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::UserWidget* SearchButton = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::UserWidget* SideButton = nullptr;
+    // ---- Panel at the right side of the picture, key N ---------------------
+    BppProperty(BindWidgetOptional)
+    BPP::Border* SidePanel = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::VerticalBox* SideRows = nullptr;
+    BppProperty(BindWidgetOptional)
+    BPP::SegmentedControl* DocumentTabs = nullptr;
+    BppFunction(Category="Viewport")
+    void DocumentChosen();
 
     // ---- Edit Mode. Layouts without these widgets still work ---------------
     BppProperty(BindWidgetOptional)
@@ -53,12 +74,19 @@ public:
     void OpenSelectMenu();
     BppFunction(Category="Viewport", Opens="AddMenu")
     void OpenAddMenu();
+    BppFunction(Category="Viewport", Opens="PickerMenu", Tooltip="Handles, axes and pivot")
+    void OpenHandles();
     BppFunction(Category="Viewport")
     void ShadingChosen();
 
+    ~ViewportPanel() override { RemoveFromParent(); sideRows.Clear(); }
+    void NativeOnInitialized() override;
     void OnRefresh() override;
     void OnAreaResized(FVector2D size) override;
 private:
+    FPropertyList sideRows;
+    FVector2D room;
+    void RefreshSide();
     void RefreshGuides();
     void RefreshEditMode();
 };

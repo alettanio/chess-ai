@@ -18,8 +18,14 @@ public:
     void Setup(const StudioUI::Asset& asset, float size);
     BppFunction()
     void Open();
+    void NativeOnInitialized() override;
+    bool OnDragOver(const BPP::FDragDropOperation&, const BPP::FPointerEvent&) override;
+    void OnDragLeave() override;
+    bool OnDrop(const BPP::FDragDropOperation&, const BPP::FPointerEvent&) override;
     BPP::FReply OnMouseButtonDown(const BPP::FPointerEvent& event) override;
 private:
     std::filesystem::path path;
+    bool folder = false;
+    std::string hudClass;
     std::string script;         ///< Class name when the file is a script.
 };

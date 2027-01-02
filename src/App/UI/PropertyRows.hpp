@@ -28,6 +28,8 @@ struct FPropertyField {
     static FPropertyField Heading(std::string label) { return Make(EKind::Heading, std::move(label)); }
     static FPropertyField Info(std::string label, std::function<std::string()> text, std::string tip = {});
     static FPropertyField Button(std::string label, std::string tip, std::function<std::string()> text, std::function<void()> press);
+    /** @brief Row for an option of the settings window. Nothing but a heading when the option does not exist. */
+    static FPropertyField Setting(const char* name);
     FPropertyField& Range(double low, double high, double step, int digits) { Min = low; Max = high; Step = step; Digits = digits; return *this; }
     FPropertyField& When(std::function<bool()> shown) { Shown = std::move(shown); return *this; }
     /** @brief Compare with a value of the program and offer to restore it. Set the functions Get and Set first. */
@@ -137,10 +139,14 @@ public:
     void Build(BPP::VerticalBox* container, const std::vector<FPropertyField>& fields);
     void Refresh(float width);
     size_t Num() const { return rows.size(); }
+    /** Only rows with this text in their name are shown. */
+    std::string Filter;
+    /** @brief True when at least one row has the text in its name. */
+    bool Matches(const std::string& text) const;
     /** @brief Row with this name, or null. */
     PropertyBase* Find(const std::string& label) const;
 private:
     BPP::VerticalBox* box = nullptr;
-    struct FRow { std::unique_ptr<StudioWidget> widget; PropertyBase* row = nullptr; };
+    struct FRow { std::unique_ptr<StudioWidget> widget; PropertyBase* row = nullptr; std::function<bool()> shown; };
     std::vector<FRow> rows;
 };

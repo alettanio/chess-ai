@@ -172,8 +172,15 @@ bool FTextEditor::Redo() {
 }
 
 void SetTextMeasure(FTextMeasure function, void* userData) { measure = function; measureData = userData; }
+static float textScale = 1;
+void SetTextScale(float scale) { textScale = scale; }
 float MeasureTextWidth(const char* text, size_t length, const FSlateFontInfo& font) {
     if (!length) return 0;
+    if (measure && textScale != 1) {
+        auto shown = font;
+        shown.Size *= textScale;
+        return measure(text, length, shown, measureData) / textScale;
+    }
     if (measure) return measure(text, length, font, measureData);
     // Without a font atlas (tests and tools) use an average character width.
     size_t characters = 0;

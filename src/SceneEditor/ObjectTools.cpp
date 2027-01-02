@@ -33,7 +33,7 @@ bool Scene::SetMesh(int i, std::shared_ptr<const EditMesh> mesh) {
     if (!mesh || i < 0 || i >= int(objects.size()) || !IsMesh(components[size_t(i)].kind)) return false;
     auto& component = components[size_t(i)];
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     // The own shape has to fit alone, because every modifier can be turned off.
     if (!mesh->ToTriangles(vertices, indices)) return false;
     glm::vec3 low, high;
@@ -51,7 +51,7 @@ bool Scene::SetMesh(int i, std::shared_ptr<const EditMesh> mesh) {
     ShowShape(i, vertices, indices, old);
     return true;
 }
-void Scene::ShowShape(int i, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices, glm::vec3 old) {
+void Scene::ShowShape(int i, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices, glm::vec3 old) {
     auto& object = objects[size_t(i)];
     auto& component = components[size_t(i)];
     // While vertices are dragged only their positions change.
@@ -68,10 +68,12 @@ void Scene::ShowShape(int i, std::vector<Vertex>& vertices, std::vector<uint16_t
             if (joint->b == component.uid) joint->anchorB += shift;
         }
     component.body.sleeping = false;
+    RefreshSkin(i);
+    component.solid.reset();
     if (moved) { movedMesh = i; dataDirty = true; }
     else geometryDirty = true;
 }
-void Scene::Modify(int i, std::shared_ptr<const EditMesh> own, std::vector<Vertex>& vertices, std::vector<uint16_t>& indices) {
+void Scene::Modify(int i, std::shared_ptr<const EditMesh> own, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
     EnsureIds();
     auto& component = components[size_t(i)];
     auto& cache = CacheOf(component.uid);
@@ -104,7 +106,7 @@ int Scene::JoinSelected() {
     for (const int i : parts) mesh->Append(*ModifiedMesh(i), inverse * Model(objects[size_t(i)].data));
     mesh->SelectAll(false);
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     if (!mesh->ToTriangles(vertices, indices)) return 0;
     Checkpoint();
     EnsureIds();
@@ -131,20 +133,24 @@ int Scene::CenterOrigins() {
     }
     return count;
 }
-int Scene::ApplyTransforms(bool position) {
+int Scene::ApplyTransforms(bool position, bool rotation, bool scale) {
     if (active < 0 || mode != Transform::None) return 0;
     int count = 0;
     for (int i = 0; i < int(objects.size()); ++i) if (objects[size_t(i)].data.selected && IsMesh(components[size_t(i)].kind)) {
         auto applied = objects[size_t(i)].data;
         if (!position) applied.position = glm::vec3(0);
+        if (!scale) applied.scale = glm::vec3(1);
+        if (!rotation) applied.rotation = glm::vec3(0);
         if (applied.rotation == glm::vec3(0) && applied.scale == glm::vec3(1) && applied.position == glm::vec3(0)) continue;
         auto mesh = std::make_shared<EditMesh>(*Mesh(i));
         if (!count++) Checkpoint();
-        mesh->Transform(Model(applied));
         auto& d = objects[size_t(i)].data;
+        // The scale works before the turn. What is written into the mesh has to give the same picture with the rest.
+        const auto whole = Model(d);
         if (position) d.position = glm::vec3(0);
-        d.rotation = glm::vec3(0);
-        d.scale = glm::vec3(1);
+        if (rotation) d.rotation = glm::vec3(0);
+        if (scale) d.scale = glm::vec3(1);
+        mesh->Transform(glm::inverse(Model(d)) * whole);
         SetMesh(i, mesh);
     }
     return count;
@@ -253,7 +259,7 @@ int Scene::SelectBox(glm::vec2 a, glm::vec2 b, float width, float height, bool e
     for (size_t i = 0; i < objects.size(); ++i) {
         auto& o = objects[i];
         if (!extend && !remove) o.data.selected = 0;
-        if (components[i].hidden || int(i) == preview) continue;
+        if (components[i].hidden || components[i].locked || int(i) == preview) continue;
         const auto model = matrix * Model(o.data);
         const auto inside = [&](glm::vec3 p) {
             const auto v = model * glm::vec4(p, 1);

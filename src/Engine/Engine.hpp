@@ -17,7 +17,12 @@
 #include "Engine/Renderer/Particles.hpp"
 #include "Engine/Renderer/OcclusionCuller.hpp"
 #include "Engine/Renderer/SceneTargets.hpp"
+#include "Core/Systems/TaskGraph.hpp"
+#include "Engine/Renderer/ComputePass.hpp"
+#include "Engine/Renderer/Skinning.hpp"
+#include "Engine/Renderer/PostProcess.hpp"
 #include "Engine/Renderer/ShadowMaps.hpp"
+#include "Engine/Renderer/Surroundings.hpp"
 #include "Engine/Renderer/TextureStreaming.hpp"
 #include "Core/Core.h"
 
@@ -40,8 +45,12 @@ struct UniformBufferObject {
     glm::mat4 shadowMatrix[4]{};
     glm::vec4 shadowEnd{0.f};
     glm::vec4 shadowInfo{0.f};                   // cascades, softness, strength, 1 / size
+    glm::mat4 camera{1.f}, previousCamera{1.f};
+    glm::vec4 screen{1.f}, history{0.f}, screenEffects{0.f}, clusterInfo{.1f, 100.f, 0.f, 0.f}, skyLight{0.f}, volumetric{0.f};
+    glm::vec4 probePlace[MaxProbes]{}, probeSize[MaxProbes]{};
+    glm::vec4 clock{0.f};
 };
-static_assert(sizeof(UniformBufferObject) == 832, "UniformBufferObject must match scene.glsl");
+static_assert(sizeof(UniformBufferObject) == 1328, "UniformBufferObject must match scene.glsl");
 /** How the picture waits for the monitor. */
 enum class EPresentMode : uint8_t {
     Automatic,      ///< Newest picture without tearing when the driver allows it.
@@ -88,9 +97,10 @@ public:
     /** Copies vertices and indices from the staging buffer to the given places. */
     void submitGeometry(VkDeviceSize vertices,VkDeviceSize indices,VkDeviceSize vertexTarget=0,VkDeviceSize indexTarget=0);
     /** Meshes in the vertex and index buffer. New ones are added at the end, so most changes copy little. */
-    struct FUploadedMesh { BPP::Mesh::Library::FMesh mesh; uint32_t vertex = 0, index = 0; };
+    struct FUploadedMesh { BPP::Mesh::Library::FMesh mesh; uint32_t vertex = 0, index = 0; std::shared_ptr<BPP::Mesh::FPackedIndices> packed; uint32_t words = 0; };
     struct { std::unordered_map<const BPP::Mesh::Cooked*, FUploadedMesh> meshes; uint32_t vertices = 0, indices = 0; } geometry;
     uint32_t objectscount;
+    uint32_t firstExtra = 0;            ///< Objects before the extras.
     HWND window;
 
     uint64_t frameCounter = 0;
@@ -143,6 +153,57 @@ public:
     FShadowMaps shadows;
     MsaaPass msaa;
 
+    /** One object in a small picture of its own, for editors of materials and other assets. It is not part of the scene. */
+    struct FAssetPreview {
+        bool active = false, failed = false;
+        const void* owner = nullptr;                ///< Editor that shows it. Only one can.
+        Object object;                              ///< Call rebuildScene after its triangles changed.
+        float yaw = .6f, pitch = .3f, distance = 2.2f;
+        glm::vec3 target{0};
+        glm::vec3 background{.035f, .04f, .05f};
+        uint32_t texture = UINT32_MAX;              ///< Index for widgets. The picture has Size pixels per side.
+        static constexpr uint32_t Size = 320;
+        FSkinPose pose;                             ///< For an object with bones, see setPreviewPose.
+        glm::vec3 Eye() const { const float cp = std::cos(pitch); return target + distance * glm::vec3(cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)); }
+        /** @brief From the object to the picture, where -1 to 1 is the visible part and Y goes down. */
+        BPP_ENGINE glm::mat4 Matrix() const;
+    } preview;
+    /** @brief Move the bones of the small picture. */
+    void setPreviewPose(const FSkinPose& pose) { preview.pose = pose; if (previewIndex != UINT32_MAX) setPose(previewIndex, pose); }
+    /** @brief True while changed materials are compiled. The old ones stay visible until then. */
+    bool isCompilingMaterials() const { return graphBuild != nullptr; }
+
+    // ---- What the program sets before setFrameUniforms ----------------------
+    /** Lamps of the scene, at most MaxSceneLights. When it is empty, the eight lamps of UniformBufferObject are used. */
+    std::vector<FSceneLight> lamps;
+    /** At most MaxProbes. New and changed ones take a picture of their surroundings, one per frame. */
+    std::vector<FSceneProbe> probes;
+    /** Look of the picture, see PostSettings.hpp. The console decides whether an effect is allowed at all. */
+    FPostProcess post;
+    /** Picture of the surroundings instead of the painted sky, or UINT32_MAX. */
+    uint32_t skyPicture = UINT32_MAX;
+    float skyTurn = 0;                                  ///< Of the picture in degrees.
+    float frameSeconds = 1 / 60.f;
+    /** @brief The camera jumped, so pictures of the last frame are of no use. */
+    void CutCamera() { effects.Forget(); cutCamera = true; }
+    /** @brief Take the pictures of all probes again. */
+    void RefreshProbes() { knownProbes.clear(); }
+    size_t NumProbesWaiting() const { return probes.size() - std::min(probes.size(), knownProbes.size()); }
+    FComputeContext compute;
+    FPostProcessor effects;
+    FSurroundings surroundings;
+    FLampAtlas lampAtlas;
+    /** @brief Set all console variables of the picture for a slow (0) to a very fast card (3). Works at any time, also in games. */
+    static void ApplyQuality(int level);
+    /** @brief The level whose values are set at the moment, or -1. */
+    static int CurrentQuality();
+    /** @brief Card, driver, memory and what the renderer uses of them, one line each. */
+    std::vector<std::string> describeDevice() const;
+    /** Extensions that were found and switched on. */
+    struct { bool memoryBudget = false, independentBlend = false, storageFormats = false, cubeArrays = false, wireframe = false; } features;
+    /** @brief Graphics memory in bytes: used by this program and what the system allows. Both are 0 when the driver does not tell. */
+    std::pair<uint64_t, uint64_t> memoryUse() const;
+
     std::vector<VkBuffer> uniformBuffers;
     std::vector<VkDeviceMemory> uniformBuffersMemory;
     std::vector<void*> uniformBuffersMapped;
@@ -183,7 +244,7 @@ public:
     /** Recreates swapchain-dependent resources after a resize. */
     void recswapchain();
     /** Loads a BC7 texture and returns its ID, or UINT32_MAX on failure. Larger levels follow when they are visible. A file is loaded once. */
-    uint32_t loadCachedTextureFromGPU(const std::string& filepath);
+    uint32_t loadCachedTextureFromGPU(const std::string& filepath, bool numbers = false);
     /** Releases a texture while preserving the IDs of other textures. */
     void unloadTextureFromGPU(uint32_t textureID);
     /** Uploads or replaces an R8 font texture and returns its texture ID. */
@@ -194,6 +255,15 @@ public:
     void updateObjects(const std::vector<Object>& objects);
     // Replace scene mesh buffers and rebind existing descriptors without losing textures.
     void rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud);
+    /**
+     * Drawn behind the objects of the scene, for example the parts of a landscape and its plants. They use shared meshes, so they are
+     * small. Call rebuildScene after the list was changed, or updateExtras when only places and materials are different.
+     */
+    std::vector<Object> extras;
+    void updateExtras();
+    /** @brief Move the bones and morph targets of an object with Object::skin. Call it after rebuildScene and when the pose changes. False if it has none. */
+    bool setPose(uint32_t object, const FSkinPose& pose);
+    FSkinning skinning;
     /**
      * Replaces the vertices of one object from the next frame on, without a pause and without a rebuild of the scene.
      * The object must have been uploaded with Object::editing, and the number of vertices must be the same.
@@ -255,6 +325,75 @@ private:
     void createLightSets();
     void bindShadowMap();
     void recordShadows(VkCommandBuffer commandBuffer, uint32_t currentFrame);
+    // SceneEffects.cpp
+    /** Parts of shader.frag that a scene may need. Every combination that appears gets pipelines of its own, so nothing pays for what is not used. */
+    enum ESceneFeatures : uint32_t { FeatureLamps = 1, FeatureScreen = 2, FeatureSurroundings = 4, FeatureFogVolume = 8, FeatureMaps = 16, FeatureSoftSun = 32, FeatureGraphs = 64, AllFeatures = 127,
+                                    // These change the pipelines and not the shader.
+                                    FeatureWireframe = 128, FeatureXRay = 256 };
+    struct FSceneVariant { VkPipeline solid = VK_NULL_HANDLE, equal = VK_NULL_HANDLE, blend = VK_NULL_HANDLE, special = VK_NULL_HANDLE, specialBlend = VK_NULL_HANDLE; };
+    std::unordered_map<uint32_t, FSceneVariant> sceneVariants;
+    uint32_t sceneFeatures = 0;
+    /** @brief Use the pipelines for these features, and create them when they are needed for the first time. */
+    void chooseVariant(uint32_t features);
+    struct FLampBuffer { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; char* data = nullptr; };
+    // MaterialShaders.cpp
+    /** @brief shader.frag with the functions of all materials made of nodes. */
+    std::string surfaceSource() const;
+    /** @brief Follow FMaterialLibrary: compile changed functions in the background and copy changed values. */
+    void updateMaterials(uint32_t frame);
+    void finishMaterials();
+    void recordPreview(VkCommandBuffer commands, uint32_t frame);
+    void destroyPreview();
+    struct FGraphBuild { uint64_t revision = 0; std::string code; std::vector<uint32_t> broken; std::vector<std::pair<uint32_t, std::string>> errors; };
+    std::shared_ptr<FGraphBuild> graphBuild;
+    FTask graphTask;
+    std::unordered_map<uint64_t, std::string> checkedGraphs;   ///< Message of the compiler for the code of single graphs. Only used by graphTask.
+    std::string graphCode;
+    uint64_t graphRevision = 0;
+    std::vector<FLampBuffer> graphBuffers;
+    std::vector<uint64_t> graphBufferRevisions;
+    double clockSeconds = 0;
+    VkPipeline previewPipeline = VK_NULL_HANDLE;
+    FComputeImage previewColor;
+    FComputeImage previewDepthImage;
+    VkFramebuffer previewFramebuffer = VK_NULL_HANDLE;
+    uint32_t previewIndex = UINT32_MAX;
+    void createEffects();
+    void destroyEffects();
+    void createEffectPipelines();
+    /** Which effects are wanted and allowed, and their images. */
+    void chooseEffects();
+    void bindEffects();
+    void writeLamps(uint32_t frame, UniformBufferObject& ubo);
+    void recordBeforeScene(VkCommandBuffer commands, uint32_t frame);
+    void recordProbe(VkCommandBuffer commands, uint32_t frame, size_t index);
+    void writeFrameValues(VkCommandBuffer commands, uint32_t frame, const UniformBufferObject& values);
+    void adaptQuality();
+    static int targetFps();
+    void recordEffects(VkCommandBuffer commands, uint32_t frame);
+    bool borrowedLamps = false;
+    uint64_t skyKey = 0;
+    FPostParts parts;
+    FPostResult shown;
+    bool volumetricFog = false, cutCamera = true, clustersUsed = false;
+    UniformBufferObject frameValues;
+    glm::mat4 lastCamera{1};
+    glm::vec2 jitter{0};
+    glm::uvec2 lastArea{0};
+    FComputeKernel clusterKernel, fogKernel;
+    FComputeImage emptyPicture, emptyVolume, emptyCube, fogVolume;
+    std::vector<FSceneProbe> knownProbes;
+    std::vector<uint32_t> lampUpdates;
+    bool lampsFresh = true;
+    std::vector<FLampBuffer> lampBuffers;
+    VkBuffer clusterBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory clusterMemory = VK_NULL_HANDLE;
+    VkRenderPass probePass = VK_NULL_HANDLE;
+    FComputeImage probeDepth;
+    std::vector<VkFramebuffer> probeFramebuffers;
+    VkPipeline blendPipeline = VK_NULL_HANDLE, specialPipeline = VK_NULL_HANDLE, specialBlendPipeline = VK_NULL_HANDLE, probePipeline = VK_NULL_HANDLE, probeSkyPipeline = VK_NULL_HANDLE;
+    int qualityStep = 0, calmFrames = 0;
+    double textureRoom = 0;
     VkDescriptorSetLayout lightSetLayout = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> lightSets, shadowSets;
     FShadowCascades cascades;
@@ -267,7 +406,7 @@ private:
     /** Only depth, the scene after it, and the sky behind everything. */
     VkPipeline depthPipeline = VK_NULL_HANDLE, equalPipeline = VK_NULL_HANDLE, skyPipeline = VK_NULL_HANDLE;
     void destroyScenePipelines();
-    void drawSceneOutput(VkCommandBuffer commandBuffer, VkRect2D area);
+    void drawSceneOutput(VkCommandBuffer commandBuffer, VkRect2D area, uint32_t frame);
     void recordHudPass(VkCommandBuffer commandBuffer, uint32_t currentFrame);
     void createComputePipeline();
     void createCommandPool();

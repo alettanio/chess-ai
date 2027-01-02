@@ -1,5 +1,5 @@
 #pragma once
-#include "App/UI/StudioWidget.hpp"
+#include "App/UI/Templates.hpp"
 #include "Core/ReflectionMarkers.hpp"
 
 /** @brief All editors for one area. The present one is marked. Buttons are named "Editor_" and the ID of the editor. */
@@ -13,27 +13,25 @@ BppClass(Category="Studio")
 class AreaMenu : public StudioMenu {
 public:
     BppProperty(BindWidget)
-    BPP::Button* SplitVerticalButton = nullptr;
+    MenuItem* SplitVerticalButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* SplitHorizontalButton = nullptr;
+    MenuItem* SplitHorizontalButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* JoinLeftButton = nullptr;
+    MenuItem* JoinLeftButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* JoinRightButton = nullptr;
+    MenuItem* JoinRightButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* JoinTopButton = nullptr;
+    MenuItem* JoinTopButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* JoinBottomButton = nullptr;
+    MenuItem* JoinBottomButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* SwapButton = nullptr;
+    MenuItem* SwapButton = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* FloatButton = nullptr;
+    MenuItem* FloatButton = nullptr;
     BppProperty(BindWidget)
-    BPP::TextBlock* FloatText = nullptr;
+    MenuItem* MaximizeButton = nullptr;
     BppProperty(BindWidget)
-    BPP::TextBlock* MaximizeText = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* CloseButton = nullptr;
+    MenuItem* CloseButton = nullptr;
     void OnRefresh() override;
 };
 /** @brief Menu of the line between two areas. */
@@ -41,13 +39,9 @@ BppClass(Category="Studio")
 class BorderMenu : public StudioMenu {
 public:
     BppProperty(BindWidget)
-    BPP::Button* FirstButton = nullptr;
+    MenuItem* FirstButton = nullptr;
     BppProperty(BindWidget)
-    BPP::TextBlock* FirstText = nullptr;
-    BppProperty(BindWidget)
-    BPP::Button* SecondButton = nullptr;
-    BppProperty(BindWidget)
-    BPP::TextBlock* SecondText = nullptr;
+    MenuItem* SecondButton = nullptr;
     void OnRefresh() override;
 };
 BppClass(Category="Studio")
@@ -56,7 +50,7 @@ public:
     BppProperty(BindWidget)
     BPP::TextBlock* Caption = nullptr;
     BppProperty(BindWidget)
-    BPP::Button* DeleteButton = nullptr;
+    MenuItem* DeleteButton = nullptr;
     void OnRefresh() override;
 };
 /** @brief Commands of the header of the viewport. */

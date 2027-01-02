@@ -35,22 +35,49 @@ namespace BPP::logger {
         g_log_buffer[g_buffer_idx++] = value;
     }
 
-    void initlogger(const char* filename) {
-        // CREATE_ALWAYS creates a new file or truncates the existing log.
-        g_file_handle = CreateFileA(
-            filename,
-            GENERIC_WRITE,
-            FILE_SHARE_READ,
-            NULL,
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            NULL
-        );
+    // Only the old runtime names and their numeric PID suffixes belong to us.
+    static bool legacyLog(std::string_view name) {
+        for (std::string_view base : {"bpp-engine.log", "bpp-game.log", "game.log"}) {
+            if (name == base) return true;
+            if (name.size() <= base.size() + 5 || name.substr(0, base.size()) != base ||
+                name[base.size()] != '.' || name.substr(name.size() - 4) != ".log") continue;
+            auto pid = name.substr(base.size() + 1, name.size() - base.size() - 5);
+            return pid.find_first_not_of("0123456789") == std::string_view::npos;
+        }
+        return false;
+    }
 
-        if (g_file_handle == INVALID_HANDLE_VALUE && GetLastError()==ERROR_SHARING_VIOLATION) {
-            std::string fallback=std::string(filename)+"."+std::to_string(GetCurrentProcessId())+".log";
-            g_file_handle=CreateFileA(fallback.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,
-                                      CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    static void cleanLegacyLogs() {
+        WIN32_FIND_DATAA file{};
+        HANDLE search = FindFirstFileA("*.log", &file);
+        if (search == INVALID_HANDLE_VALUE) return;
+        std::string newest;
+        FILETIME time{};
+        const bool migrate = GetFileAttributesA("previous.log") == INVALID_FILE_ATTRIBUTES;
+        do {
+            if (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            if (!legacyLog(file.cFileName)) continue;
+            if (migrate && CompareFileTime(&file.ftLastWriteTime, &time) > 0) {
+                if (!newest.empty()) DeleteFileA(newest.c_str());
+                newest = file.cFileName;
+                time = file.ftLastWriteTime;
+            } else DeleteFileA(file.cFileName);
+        } while (FindNextFileA(search, &file));
+        FindClose(search);
+        if (!newest.empty() && CopyFileA(newest.c_str(), "previous.log", TRUE)) DeleteFileA(newest.c_str());
+    }
+
+    void initlogger(const char* filename) {
+        if (std::string_view(filename) == "latest.log") {
+            // While another process has the session open, rename is denied and
+            // both processes append to the same file without sharing a seek offset.
+            MoveFileExA(filename, "previous.log", MOVEFILE_REPLACE_EXISTING);
+            g_file_handle = CreateFileA(filename, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (g_file_handle != INVALID_HANDLE_VALUE) cleanLegacyLogs();
+        } else {
+            g_file_handle = CreateFileA(filename, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         }
         if(g_file_handle==INVALID_HANDLE_VALUE){
             OutputDebugStringA("BPP: log file unavailable. Using console output.\n");

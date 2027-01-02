@@ -295,6 +295,7 @@ std::vector<FWidgetClass> Build() {
          Prop("NoKeyText", "Text", &InputKeySelector::NoKeySpecifiedText), Prop("AllowModifierKeys", "Behavior", &InputKeySelector::bAllowModifierKeys), Prop("GameKeys", "Behavior", &InputKeySelector::bGameKeys),
          Prop("FontSize", "Text", &InputKeySelector::FontSize, 6, 100), Prop("ForegroundColor", "Appearance", &InputKeySelector::ForegroundColor),
          Prop("BackgroundColor", "Appearance", &InputKeySelector::BackgroundColor)}));
+    for (auto& c : all) c.ForTools = c.Category == "Items";
     auto fixed = [&](const char* name, std::vector<FWidgetProperty> properties) {
         for (auto& c : all) if (c.Name == name) c.FixedProperties = std::move(properties);
     };

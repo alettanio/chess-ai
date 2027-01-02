@@ -1,7 +1,8 @@
 #include "Core/Core.h"
 #include "Core/Events/Events.hpp"
 #include "Engine/Hud/hud.hpp"
-#include "Engine/Hud/WidgetLibrary.hpp"
+#include "Engine/Hud/HudInstance.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include "PWidget/WidgetClass.hpp"
 #include <algorithm>
 #include <cstring>
@@ -192,7 +193,8 @@ namespace BPP {
     }
 
     // Shared parser that decodes v1500..v1707 into flat FHudSaveRecord entries.
-    static std::vector<FHudSaveRecord> DecodeHudRecords(const nwx::MappedView& mapped, uint16_t version, std::vector<FWidgetBlueprint>& classes) {
+    struct HudBytes { const void* data; size_t size; };
+    static std::vector<FHudSaveRecord> DecodeHudRecords(const HudBytes& mapped, uint16_t version, std::vector<FWidgetBlueprint>& classes) {
         const bool isV1600 = (version >= 1600);
         const bool isV1700 = (version >= 1700);
         const bool isV1701 = (version >= 1701);
@@ -452,7 +454,58 @@ namespace BPP {
         return records;
     }
 
-    HudDraw InstantiateHudRecords(const std::vector<FHudSaveRecord>& records, UserWidget* owner, std::vector<std::string>* names) {
+    static HudDraw BuildRecords(const std::vector<FHudSaveRecord>& records, UserWidget* owner,
+                                std::vector<std::string>* names, const FHudDocument* design);
+
+    static std::unique_ptr<UserWidget> MakeInstance(const FHudSaveRecord& instance, const FHudDocument* design, UserWidget* owner) {
+        const auto name=HudClassRef(instance);
+        if (name.empty()) return {};
+        // A malformed asset must not recursively construct itself.
+        static thread_local std::vector<std::string> active;
+        static thread_local size_t count=0;
+        if (active.empty()) count=0;
+        if (active.size()>=32 || ++count>4096 || std::find(active.begin(),active.end(),name)!=active.end()) return {};
+        active.push_back(name);
+        struct Pop { std::vector<std::string>& stack; ~Pop(){stack.pop_back();} } pop{active};
+        std::unique_ptr<UserWidget> widget;
+        if (design) {
+            const auto* entry=design->FindClass(name);
+            if (!entry) return {};
+            auto children=design->PageRecords(entry->RootId);
+            if (children.empty()) return {};
+            children.erase(children.begin());
+            for (auto& child:children) {
+                if (child.ParentId==entry->RootId) child.ParentId=0;
+                child.Events.clear();
+                if (!child.bIsVariable) child.Name.clear();
+            }
+            widget=std::make_unique<UserWidget>();
+            widget->SetOwnsChildren(false);
+            widget->Content=BuildRecords(children,widget.get(),&widget->WidgetNames,design);
+            widget->RebuildTree();
+        } else {
+            widget=BPP::CreateWidget(name);
+            if (!widget) return {};
+        }
+        auto& content=widget->Content;
+        for (size_t i=0;i<content.widgetIds.size() && i<widget->WidgetNames.size();++i) {
+            if (widget->WidgetNames[i].empty()) continue;
+            const auto prefix=HudOverridePrefix(content.widgetIds[i]);
+            auto& target=*content.allWidgets[i];
+            for (const auto& [key,value]:instance.Props) if (key.rfind(prefix,0)==0) {
+                const auto field=key.substr(prefix.size());
+                if (field=="Enabled") target.bIsEnabled=value.AsBool();
+                else if (field=="Opacity") target.RenderOpacity=std::clamp(float(value.AsFloat()),0.f,1.f);
+                else if (const auto* info=ClassOfWidget(target))
+                    if (const auto* p=info->FindAnyProperty(field)) p->Set(target,value);
+            }
+        }
+        widget->Owner=owner;
+        widget->NativePreConstruct();
+        return widget;
+    }
+
+    static HudDraw BuildRecords(const std::vector<FHudSaveRecord>& records, UserWidget* owner, std::vector<std::string>* names,const FHudDocument* design) {
         HudDraw hud;
         Keymapfinder<uint32_t, Widget*> widgetMap;
 
@@ -550,7 +603,9 @@ namespace BPP {
                     newWidget=std::move(w);break;
                 }
                 case 16: {
-                    auto w=std::make_unique<UserWidget>();w->Padding=rec.Padding;
+                    auto w=MakeInstance(rec,design,owner);
+                    if(!w) w=std::make_unique<UserWidget>();
+                    w->Padding=rec.Padding;
                     w->ColorAndOpacity=rec.Color;w->ForegroundColor=rec.ForegroundColor;
                     newWidget=std::move(w);break;
                 }
@@ -572,6 +627,7 @@ namespace BPP {
             if (!rec.Props.empty()) {
                 const auto* info = FindWidgetClass(rec.TypeMarker);
                 for (const auto& [name, value] : rec.Props) {
+                    if (HudInstanceKey(name)) continue;
                     if (const auto* property = info ? info->FindProperty(name) : nullptr) property->Set(*newWidget, value);
                     else if (ReportMissing) LOG_WARN("HUD: widget " + std::to_string(rec.WidgetId) + " has unknown property " + name, true);
                 }
@@ -671,20 +727,23 @@ namespace BPP {
         return hud;
     }
 
+    HudDraw InstantiateHudRecords(const std::vector<FHudSaveRecord>& records, UserWidget* owner, std::vector<std::string>* names) {
+        return BuildRecords(records,owner,names,nullptr);
+    }
+    std::unique_ptr<UserWidget> CreateDesignWidget(const std::vector<FHudSaveRecord>& records, const FHudDocument& document){
+        auto source=std::make_unique<UserWidget>();
+        source->Content=BuildRecords(records,nullptr,&source->WidgetNames,&document);
+        source->RebuildTree();
+        return source;
+    }
     std::unique_ptr<UserWidget> CreateWidget(const std::vector<FHudSaveRecord>& records){
         auto source=std::make_unique<UserWidget>();
         source->Content=InstantiateHudRecords(records,nullptr,&source->WidgetNames);
         source->RebuildTree();
         return source;
     }
-    HResult LoadHudDocument(const std::string& filename, FHudDocument& document) {
-        document = {};
-        WinResult state = WinResult::FILE_READ_FAILURE;
-        auto mapped = NwxReadfileMapped(filename, &state);
-        if (state == WinResult::FILE_FAILURE_CREATEFILEA) return HResult::WRONG_PATH;
-        if (state == WinResult::FILE_EMPTY) return HResult::FILE_IS_EMPTY;
-        if (state != WinResult::FILE_SUCES) return HResult::FILE_FAILED_TO_LOAD;
-        if (!mapped || mapped.size < 6 || mapped.size > UINT32_MAX) return HResult::WRONG_FILE;
+    static HResult ReadDocument(HudBytes mapped, FHudDocument& document) {
+        if (!mapped.data || mapped.size < 6 || mapped.size > UINT32_MAX) return HResult::WRONG_FILE;
 
         const uint8_t* rawData = reinterpret_cast<const uint8_t*>(mapped.data);
         uint32_t offset = 0;
@@ -698,6 +757,23 @@ namespace BPP {
             document = {};
             return HResult::WRONG_FILE;
         }
+    }
+    HResult LoadHudDocument(const std::string& filename, FHudDocument& document) {
+        document = {};
+        if (std::filesystem::u8path(filename).extension() == AssetExtension) {
+            FPackageReader package;
+            if (!package.Open(filename)) return HResult::FILE_FAILED_TO_LOAD;
+            const auto* record = HudRecord(package);
+            std::vector<uint8_t> bytes;
+            if (!record || !package.Read(*record,0,1,bytes)) return HResult::WRONG_FILE;
+            return ReadDocument({bytes.data(),bytes.size()}, document);
+        }
+        WinResult state = WinResult::FILE_READ_FAILURE;
+        auto mapped = NwxReadfileMapped(filename, &state);
+        if (state == WinResult::FILE_FAILURE_CREATEFILEA) return HResult::WRONG_PATH;
+        if (state == WinResult::FILE_EMPTY) return HResult::FILE_IS_EMPTY;
+        if (state != WinResult::FILE_SUCES) return HResult::FILE_FAILED_TO_LOAD;
+        return ReadDocument({mapped.data,mapped.size}, document);
     }
     bool LoadHudRecords(const std::string& filename, std::vector<FHudSaveRecord>& outRecords) {
         FHudDocument document;
@@ -885,6 +961,7 @@ namespace BPP {
         }
 
         // The program reloads its interface when the .hud file changes, so this file comes last.
-        return SaveHudNames(filename, document) && NwxWriteFile(filename, out.data(), out.size());
+        if (!SaveHudNames(filename, document) || !NwxWriteFile(filename, out.data(), out.size())) return false;
+        return !IsProjectHud(filename) || PackProjectHud(out);
     }
 }

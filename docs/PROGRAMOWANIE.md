@@ -16,6 +16,7 @@ Ten plik opisuje samo pisanie kodu w C++. Edytor i narzędzia opisuje [README](.
 - [Położenie i ruch](#położenie-i-ruch)
 - [Klawisze i funkcje do nich](#klawisze-i-funkcje-do-nich)
 - [Gotowa postać](#gotowa-postać)
+- [Ruch po schodach, w wodzie i samochody](#ruch-po-schodach-w-wodzie-i-samochody)
 - [Fizyka i zderzenia](#fizyka-i-zderzenia)
 - [Tworzenie i usuwanie obiektów](#tworzenie-i-usuwanie-obiektów)
 - [Szukanie obiektów i promienie](#szukanie-obiektów-i-promienie)
@@ -23,15 +24,27 @@ Ten plik opisuje samo pisanie kodu w C++. Edytor i narzędzia opisuje [README](.
 - [Kamera i mysz](#kamera-i-mysz)
 - [Wygląd, światło i siatki](#wygląd-światło-i-siatki)
 - [Słońce, niebo, mgła i cząsteczki](#słońce-niebo-mgła-i-cząsteczki)
+- [Obraz, światło i materiały](#obraz-światło-i-materiały)
 - [Interfejs gry](#interfejs-gry)
 - [Dźwięk](#dźwięk)
+- [Animacje postaci](#animacje-postaci)
+- [Postacie komputera (AI)](#postacie-komputera-ai)
+- [Komponenty](#komponenty)
+- [Rodzaje właściwości](#rodzaje-właściwości)
+- [Zasady gry i gracze](#zasady-gry-i-gracze)
+- [Zdarzenia i tagi](#zdarzenia-i-tagi)
+- [Prefaby](#prefaby)
+- [Teren, rośliny i drogi](#teren-rośliny-i-drogi)
+- [Bardzo duże mapy](#bardzo-duże-mapy)
 - [Zapis gry i poziomy](#zapis-gry-i-poziomy)
 - [Szukanie błędów](#szukanie-błędów)
 - [Matematyka](#matematyka)
 - [Praca w tle](#praca-w-tle)
+- [Awarie i kopie](#awarie-i-kopie)
 - [Modele i assety](#modele-i-assety)
 - [Mniej wierzchołków z daleka](#mniej-wierzchołków-z-daleka)
 - [Optymalizacje włączane z kodu](#optymalizacje-włączane-z-kodu)
+- [Pełne przykłady](#pełne-przykłady)
 - [Unreal Engine a BPP Engine](#unreal-engine-a-bpp-engine)
 - [Czego jeszcze nie ma](#czego-jeszcze-nie-ma)
 - [Lista funkcji](#lista-funkcji)
@@ -335,6 +348,44 @@ protected:
 
 Postać bez gracza: ustaw `bPlayerControlled = false` i poruszaj nią przez `AddMovementInput(kierunek)` oraz `Jump()`.
 
+## Ruch po schodach, w wodzie i samochody
+
+`UCharacterMovementComponent` liczy ruch dokładnie, zamiast zostawiać go siłom. `ACharacter` używa go po włączeniu **Advanced Movement** w Details. Do własnej klasy dodajesz go tak:
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class Climber : public APawn {
+public:
+    Climber() {
+        Movement = CreateDefaultSubobject<UCharacterMovementComponent>("Movement");
+        Movement->MaxStepHeight = 0.5f;           // Najwyższy stopień.
+        Movement->MaxSlope = 50;                  // Najbardziej strome zbocze w stopniach.
+        Movement->JumpMaxCount = 2;
+    }
+    UCharacterMovementComponent* Movement;
+protected:
+    void SetupInput(FInputComponent& Input) override {
+        Input.BindAxis("MoveForward", this, &Climber::Forward);
+        Input.BindAction("Jump", IE_Pressed, Movement, &UCharacterMovementComponent::Jump);
+        Input.BindAction("Jump", IE_Released, Movement, &UCharacterMovementComponent::StopJumping);
+    }
+    void Forward(float Value) { AddMovementInput(GetActorForwardVector(), Value); }
+};
+```
+
+| Potrzeba | Jak |
+| --- | --- |
+| Kucanie | `Crouch()`, `UnCrouch()`. Postać wstaje dopiero, gdy ma miejsce. |
+| Pływanie | Obiekt z fizyką Trigger i tagiem `Water`. |
+| Latanie | `SetMovementMode(EMovementMode::Flying)`. |
+| Wyrzucenie w górę | `Launch({0, 10, 0})`. |
+| Własny ruch | `EMovementMode::Custom` i własna wersja `MoveCustom`. |
+| Windy | Działają same. Postać jedzie i obraca się z tym, na czym stoi. |
+
+**Samochód:** dodaj `UVehicleComponent` do obiektu z ciałem Dynamic. Bez podanych kół robi cztery z rozmiaru ciała. Sterują nim `SetThrottle`, `SetSteering` i `SetBrake`, a zawieszenie i opony ustawisz w Details.
+
 ## Fizyka i zderzenia
 
 Fizykę dodajesz w Details → Physics albo z kodu przez `SetMotion`.
@@ -377,6 +428,10 @@ protected:
 | `IsOnGround()` | Czy stoi na czymś. |
 | `GetBody()` | Wszystkie ustawienia, także tłumienie. |
 | `GetWorld()->SetGravity({0, -3, 0})` | Grawitacja całej gry. |
+
+**Kształtem zamiast promieniem.** `SphereTraceSingle`, `BoxTraceSingle` i `CapsuleTraceSingle` przesuwają bryłę i podają pierwsze trafienie, `LineTraceMulti` podaje wszystkie, a `BoxOverlapActors` i `CapsuleOverlapActors` to, co jest w środku. `Hit.Surface` mówi, po czym się chodzi, np. `Metal`, jeśli obiekt ma materiał fizyczny z taką nazwą.
+
+**Pękanie.** Obiekt z włączonym Breaking pęka od mocnego uderzenia i wywołuje `OnBroken()`. Z kodu: `GetWorld()->BreakActor(aktor, punkt, siła)`.
 
 Złącza tworzy scena: `GetWorld()->GetScene().Connect(BPP::Physics::JointType::Hinge, a, b, punkt, oś)`, gdzie `a` i `b` to `GetIndex()` obiektów.
 
@@ -619,6 +674,110 @@ protected:
 - `StopEmitter(uchwyt)` kończy efekt. Cząsteczki, które już są, znikają po swoim czasie.
 - Stop przywraca słońce, niebo i mgłę sprzed Play.
 
+## Obraz, światło i materiały
+
+Wygląd obrazu zmienisz w **Details → Look** albo w kodzie. Każda scena ma własny, a **Choose a look** daje gotowe zestawy.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ACinema : public AActor {
+protected:
+    void BeginPlay() override {
+        GetWorld()->SetLook("Realistic");              // Neutral, Realistic, Cinematic, Night, Dream, OldFilm
+        auto& Look = GetWorld()->GetLook();
+        Look.Bloom = .4f;                              // poświata jasnych miejsc
+        Look.AutoExposure = 1;                         // oko przyzwyczaja się do jasności
+        Look.FocusDistance = 6;                        // ostro w odległości 6, dalej i bliżej rozmyte
+        Look.FocusRange = 2;
+    }
+    void OnClicked() override { GetWorld()->SetLook("Night", 3); }     // płynne przejście przez 3 sekundy
+};
+```
+
+| Pole `FPostProcess` | Działanie |
+| --- | --- |
+| `SkyLight`, `AmbientOcclusion`, `Reflections`, `ContactShadows`, `SoftShadows` | Światło z otoczenia, ciemniejsze kąty, odbicia ekranu, cienie styku i miękkie cienie słońca. |
+| `VolumetricFog`, `FogDistance`, `FogScattering` | Promienie światła we mgle. Potrzebna jest mgła sceny (`SetFog`). |
+| `ToneCurve`, `Exposure`, `AutoExposure`, `MiddleGray` | Jasność i krzywa: 1 brak, 2 ACES, 3 film, 4 neutralna. |
+| `Bloom`, `LensFlare`, `MotionBlur`, `FocusDistance`, `Vignette`, `Grain`, `ChromaticAberration` | Efekty obiektywu. |
+| `Saturation`, `Contrast`, `Temperature`, `Tint`, `Lift`, `Gamma`, `Gain` | Kolory. |
+
+**Wygląd w jednym miejscu:** dodaj **Add → Light → Look volume** albo komponent `UPostProcessComponent`. Działa, gdy kamera jest w środku pudełka.
+
+### Lampy i odbicia
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AStreetLamp : public AActor {
+public:
+    AStreetLamp() {
+        Lamp = CreateDefaultSubobject<ULightComponent>("Lamp");
+        Lamp->LightType = ELampType::Spot;             // Point, Spot albo Area
+        Lamp->OuterConeAngle = 45;
+        Lamp->Range = 12;
+        Lamp->bLightShadows = true;
+        Lamp->ShadowSoftness = .2f;                    // im większe źródło, tym bardziej miękki cień
+        Lamp->VolumetricIntensity = 2;                 // widoczny stożek we mgle
+        Probe = CreateDefaultSubobject<UReflectionProbeComponent>("Probe");
+        Probe->BoxExtent = {6, 3, 6};                  // w tym pudełku błyszczące rzeczy odbijają otoczenie
+    }
+    ULightComponent* Lamp;
+    UReflectionProbeComponent* Probe;
+};
+```
+
+- Reflektor i lampa prostokątna bez obrotu świecą w dół. Scena mieści 256 lamp, także z cieniami.
+- Cień lampy jest rysowany ponownie tylko wtedy, gdy w jej świetle coś się poruszy.
+- Obiekt `Light` ze sceny zmienisz przez `GetLampSettings()` i `SetLampSettings(...)`.
+- **Prawdziwe otoczenie:** zaimportuj plik `.hdr` i wybierz go w **Look → Surroundings → Picture**.
+
+### Mapy materiałów
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ARustyWall : public AActor {
+public:
+    BppProperty()
+    TAssetRef<EAssetType::Texture> Bumps;
+protected:
+    void BeginPlay() override {
+        if (Bumps) SetMaterialMap(EMaterialMap::Normal, Bumps);
+        SetMaterialMap(EMaterialMap::Roughness, "Rust#1");     // drugi kanał obrazka (zielony)
+        SetMetallic(1);
+        SetClearCoat(.8f);                                     // cienka warstwa lakieru
+        SetEmissionColor({1, .4f, .1f, 1});
+        SetTwoSided(true);
+        SetAlphaCut(.5f);                                      // przezroczyste miejsca tekstury stają się dziurami
+    }
+};
+```
+
+- Mapy: `Normal`, `Metallic`, `Roughness`, `Occlusion`, `Height`, `Emissive`, `Opacity`. Import glTF i FBX ustawia je sam. FBX zapisuje wszystkie, a glTF nie zna map `Height` i `Opacity`.
+- `Metallic` i `Roughness` mnożą się przez mapę, więc przy mapie ustaw je na 1.
+- **Instancja materiału:** prawy przycisk na materiale → **New instance of material**. Zapisuje tylko różnice, a resztę bierze z oryginału, także po jego zmianie.
+- Obiekt z materiałem podąża za nim, dopóki nie zmienisz mu własnych wartości.
+
+### Jakość na różnych kartach
+
+Look mówi, jak scena ma wyglądać, a ustawienia, na co pozwala komputer. **Settings → Rendering → Quality** ma poziomy Low, Medium, High i Ultra. W grze:
+
+```cpp
+#include "Gameplay/Game.hpp"
+#include "Core/Systems/Console.hpp"
+
+inline void ChooseQuality(int Level) {
+    FConsole::Get().Execute("r.Quality " + std::to_string(Level));   // 0 niska, 3 ultra
+    FConsole::Get().Execute("r.TAA 1; r.RenderScale 0.6");           // 36% pikseli, a obraz nadal ostry
+    FConsole::Get().Execute("r.AutoQuality 1; r.TargetFps 60");      // sam wyłącza efekty, gdy karta nie nadąża
+}
+```
+
 ## Interfejs gry
 
 Okno robisz w HudEditorze (**+**, nazwa `GameHud`). W C++ łączysz je z klasą:
@@ -677,6 +836,539 @@ protected:
 
 Jednocześnie gra do 32 dźwięków. `SetMasterVolume(0.5f)` zmienia głośność wszystkiego.
 
+## Animacje postaci
+
+Import `.fbx` lub `.gltf` z kośćmi tworzy model, szkielet i klipy. Grafy ze stanami robi się w edytorze animacji, a skrypt ustawia ich zmienne:
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class Knight : public ACharacter {
+public:
+    Knight() {
+        Body = CreateDefaultSubobject<UAnimationComponent>("Body");
+        Body->Model = "Knight";
+        Body->Graph = "Knight movement";
+        Body->RelativeLocation = {0, -1, 0};
+    }
+    UAnimationComponent* Body;
+protected:
+    void BeginPlay() override {
+        ACharacter::BeginPlay();
+        Body->OnNotify.Add([this](const std::string& Name, bool) { if (Name == "Step") Print("Krok"); });
+    }
+    void Tick(float DeltaTime) override {
+        ACharacter::Tick(DeltaTime);
+        Body->SetNumber("Speed", GetVelocity().Size());
+        if (GetWorld()->GetTimeSeconds() > 10 && !Body->IsRagdoll()) Body->StartRagdoll();
+    }
+};
+```
+
+| Funkcja | Działanie |
+| --- | --- |
+| `PlayAnimation("Bieg")`, `StopAnimation()` | Jeden klip zamiast grafu i powrót do niego. |
+| `SetNumber`, `SetToggle`, `SetTrigger`, `GetState` | Zmienne i stan automatu. |
+| `PlayMontage("Atak")`, `PlayMontageClip` | Jednorazowy ruch na wierzchu, np. tylko górna część ciała. |
+| `AttachActor(Miecz, "Hand")` | Obiekt trzyma się kości. |
+| `SetBoneRotation`, `SetPlace` | Obrót kości i cel dla IK oraz Look At. |
+| `SetMorphTarget("Smile", 1)` | Kształt twarzy. |
+| `StartRagdoll()`, `PushRagdoll(punkt, siła)`, `StopRagdoll()` | Bezwładne ciało i powrót do animacji. |
+
+Klip z ruchem korzenia przesuwa aktora, dopóki `bRootMotion` jest włączone. Dalekie i niewidoczne postacie są liczone rzadziej.
+
+## Postacie komputera (AI)
+
+Moduł AI składa się z czterech komponentów i jednego systemu. Każdy działa osobno, a razem dają strażnika, który chodzi po trasie, widzi gracza, goni go i szuka w ostatnim miejscu.
+
+| Klasa (nagłówek `Gameplay/AI.hpp`) | Do czego służy |
+| --- | --- |
+| `UNavigationComponent` | Chodzi po siatce nawigacji, omija innych, używa skoków i drabin. |
+| `UPerceptionComponent` | Widzi, słyszy i pamięta. |
+| `UBehaviorComponent` | Wykonuje drzewo zachowań i trzyma jego wartości (Blackboard). |
+| `UAISystem` | Siatka, hałasy, grupy i szukanie miejsc. Istnieje sam: `UAISystem::Get()`. |
+| `FBehaviorTask` | Własne zadanie w C++, widoczne w edytorze drzew. |
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AGateGuard : public ACharacter {
+public:
+    AGateGuard() {
+        bPlayerControlled = false;
+        WalkSpeed = 3;
+        Navigation = CreateDefaultSubobject<UNavigationComponent>("Navigation");
+        Senses = CreateDefaultSubobject<UPerceptionComponent>("Senses");      // widzi obiekty z tagiem Player
+        Mind = CreateDefaultSubobject<UBehaviorComponent>("Mind");
+        Mind->Tree = "Guard";                                                  // drzewo z edytora
+        Mind->Group = "Gate";
+    }
+    UNavigationComponent* Navigation;
+    UPerceptionComponent* Senses;
+    UBehaviorComponent* Mind;
+
+    BppFunction()
+    bool Shoot() {                                                             // woła ją zadanie Call Function
+        if (auto* Target = Mind->GetActor("Target")) return GetDistanceTo(Target) < 10;
+        return false;
+    }
+protected:
+    void BeginPlay() override {
+        ACharacter::BeginPlay();
+        Senses->OnSeen.Add([this](AActor* Who) { Print("Widzę: " + Who->GetName()); });
+        Senses->OnHeard.Add([this](const FNoise& Noise) { Mind->SetPlace("Noise", Noise.Location); });
+        Navigation->OnMoveFinished.Add([this](EPathResult Result) { if (Result == EPathResult::Blocked) Print("Nie ma przejścia"); });
+    }
+};
+```
+
+**W edytorze:** **Content → Add → Behavior tree** tworzy działające drzewo. Kliknij dwa razy, aby je otworzyć. Spacja dodaje węzeł, połączenie ciągniesz od kropki do kropki, a wyżej położone dzieci są pierwsze. **Assign** daje drzewo zaznaczonemu obiektowi. W trakcie gry edytor podświetla aktywne węzły i pokazuje wartości postaci, a zmiana drzewa działa od razu.
+
+### Nawigacja
+
+Siatka powstaje w tle ze wszystkich nieruchomych colliderów (Static) i sama się poprawia, gdy coś się zmieni. **Alt+N** ją pokazuje.
+
+| W Details → Navigation → Role | Działanie |
+| --- | --- |
+| Automatic | Liczą się collidery Static. |
+| Not at all | Obiekt jest pomijany. |
+| Kind of ground | Objętość obiektu zmienia koszt podłoża, np. na błoto. `Blocked` robi dziurę. |
+| Limit of the mesh | Siatka powstaje tylko w takich pudełkach. |
+| Jump or ladder | Połączenie dwóch miejsc: skok, drabina, teleport. |
+
+Rozmiar postaci i koszty podłoża są w **Details → Scene** i zapisują się w `Config/Navigation.json`.
+
+| Funkcja `UNavigationComponent` | Działanie |
+| --- | --- |
+| `MoveTo(FVector Cel, float Blisko = .5)` | Idzie do miejsca. Wynik daje `OnMoveFinished`: `Reached`, `Blocked` albo `Aborted`. |
+| `MoveToActor(AActor* Kto, float Blisko, bool Zawsze)` | Idzie do aktora, z `true` podąża bez końca. |
+| `StopMovement()`, `IsMoving()`, `GetRemainingDistance()` | Zatrzymanie, stan i pozostała droga. |
+| `SetAreaCost("Mud", 1)` | Inny koszt tylko dla tej postaci. 0 zabrania. |
+| `OnLink` | Własny ruch po skoku lub drabinie. Zwróć `true` i na końcu wywołaj `FinishLink()`. |
+
+Zwykły `AAIController` z `MoveToActor` i `MoveToLocation` też korzysta z siatki. Bez siatki idzie prosto.
+
+### Miejsca, hałas i grupy
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ACoward : public AActor {
+protected:
+    void OnClicked() override {
+        auto* Ai = UAISystem::Get();
+        FPlaceQuery Query;                                     // najbliższe miejsce, którego gracz nie widzi
+        Query.Around = Query.Me = GetActorLocation();
+        Query.That = GetWorld()->GetCameraLocation();
+        Query.Sight = FPlaceQuery::ESight::MustHide;
+        Query.Radius = 15;
+        for (const auto& Place : Ai->FindPlaces(Query)) GetComponentByClass<UNavigationComponent>()->MoveTo(Place.Location);
+
+        Ai->MakeNoise(GetActorLocation(), 20, "Scream", this); // inni to usłyszą
+        auto* Group = Ai->Join("Cowards", this);
+        Group->Board->Set("Alarm", true);                      // wartość widoczna dla całej grupy
+        if (Group->Take("Attack", this, 2)) Print("Atakować mogą najwyżej dwaj naraz");
+    }
+};
+```
+
+### Własne zadanie drzewa
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+static FBehaviorTask GReload("Reload", "Ładuje broń", {{"Seconds", FBehaviorField::EKind::Number, FJson(2.0)}}, [](FBehaviorTaskCall& Call) {
+    if (Call.bStart) Call.Mind.SetNumber("Ammo", 0);
+    if (Call.Context.time < Call.Context.Number("Seconds")) return EBehaviorResult::Running;
+    Call.Mind.SetNumber("Ammo", 30);
+    return EBehaviorResult::Succeeded;
+});
+```
+
+**Wydajność:** 100 strażników z pełnym drzewem, zmysłami i ruchem kosztuje około 0,5 ms na klatkę, a 500 osób w tłumie około 4 ms na krok. Postacie patrzą w różnych klatkach. **Ograniczenia:** jedna siatka ma jeden rozmiar postaci, a jej podłoże nie może być pionową ścianą.
+
+## Komponenty
+
+Aktor może składać się z części, które żyją razem z nim: siatek, świateł, kamer, stref i własnych klas.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ATank : public AActor {
+public:
+    ATank() {
+        Tower = CreateDefaultSubobject<UStaticMeshComponent>("Tower");
+        Tower->Shape = EComponentShape::Cylinder;
+        Tower->RelativeLocation = {0, .8f, 0};
+        Barrel = CreateDefaultSubobject<UStaticMeshComponent>("Barrel");
+        Barrel->RelativeLocation = {0, 0, -1};
+        Barrel->AttachToComponent(Tower);          // jedzie razem z wieżą
+        Zone = CreateDefaultSubobject<USphereComponent>("Zone");
+        Zone->SphereRadius = 5;
+    }
+    UStaticMeshComponent *Tower, *Barrel;
+    USphereComponent* Zone;
+protected:
+    void BeginPlay() override { Zone->OnComponentBeginOverlap.AddDynamic(this, &ATank::SomebodyCame); }
+    void Tick(float DeltaTime) override { Tower->AddRelativeRotation({0, 45 * DeltaTime, 0}); }
+    void SomebodyCame(UPrimitiveComponent*, AActor* Other) { if (Other) Print(Other->GetName() + " jest blisko"); }
+};
+```
+
+- **Bez kodu:** w **Details → Scripts → Add script or component** dodasz komponent do dowolnego obiektu. `AttachTo` to nazwa innego komponentu tego obiektu.
+- **W trakcie gry:** `AddComponent<T>("Nazwa")`, `GetComponentByClass<T>()`, `FindComponent("Nazwa")`, `Component->DestroyComponent()`.
+- **Położenie:** `RelativeLocation` liczy się od rodzica, a `GetComponentLocation()` podaje miejsce w świecie. `GetRootComponent()` to sam aktor.
+- **Zderzenia:** `Collision` ma wartości `None`, `Overlap` i `Block`. Części jednego aktora nie zderzają się ze sobą.
+
+| Komponent | Do czego |
+| --- | --- |
+| `UStaticMeshComponent` | Dodatkowa siatka z własnym materiałem. |
+| `UBoxComponent`, `USphereComponent`, `UCapsuleComponent` | Niewidoczna strefa lub przeszkoda. |
+| `ULightComponent` | Lampa: punkt, stożek lub prostokąt, z cieniami. |
+| `UReflectionProbeComponent`, `UPostProcessComponent` | Odbicia otoczenia i własny wygląd obrazu w pudełku. |
+| `USpringArmComponent`, `UCameraComponent` | Kamera na wysięgniku, który skraca się przy ścianie. |
+| `UParticleComponent` | Ogień, dym, iskry, wybuch lub śnieg. |
+| `USplineComponent` | Gładka ścieżka: `GetLocationAtDistance`, `FindDistanceNearestTo`. |
+| `UPhysicsComponent` | Fizyka samego aktora. |
+
+**Własny komponent** ma ten sam cykl życia co aktor. Zaczyna przed nim i kończy po nim:
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class UHealthComponent : public UActorComponent {
+public:
+    BppProperty(Min=1, Max=1000)
+    float MaxHealth = 100;
+    BppProperty(Min=0, Max=100)
+    float Regeneration = 5;
+    float Health = 0;
+    TMulticastDelegate<AActor*> OnDied;
+
+    void TakeDamage(float Amount) {
+        if (Health <= 0) return;
+        Health -= Amount;
+        if (Health <= 0) OnDied.Broadcast(GetOwner());
+    }
+protected:
+    void BeginPlay() override { Health = MaxHealth; }
+    void TickComponent(float DeltaTime) override { if (Health > 0) Health = FMath::Min(MaxHealth, Health + Regeneration * DeltaTime); }
+};
+```
+
+Kolejność: konstruktor, `OnRegister`, `InitializeComponent`, `BeginPlay`, `TickComponent` i `FixedTick`, `EndPlay`, `OnUnregister`. `Activate()` i `Deactivate()` włączają i wyłączają działanie. Każda widoczna lub zderzająca się część jest osobnym obiektem sceny, a scena mieści ich 2048.
+
+## Rodzaje właściwości
+
+`BppProperty()` działa z liczbami, `bool`, tekstem, enumami, a także z listami, mapami i własnymi strukturami. Wszystkie widać w Details, zapisują się ze sceną i zostają przy podmianie kodu.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppEnum()
+enum class ERarity { Common, Rare, Epic };
+
+BppStruct()
+struct FItem {
+    BppProperty()
+    std::string Name = "Moneta";
+    BppProperty(Min=1, Max=99)
+    int Count = 1;
+    BppProperty()
+    ERarity Rarity = ERarity::Common;
+};
+
+BppClass()
+class AChest : public AActor {
+public:
+    BppProperty()
+    std::vector<FItem> Items;
+    BppProperty()
+    std::map<std::string, float> Prices;
+    BppProperty()
+    FVector Spawn = FVector(0, 1, 0);
+    BppProperty()
+    TAssetRef<EAssetType::Sound> OpenSound;        // wybierany z listy assetów
+    BppProperty()
+    TActorRef<AActor> Door;                        // obiekt poziomu, wybierany z listy
+protected:
+    void OnClicked() override {
+        if (OpenSound) UGameplayStatics::PlaySound2D(OpenSound);
+        if (Door) Door->Destroy();                 // szukany dopiero w chwili użycia
+        for (const auto& Item : Items) Print(Item.Name + " x" + std::to_string(Item.Count));
+    }
+};
+```
+
+- `BppProperty(Transient)` nie trafia do zapisu gry.
+- `TActorRef` pamięta nazwę obiektu. Po zmianie nazwy wybierz go ponownie.
+- Zwykły wskaźnik do obiektu może przestać być ważny. `TWeakObjectPtr<T>` sam staje się pusty, gdy obiekt zniknie.
+
+## Zasady gry i gracze
+
+Wystarczy jedna klasa z `AGameMode` w skryptach. Uruchamia się sama i tworzy gracza przy obiekcie z tagiem `PlayerStart`.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AMyController : public APlayerController {
+protected:
+    void SetupInput(FInputComponent& Input) override { Input.BindKey(EKeys::R, IE_Pressed, [this] { if (auto* Mode = GetWorld()->GetScript<AGameMode>()) Mode->RestartPlayer(); }); }
+};
+
+BppClass()
+class AMyMode : public AGameMode {
+public:
+    AMyMode() { DefaultPawnClass = "ACharacter"; PlayerControllerClass = "AMyController"; }
+protected:
+    void BeginPlay() override { Print("Start"); }
+    void Tick(float) override { if (GetPlayerController()->PlayerState->Score >= 10) EndMatch(); }
+    void OnMatchEnded() override { Print("Koniec. Czas: " + std::to_string(int(GetGameState()->MatchTime)) + " s"); }
+};
+
+/** Pamięta monety między poziomami. */
+BppClass()
+class UMyGame : public UGameInstance {
+public:
+    BppProperty()
+    int Coins = 0;
+};
+
+/** Jeden na każdy poziom, tworzy się sam. */
+BppClass()
+class UWeather : public UWorldSubsystem {
+public:
+    float Rain = 0;
+protected:
+    void Tick(float DeltaTime) override { Rain = FMath::Min(1.f, Rain + DeltaTime * .01f); }
+};
+
+inline void AddCoin() {
+    if (auto* Game = UWorld::GetGameInstance<UMyGame>()) ++Game->Coins;
+    if (auto* Weather = GetWorld()->GetSubsystem<UWeather>()) Weather->Rain = 0;
+}
+```
+
+| Klasa | Żyje |
+| --- | --- |
+| `AGameMode`, `AGameState`, `APlayerController`, `APlayerState`, `UWorldSubsystem` | Jeden poziom. |
+| `UGameInstance`, `UGameInstanceSubsystem` | Od Play do Stop, także przy zmianie poziomów. |
+
+**Przeciwnik bez gracza:** `AAIController` idzie do celu po prostej i patrzy na niego. Nie zna mapy poziomu, więc ściana go zatrzyma.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AGuard : public ACharacter {
+public:
+    AGuard() { bPlayerControlled = false; }
+protected:
+    void BeginPlay() override {
+        ACharacter::BeginPlay();
+        Brain = GetWorld()->CreateInfo<AAIController>();
+        Brain->Possess(this);
+    }
+    void Tick(float DeltaTime) override {
+        if (auto* Player = GetWorld()->FindActor("PlayerPawn"); Player && !Brain->IsMoving() && Brain->LineOfSightTo(Player, 15)) Brain->MoveToActor(Player);
+        ACharacter::Tick(DeltaTime);
+    }
+    AAIController* Brain = nullptr;
+};
+```
+
+## Zdarzenia i tagi
+
+Części gry, które się nie znają, rozmawiają przez zdarzenia. Zdarzeniem jest dowolna struktura.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+struct FEnemyKilled { std::string Name; int Points; };
+
+BppClass()
+class AScoreBoard : public AActor {
+protected:
+    void BeginPlay() override { Killed = GetWorld()->GetMessages().Subscribe<FEnemyKilled>([this](const FEnemyKilled& Event) { Total += Event.Points; Print(Event.Name + ": " + std::to_string(Total)); }); }
+    FSubscription Killed;      // kończy się razem z aktorem
+    int Total = 0;
+};
+
+inline void Kill(AActor* Enemy) {
+    GetWorld()->GetMessages().Publish(FEnemyKilled{Enemy->GetName(), 10});     // od razu
+    FGameplayTagContainer Tags{"Enemy.Boss", "State.Burning"};
+    if (Tags.HasTag("Enemy")) Enemy->Destroy();                                // Enemy.Boss należy do Enemy
+}
+```
+
+`Queue(...)` wysyła zdarzenie na początku następnej klatki i jako jedyne działa z innych wątków. Subskrypcje zrób w `OnReloaded` ponownie, jeśli podmieniasz kod w trakcie gry.
+
+## Prefaby
+
+Prefab to grupa obiektów zapisana jako asset. Każde wstawione miejsce to instancja, która dostaje późniejsze zmiany prefabu.
+
+1. Zaznacz obiekty i wybierz z menu obiektu (Q) **Save as prefab**. Dzieci zaznaczonych obiektów wchodzą same.
+2. Dwuklik na prefabie w przeglądarce wstawia kolejną instancję.
+3. Zmień coś w jednej instancji. W **Details → Object** zobaczysz, co się różni, oraz przyciski **Apply to prefab**, **Revert changes** i **Unpack**.
+
+- **Zmiany własne** instancji zostają, gdy zmienia się prefab. Scena zapisuje tylko różnice.
+- **Prefab w prefabie:** dołącz instancję do innego obiektu i zapisz całość. **Wariant:** zmień instancję i zapisz ją jako nowy prefab.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+inline void SpawnHouse() {
+    if (auto* House = GetWorld()->SpawnPrefab("Buildings/House", {10, 0, 0}, {0, 90, 0})) {
+        House->AddActorWorldOffset({0, 1, 0});       // przesuwa cały dom
+        for (auto* Part : House->GetAttachedActors()) Print(Part->GetName());
+        House->SetTimer([House] { House->DestroyWithChildren(); }, 10);
+    }
+}
+```
+
+## Teren, rośliny i drogi
+
+**Add → Landscape** dodaje teren. Karta **Landscape** w Details ma pędzle (podnoszenie, obniżanie, wygładzanie, wyrównanie, szum, erozja, malowanie warstw, sadzenie), generator wzgórz, deszcz, import i eksport wysokości oraz cztery warstwy materiałów. W widoku: lewy przycisk rysuje, Ctrl robi odwrotnie, Shift wygładza, Alt z kółkiem zmienia rozmiar, Escape kończy.
+
+To samo z kodu (`SceneEditor/Landscape.hpp`):
+
+```cpp
+#include "Gameplay/Game.hpp"
+#include "SceneEditor/Landscape.hpp"
+
+BppClass()
+class AIsland : public AActor {
+protected:
+    void BeginPlay() override {
+        auto& Scene = GetWorld()->GetScene();
+        const int Ground = Scene.AddLandscape(4, 1);                 // 4 x 4 części po 64 jednostki
+        auto& Land = Scene.EditLandscape(Ground);
+        FLandscapeNoise Hills;
+        Hills.Seed = 7;
+        Hills.Height = 30;
+        Hills.Island = 1;
+        const auto Area = Land.Generate(Hills);
+        Land.Erode({40000});                                         // krople wody
+        Land.AutoPaint({});                                          // skała na stromych miejscach
+        Scene.LandscapeChanged(Ground, Area);                        // kolizje i rośliny
+
+        auto& Plants = Scene.EditFoliage(Ground);
+        FFoliageType Tree;
+        Tree.Mesh = "*Tree";                                         // albo nazwa modelu z projektu
+        Tree.Density = 1;                                            // sztuk na 100 jednostek kwadratowych
+        Tree.SlopeMax = 25;
+        Plants.Types = {Tree};
+        const float Half = Scene.components[Ground].landscape->Size() / 2;
+        Plants.Scatter(0, {-Half, -Half}, {Half, Half}, Scene.GroundOf(Ground), 7);
+
+        float Height = 0;
+        if (Scene.GroundBelow({10, 0, 10}, Height)) Print("Wysokość: " + std::to_string(Height));
+    }
+};
+```
+
+| Klasa lub funkcja | Działanie |
+| --- | --- |
+| `FLandscape::Apply(pędzel, miejsce, sekundy)` | Jeden krok pędzla. Zwraca zmieniony obszar. |
+| `Height`, `HeightAt`, `Normal`, `LayerAt`, `Ray` | Wysokość, nachylenie, siła warstwy i trafienie promieniem. |
+| `Import(plik, nisko, wysoko)`, `Export(plik)` | PNG 8 i 16 bitów oraz `.r16`. Zwracają opis błędu albo pusty tekst. |
+| `Level(linia, szerokość, skos, warstwa)` | Wyrównuje pas pod drogą. |
+| `FFoliage::Paint`, `Erase`, `Scatter`, `Settle` | Sadzenie, usuwanie, sadzenie według reguł i dopasowanie do nowego terenu. |
+| `Scene::EditLandscape(i)` | Daje teren do zmiany. Kopiuje tylko to, czego potrzebuje cofanie. |
+
+Teren zapisuje się razem z poziomem w osobnym pliku. Każda część ma sześć poziomów szczegółów, a rośliny są rysowane grupami po 16 × 16 jednostek. Rośliny z `Place Plants` i pędzla nie mają kolizji. Do drzew, w które można uderzyć, użyj **Place Objects**.
+
+### Drogi, rzeki, tory, mury
+
+**Add → Path or road** i wybór rodzaju. W widoku klikasz punkty, ciągniesz je, a Ctrl usuwa. **Level the ground** wyrównuje teren pod drogą.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ARoadBuilder : public AActor {
+protected:
+    void BeginPlay() override {
+        auto& Scene = GetWorld()->GetScene();
+        const int Road = Scene.AddPath({{0, 0, 0}, {30, 0, 10}, {60, 0, 0}}, FPath::EKind::Road);
+        auto Path = *Scene.components[Road].path;
+        Path.Width = 6;
+        Scene.SetPath(Road, Path);
+        Scene.LevelGround(Road, 4, 1);                               // skos 4 jednostki, warstwa 2
+        glm::vec3 Place, Direction;
+        if (Path.At(Path.Length() / 2, Place, Direction)) Print("Środek drogi: " + FVector(Place.x, Place.y, Place.z).ToString());
+    }
+};
+```
+
+### Świat z reguł (graf proceduralny)
+
+**Content → Add → Procedural graph** otwiera graf: punkty powstają po lewej, reguły je przesiewają, a wynik sadzi rośliny, stawia obiekty, maluje lub wyrównuje teren. **Run** wykonuje graf dla zaznaczonego obiektu i zastępuje to, co zrobił wcześniej. Ten sam graf i **Seed** dają zawsze ten sam świat.
+
+```cpp
+#include "Gameplay/Game.hpp"
+#include "SceneEditor/Procedural.hpp"
+
+BppClass()
+class AForestMaker : public AActor {
+public:
+    BppFunction()
+    void Grow(std::string Landscape) {
+        FProceduralGraph Graph;
+        const auto Points = Graph.Add("Surface Points"), Slope = Graph.Add("Slope"), Away = Graph.Add("Path Distance"), Trees = Graph.Add("Place Plants");
+        Graph.Find(Points)->values.Set("Density", 2.0);
+        Graph.Find(Away)->values.Set("From", 5.0);                   // nic nie rośnie na drogach
+        Graph.Connect(Points, Slope);
+        Graph.Connect(Slope, Away);
+        Graph.Connect(Away, Trees);
+        auto& Scene = GetWorld()->GetScene();
+        const auto Problem = Scene.RunProcedural(Scene.Find(Landscape), Graph);
+        if (!Problem.empty()) Print(Problem);
+    }
+};
+```
+
+## Bardzo duże mapy
+
+**Details → Scene → Large world → Make cells** dzieli poziom na komórki. Każda komórka to prefab, więc dwuklik otwiera ją do edycji, a **Back into the level** składa całość z powrotem. W grze działa `UWorldPartition`: czyta pliki w tle, ustawia obiekty małymi porcjami i usuwa dalekie. Z daleka komórka pokazuje uproszczony model.
+
+W poziomie zostają tereny, drogi, kamery, obiekty ze złączami oraz wszystko z tagiem `Always`.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AAirplane : public APawn {
+public:
+    AAirplane() { Source = CreateDefaultSubobject<UStreamingSourceComponent>("Source"); Source->Scale = 3; }   // wczytuje trzy razy dalej
+    UStreamingSourceComponent* Source;
+    FVector Home;
+    BppFunction()
+    void Teleport(FVector Where) {
+        UWorldPartition::Get()->LoadNow(Where);                      // cel jest gotowy, zanim gracz tam trafi
+        SetActorLocation(Where);
+    }
+protected:
+    void BeginPlay() override {
+        APawn::BeginPlay();
+        Home = GetActorLocation();
+        auto* World = UWorldPartition::Get();
+        World->OnCellLoaded.Add([](const FPartitionCell& Cell) { Print("Wczytano " + Cell.asset); });
+        World->OnOriginShifted.Add([this](FVector Shift) { Home -= Shift; });      // zapamiętane miejsca trzeba przesunąć
+    }
+};
+```
+
+**Move the middle at** przesuwa świat z powrotem do środka, gdy gracz odejdzie tak daleko, bo daleko od zera liczby są niedokładne. `UStreamingVolumeComponent` wczytuje jeden prefab, gdy ktoś podejdzie, np. wnętrze domu.
+
+**Ograniczenia:** naraz może istnieć 2048 obiektów, a podzielić można poziom, który sam się w tej liczbie mieści. Większy świat powstaje z kilku poziomów lub z komórek dopisanych ręcznie. Jeden teren jest zawsze wczytany w całości.
+
 ## Zapis gry i poziomy
 
 ```cpp
@@ -707,6 +1399,8 @@ public:
 };
 ```
 
+**Cały poziom naraz:** `UGameplayStatics::SaveLevelToSlot("slot1")` zapisuje położenie i właściwości wszystkich obiektów, ich komponenty, graczy oraz to, co zniknęło lub powstało. `LoadLevelFromSlot("slot1")` przywraca ten stan w tym samym poziomie.
+
 Zapisy są w folderze `Saved` projektu. `OpenLevel("Level2")` otwiera `Content/Level2.bppasset`, który zrobisz przez **File → Save level as**, a skrypty zaczynają od nowa. Po zatrzymaniu Play wraca scena, od której zaczynałeś.
 
 ## Szukanie błędów
@@ -724,7 +1418,7 @@ protected:
         GetWorld()->DrawDebugSphere(GetActorLocation(), 3, FColor::Red);
         GetWorld()->DrawDebugBox(GetActorLocation(), GetActorExtent(), GetActorRotation());
         BPP_PROFILE_SCOPE("Moj kod");                                                 // czas w profilerze (F3)
-        if (GetActorLocation().Y < -50) LOG_ERR("Obiekt spadł ze sceny");             // bpp-engine.log
+        if (GetActorLocation().Y < -50) LOG_ERR("Obiekt spadł ze sceny");             // latest.log
     }
 };
 ```
@@ -772,6 +1466,71 @@ public:
 ```
 
 Zadanie powinno skończyć się przed zmianą kodu i przed końcem gry, więc nie przechwytuj w nim `this`.
+
+### Zadania z wynikiem i kolejnością
+
+`FTaskGraph::Async<T>` zwraca `TTask<T>`. Wyjątek z zadania pojawia się w `Get()`.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ACounter : public AActor {
+    TTask<int> Work;
+protected:
+    void BeginPlay() override {
+        auto First = FTaskGraph::Run("Przygotuj", [] {}, {}, ETaskPriority::Low);
+        Work = FTaskGraph::Async<int>("Licz", [] { int Sum = 0; for (int i = 0; i < 1000000; ++i) Sum += i % 7; return Sum; }, {First}, ETaskPriority::High);
+    }
+    void Tick(float) override { if (Work.IsValid() && Work.IsReady()) { Print("Wynik: " + std::to_string(Work.Get())); Work = {}; } }
+    void EndPlay() override { if (Work.IsValid()) Work.Cancel(); }
+};
+```
+
+### Zapis, pliki i ustawienia
+
+| Klasa | Nagłówek | Do czego |
+| --- | --- | --- |
+| `FBinaryWriter`, `FBinaryReader` | `Core/Systems/Serialization.hpp` | Zapis binarny z sekcjami i wersjami. Zły plik daje `IsValid() == false`, a nie awarię. |
+| `FMigrations` | `Core/Systems/Serialization.hpp` | Poprawia stare pliki krok po kroku. |
+| `FVirtualFiles`, `FPackFile` | `Core/Systems/VirtualFiles.hpp` | Kilka folderów i paczek `.bpppak` jako jeden. Czytanie w tle. |
+| `FConfig` | `Core/Systems/Config.hpp` | Ustawienia silnika, projektu i gracza jedno na drugim. |
+| `GlobalMessages()` | `Core/MessageBus.hpp` | Wiadomości między modułami: od razu lub na końcu klatki. |
+| `FStackAllocator`, `TFrameAllocator`, `TReusePool` | `Core/Systems/Memory.hpp` | Pamięć na jedną klatkę i ponowne używanie obiektów. |
+
+```cpp
+#include "Gameplay/Game.hpp"
+#include "Core/Systems/Serialization.hpp"
+#include "Core/Files.hpp"
+
+struct FScore { std::string Name; int Points = 0; };
+inline std::string PackScores(const std::vector<FScore>& Scores) {
+    FBinaryWriter Out;
+    Out.Begin("Scores", 2);                                          // nazwa i wersja
+    Out << uint32_t(Scores.size());
+    for (const auto& Score : Scores) Out << Score.Name << Score.Points;
+    Out.End();
+    return Out.Take();
+}
+inline std::vector<FScore> UnpackScores(const std::string& Bytes) {
+    std::vector<FScore> Scores;
+    FBinaryReader In(Bytes);
+    uint32_t Count = 0;
+    if (!In.Begin("Scores")) return Scores;
+    In >> Count;
+    for (uint32_t i = 0; i < Count && In.IsValid(); ++i) { FScore Score; In >> Score.Name >> Score.Points; if (In.IsValid()) Scores.push_back(Score); }
+    return Scores;
+}
+inline bool SaveScores(const std::vector<FScore>& Scores) { return BPP::WriteFileSafely("Saved/Scores.bin", PackScores(Scores)); }   // stary plik zostaje, gdy zapis się nie uda
+```
+
+## Awarie i kopie
+
+- **Po awarii** w `Saved` powstaje `Crash <data>.txt` z opisem, miejscem w kodzie i ostatnimi wpisami logu oraz plik `.dmp` dla debuggera.
+- **Utrata karty graficznej** (np. nowy sterownik) zapisuje pracę i uruchamia program ponownie.
+- **Skrypt bez końca:** po czasie z `s.ScriptTimeLimit` w logu pojawia się nazwa skryptu i miejsce, w którym utknął.
+- **Kopie projektu:** raz dziennie i na żądanie (**File → Project copies**). **Check assets** szuka uszkodzonych i brakujących plików.
+- **Zapis:** poziomy, assety i ustawienia są najpierw pisane obok, a dopiero potem podmieniane.
 
 ## Modele i assety
 
@@ -878,14 +1637,14 @@ protected:
 
 BppClass()
 class CellRock : public AActor {
-    static BPP::Mesh::FSimpleMesh Cells(const std::vector<Vertex>& Vertices, const std::vector<uint16_t>& Indices, size_t Target) {
+    static BPP::Mesh::FSimpleMesh Cells(const std::vector<Vertex>& Vertices, const std::vector<uint32_t>& Indices, size_t Target) {
         BPP::Mesh::FSimpleMesh Mesh;
         const float Size = 2.5f / std::sqrt(float(Target));
-        std::map<std::array<int, 3>, uint16_t> Cells;
+        std::map<std::array<int, 3>, uint32_t> Cells;
         std::vector<float> Count;
         for (const auto& V : Vertices) {
             const auto C = glm::ivec3(glm::floor(V.pos / Size));
-            const auto [Cell, bNew] = Cells.try_emplace({C.x, C.y, C.z}, uint16_t(Mesh.vertices.size()));
+            const auto [Cell, bNew] = Cells.try_emplace({C.x, C.y, C.z}, uint32_t(Mesh.vertices.size()));
             if (bNew) { Mesh.vertices.push_back(V); Count.push_back(1); }
             else { Mesh.vertices[Cell->second].pos += V.pos; ++Count[Cell->second]; }
             Mesh.parents.push_back(Cell->second);       // Dokąd trafił stary wierzchołek.
@@ -893,7 +1652,7 @@ class CellRock : public AActor {
         for (size_t i = 0; i < Count.size(); ++i) Mesh.vertices[i].pos /= Count[i];
         for (size_t t = 0; t < Indices.size(); t += 3) {
             const auto A = Mesh.parents[Indices[t]], B = Mesh.parents[Indices[t + 1]], C = Mesh.parents[Indices[t + 2]];
-            if (A != B && B != C && C != A) for (const auto I : {A, B, C}) Mesh.indices.push_back(uint16_t(I));
+            if (A != B && B != C && C != A) for (const auto I : {A, B, C}) Mesh.indices.push_back(uint32_t(I));
         }
         return Mesh;
     }
@@ -1017,6 +1776,200 @@ W `ParallelTick` czytaj tylko dane, których nikt wtedy nie zmienia, i zapisuj t
 | `TArenaVector<T> v(GetWorld()->GetFrameArena())` | Pamięć tylko na tę klatkę. |
 | `BPP_SCOPE_TIMER("Nazwa")`, `BPP_COUNT("Nazwa", n)` | Czas i liczba w oknie Statistics. |
 
+## Pełne przykłady
+
+Każdy blok to cały plik. Skopiuj go do `Engine/Content` (lub `Source` projektu), naciśnij Play i dodaj klasę do obiektu na karcie **Scripts**. Postać gracza, drzewo strażnika, teren i graf świata są w rozdziałach powyżej.
+
+### Kamera za postacią
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AChaseCamera : public AActor {
+public:
+    BppProperty()
+    TActorRef<AActor> Target;
+    BppProperty(Min=1, Max=50)
+    float Distance = 6;
+    BppProperty(Min=0, Max=20)
+    float Smooth = 5;
+protected:
+    void BeginPlay() override { GetWorld()->SetViewTarget(this); }          // skrypt na obiekcie Camera
+    void Tick(float DeltaTime) override {
+        if (!Target) return;
+        const auto Look = Target->GetActorLocation() + FVector(0, 1.5f, 0);
+        auto Wanted = Look - Target->GetActorForwardVector() * Distance + FVector(0, 2, 0);
+        FHitResult Wall;                                                          // kamera nie wchodzi w ściany
+        if (GetWorld()->LineTraceSingle(Wall, Look, Wanted, Target.Get())) Wanted = Wall.ImpactPoint + Wall.ImpactNormal * 0.2f;
+        SetActorLocation(FMath::VInterpTo(GetActorLocation(), Wanted, DeltaTime, Smooth));
+        SetActorRotation(FMath::FindLookAtRotation(GetActorLocation(), Look));
+    }
+};
+```
+
+### Samochód
+
+Obiekt: **Cube** ze skalą 2 × 0.6 × 4 i fizyką **Dynamic**.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ACar : public APawn {
+public:
+    ACar() { Engine = CreateDefaultSubobject<UVehicleComponent>("Engine"); }
+    UVehicleComponent* Engine;
+protected:
+    void SetupInput(FInputComponent& Input) override {
+        Input.BindAxis("MoveForward", this, &ACar::Gas);
+        Input.BindAxis("MoveRight", this, &ACar::Turn);
+        Input.BindAction("Jump", IE_Pressed, this, &ACar::HandbrakeOn);
+        Input.BindAction("Jump", IE_Released, this, &ACar::HandbrakeOff);
+    }
+    void Tick(float) override {
+        GetWorld()->SetCameraOrbit(GetActorLocation() + FVector(0, 1, 0), {12, GetActorRotation().Yaw, 0}, 9);
+        GetWorld()->PrintString("Prędkość: " + std::to_string(int(FMath::Abs(Engine->GetForwardSpeed()) * 3.6f)) + " km/h", 0.1f, FColor::White, 1);
+    }
+    void Gas(float Value) { Engine->SetThrottle(Value); }
+    void Turn(float Value) { Engine->SetSteering(Value); }
+    void HandbrakeOn() { Engine->SetHandbrake(true); }
+    void HandbrakeOff() { Engine->SetHandbrake(false); }
+};
+```
+
+### Animowany NPC
+
+Model z kośćmi `Villager`, graf animacji `Villager movement` ze zmienną `Speed` i montaż `Wave`.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AVillager : public ACharacter {
+public:
+    AVillager() {
+        bPlayerControlled = false;
+        WalkSpeed = 1.5f;
+        Body = CreateDefaultSubobject<UAnimationComponent>("Body");
+        Body->Model = "Villager";
+        Body->Graph = "Villager movement";
+        Body->RelativeLocation = {0, -1, 0};
+        Navigation = CreateDefaultSubobject<UNavigationComponent>("Navigation");
+        Senses = CreateDefaultSubobject<UPerceptionComponent>("Senses");
+    }
+    UAnimationComponent* Body;
+    UNavigationComponent* Navigation;
+    UPerceptionComponent* Senses;
+protected:
+    void BeginPlay() override {
+        ACharacter::BeginPlay();
+        Senses->OnSeen.Add([this](AActor*) { Navigation->StopMovement(); Body->PlayMontage("Wave"); });
+        SetTimer([this] { Walk(); }, 4, true);
+        Walk();
+    }
+    void Walk() {
+        FVector Place;
+        if (UAISystem::Get()->RandomReachablePoint(GetActorLocation(), 12, Place)) Navigation->MoveTo(Place);
+    }
+    void Tick(float DeltaTime) override { ACharacter::Tick(DeltaTime); Body->SetNumber("Speed", GetVelocity().Size()); }
+};
+```
+
+### Materiał
+
+Materiał z węzłów robi się w edytorze, a parametry (`Scalar Parameter`, `Vector Parameter`) zmienia gra.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class AHotMetal : public AActor {
+public:
+    BppProperty(Min=0, Max=1)
+    float Heat = 0;
+protected:
+    void BeginPlay() override { ApplyMaterial("Hot metal"); }                       // materiał z parametrami Glow i Roughness
+    void Tick(float DeltaTime) override {
+        Heat = FMath::Max(0.f, Heat - DeltaTime * 0.1f);
+        SetVectorParameter("Glow", {4 * Heat, 1.2f * Heat, 0.2f * Heat});
+        SetScalarParameter("Roughness", FMath::Lerp(0.3f, 0.7f, Heat));
+    }
+    void OnClicked() override { Heat = 1; }
+};
+```
+
+### Prefab
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ASpawner : public AActor {
+public:
+    BppProperty()
+    TAssetRef<EAssetType::Prefab> Enemy;
+    BppProperty(Min=1, Max=100)
+    int Most = 5;
+protected:
+    void BeginPlay() override { SetTimer([this] { Spawn(); }, 3, true); }
+    void Spawn() {
+        if (!Enemy || int(GetWorld()->GetAllActorsWithTag("Enemy").size()) >= Most) return;
+        if (auto* Made = GetWorld()->SpawnPrefab(Enemy, GetActorLocation(), {0, FMath::RandRange(0.f, 360.f), 0})) Made->AddTag("Enemy");
+    }
+};
+```
+
+### Efekt cząsteczek
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class ACampfire : public AActor {
+public:
+    ACampfire() {
+        Fire = CreateDefaultSubobject<UParticleComponent>("Fire");
+        Fire->Effect = 0;                                                         // 0 ogień, 1 dym, 2 iskry, 3 wybuch, 4 śnieg
+        Light = CreateDefaultSubobject<ULightComponent>("Light");
+        Light->RelativeLocation = {0, 1, 0};
+    }
+    UParticleComponent* Fire;
+    ULightComponent* Light;
+protected:
+    void Tick(float) override { Light->Intensity = 6 + std::sin(GetWorld()->GetTimeSeconds() * 9) * std::sin(GetWorld()->GetTimeSeconds() * 5.3f) * 2; }      // ogień migocze
+};
+```
+
+### Interfejs gry
+
+Stronę `HealthHud` zrób w HudEditorze (`hudeditor.exe`) z tekstem `HealthText` i przyciskiem `RestartButton`.
+
+```cpp
+#include "Gameplay/Game.hpp"
+
+BppClass()
+class HealthHud : public BPP::UserWidget {
+public:
+    BppProperty(BindWidget)
+    BPP::TextBlock* HealthText = nullptr;
+    BppFunction()
+    void Restart() { GetWorld()->RestartLevel(); }                                // przypisz ją do OnClicked przycisku
+    void Show(int Health) { HealthText->Text = "Życie: " + std::to_string(Health); }
+};
+
+BppClass()
+class AHudOwner : public AActor {
+    std::unique_ptr<HealthHud> Hud;
+public:
+    int Health = 100;
+protected:
+    void BeginPlay() override { Hud = BPP::CreateWidget<HealthHud>(); if (Hud) Hud->AddToViewport(); }
+    void Tick(float) override { if (Hud) Hud->Show(Health); }
+    void EndPlay() override { Hud.reset(); }
+};
+```
+
 ## Unreal Engine a BPP Engine
 
 | Unreal | BPP Engine |
@@ -1025,7 +1978,11 @@ W `ParallelTick` czytaj tylko dane, których nikt wtedy nie zmienia, i zapisuj t
 | `AActor`, `APawn`, `ACharacter` | Te same nazwy i główne funkcje. |
 | `SetupPlayerInputComponent(UInputComponent*)` | `SetupInput(FInputComponent& Input)`, dalej `Input.BindAction(…)`. |
 | `NotifyHit`, `NotifyActorBeginOverlap` | `OnHit`, `OnBeginOverlap`. |
-| `AGameModeBase` | Klasa z `BppScript`. |
+| `AGameModeBase`, `APlayerController`, `UGameInstance` | `AGameMode`, `APlayerController`, `UGameInstance`. |
+| `CreateDefaultSubobject`, `UStaticMeshComponent` | Te same nazwy. |
+| `USTRUCT()`, `TArray` w `UPROPERTY()` | `BppStruct()`, `std::vector` w `BppProperty()`. |
+| `TSoftObjectPtr`, `TWeakObjectPtr` | `TAssetRef<EAssetType::…>`, `TActorRef<T>`, `TWeakObjectPtr<T>`. |
+| Blueprint jako prefab | Prefab: `SpawnPrefab("Nazwa")`. |
 | `UUserWidget`, `meta=(BindWidget)` | `BPP::UserWidget`, `BppProperty(BindWidget)`. |
 | `GEngine->AddOnScreenDebugMessage` | `Print(…)` lub `GetWorld()->PrintString(…)`. |
 | `UE_LOG` | `LOG_OUT`, `LOG_WARN`, `LOG_ERR`. |
@@ -1037,7 +1994,7 @@ W `ParallelTick` czytaj tylko dane, których nikt wtedy nie zmienia, i zapisuj t
 
 ## Czego jeszcze nie ma
 
-- Animacji szkieletowych, nawigacji (NavMesh), sieci i padów.
+- Padów, kilku widoków naraz i okien poza programem. Pełna lista jest w docs/ROADMAP.md.
 
 ## Lista funkcji
 
@@ -1056,6 +2013,7 @@ Funkcje pogrupowane według nagłówków. Lista powstaje z kodu: po zmianie siln
 | `template<class T> const T* Cast(const AActor* Actor)` |  |
 | `bool IsValid(const AActor* Actor)` |  |
 | `bool IsActorClass(const BppClass& Class)` | True for classes that can be added to an object. |
+| `bool IsComponentClass(const BppClass& Class)` | True for components, which can be added to an object in the same way. |
 | `std::vector<std::pair<std::string, BppValue>> DefaultValues(const BppClass& Class)` | All properties with the values of a new object, by name. |
 
 #### FHitResult
@@ -1067,8 +2025,10 @@ What a line or a collision touched.
 | `bool bBlockingHit = false` |  |
 | `FVector ImpactPoint, ImpactNormal` |  |
 | `float Distance = 0` |  |
+| `std::string Surface` | Name of the surface from the physics material, for example "Metal". |
 | `float Impulse = 0` | Strength of a collision. 0 for a line. |
 | `AActor* Actor = nullptr` |  |
+| `class UPrimitiveComponent* Component = nullptr` | Part of the actor that was touched. Null for the object itself. |
 | `AActor* GetActor() const` |  |
 
 #### AActor
@@ -1090,7 +2050,8 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void SetupInput(FInputComponent& Input)` | Connect keys to functions. Called before BeginPlay and again after new code was loaded. |
 | `void SetupTimers()` | Start timers here. Called before BeginPlay and again after new code was loaded, because that ends all timers. |
 | `void OnHit(AActor* Other, const FHitResult& Hit)` | The object started to touch another one. |
-| `void OnBeginOverlap(AActor* Other)` | Something entered or left. One of both objects is a trigger. |
+| `void OnBroken()` | The object fell into pieces, see "Breaks" in Details and UWorld::BreakActor. It is hidden now. |
+| `void OnBeginOverlap(AActor* Other)` |  |
 | `void OnEndOverlap(AActor* Other)` |  |
 | `void OnClicked()` | The left mouse button was pressed over the object. |
 | `void OnReloaded()` | New code was loaded while the game runs. Properties have their old values, other members start again. |
@@ -1127,6 +2088,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `FVector GetActorExtent() const` | Size of the box around the object, half of each side. |
 | `void AttachToActor(AActor* Parent)` | Move with another actor from now on. Null ends it. |
 | `AActor* GetAttachParentActor() const` |  |
+| `std::vector<AActor*> GetAttachedActors() const` |  |
 | `void SetActorHiddenInGame(bool bHidden)` |  |
 | `bool IsHidden() const` |  |
 | `bool SetTexture(const std::string& Asset)` | Texture asset, for example "grass" or "Car:paint". Empty removes the texture. See Engine/Assets/Assets.hpp for names. |
@@ -1153,6 +2115,18 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `float GetLightIntensity() const` |  |
 | `void SetLightColor(const BPP::FLinearColor& Color)` |  |
 | `void SetLightRange(float Range)` |  |
+| `void SetLampSettings(const FLampSettings& Settings)` | Everything else about a lamp: cone, rectangle, shadows. For example auto L = GetLampSettings(); L.type = ELightType::Spot; L.shadows = true; SetLampSettings(L); |
+| `FLampSettings GetLampSettings() const` |  |
+| `bool SetMaterialMap(EMaterialMap Map, const std::string& Texture)` | Use a picture for a part of the surface: EMaterialMap::Normal, Roughness, Metallic and others. "Rust#1" reads the second channel. |
+| `bool SetScalarParameter(const std::string& Name, float Value)` | Change a parameter of a material made of nodes, for this object alone. False if the material has no such parameter. Fast enough for every frame. |
+| `bool SetVectorParameter(const std::string& Name, const BPP::FLinearColor& Value)` |  |
+| `bool SetTextureParameter(const std::string& Name, const std::string& Texture)` |  |
+| `float GetScalarParameter(const std::string& Name) const` |  |
+| `BPP::FLinearColor GetVectorParameter(const std::string& Name) const` |  |
+| `void SetEmissionColor(const BPP::FLinearColor& Color)` |  |
+| `void SetClearCoat(float Strength, float Roughness = .1f)` | A thin layer of varnish, 0 to 1. |
+| `void SetTwoSided(bool bTwoSided)` | The back of the surface is visible as well. |
+| `void SetAlphaCut(float Opacity)` | Pixels of the texture with less opacity become holes. 0 switches it off. |
 | `void SetFieldOfView(float Degrees)` | Only for cameras, in degrees. |
 | `bool AddBody(EBody Kind)` | Give the object physics like the buttons in Details, for example EBody::Dynamic or EBody::Character. |
 | `bool RemoveBody()` |  |
@@ -1177,6 +2151,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `bool IsOnGround() const` | Standing on something. |
 | `BPP::Physics::Body* GetBody() const` | Every setting of the body. |
 | `void Destroy()` | Remove the object at the end of the frame. |
+| `void DestroyWithChildren()` | The same for everything that is attached to it, for example all parts of a prefab. |
 | `void SetLifeSpan(float Seconds)` | Destroy the object after some seconds. 0 stops the countdown. |
 | `float GetLifeSpan() const` |  |
 | `bool IsPendingKill() const` |  |
@@ -1188,6 +2163,14 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `bool IsPooled() const` | Waiting in the pool of AcquireActor. |
 | `void DisableInput()` |  |
 | `void EnableInput()` |  |
+| `template<class T> T* CreateDefaultSubobject(const std::string& Name)` | Component that every actor of this class has. Call it in the constructor. |
+| `template<class T> T* AddComponent(const std::string& Name = {})` | New component while the game runs. It has begun play when this returns. Null outside of the game. |
+| `UActorComponent* AddComponent(const std::string& ClassName, const std::string& Name)` | The same with the name of a class. Null when it is no component. |
+| `template<class T> T* GetComponentByClass() const` | First component of a class or of one that derives from it. |
+| `template<class T> std::vector<T*> GetComponents() const` |  |
+| `UActorComponent* FindComponent(const std::string& Name) const` |  |
+| `size_t GetNumComponents() const` |  |
+| `USceneComponent* GetRootComponent() const` | The object itself as a component. Everything without another parent is attached to it. |
 | `FTimerManager& GetWorldTimerManager() const` | Timers stop by themselves together with the game. |
 | `template<class T> FTimerHandle SetTimer(void (T::*Function)(), float Seconds, bool bLoop = false)` | Call a member function later. The timer ends when the actor is destroyed. |
 | `FTimerHandle SetTimer(std::function<void()> Function, float Seconds, bool bLoop = false)` |  |
@@ -1229,10 +2212,12 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `AActor* SpawnCopy(const AActor* Original, const FVector& Location, const FRotator& Rotation = {})` | Copy of an object with its mesh, physics and scripts, like a prefab. Put a hidden original into the scene. |
 | `AActor* SpawnCopy(const std::string& Name, const FVector& Location, const FRotator& Rotation = {})` |  |
 | `AActor* SpawnModel(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1))` | Place a model asset. Returns its first part, and all others are attached to it. |
+| `AActor* SpawnPrefab(const std::string& Asset, const FVector& Location = {}, const FRotator& Rotation = {}, const FVector& Scale = FVector(1))` | Place an instance of a prefab. Returns its root, and all other objects are attached to it. Their scripts have begun. |
 | `bool DestroyActor(AActor* Actor)` |  |
 | `AActor* FindActor(const std::string& Name)` | Object with this name. Works for objects without scripts as well. |
 | `template<class T> T* FindActor(const std::string& Name)` |  |
 | `template<class T> std::vector<T*> GetAllActorsOfClass()` |  |
+| `template<class T> std::vector<T*> GetAllComponents() const` | Components of a class on all objects, also on those without a class of their own. |
 | `template<class T> T* GetActorOfClass()` |  |
 | `std::vector<AActor*> GetAllActorsWithTag(const std::string& Tag)` |  |
 | `std::vector<AActor*> GetActors() const` | Every script that belongs to an object. |
@@ -1244,8 +2229,24 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void ReleaseActor(AActor* Actor)` | Put an actor back into its pool. The end of its LifeSpan does the same. One that never came from there is destroyed. |
 | `template<class T> size_t PrepareActors(size_t Count, const FActorSpawnParameters& Parameters = {})` | Create actors for later, for example while the level starts. Returns how many wait now. |
 | `size_t GetNumPooledActors() const` |  |
+| `AInfo* CreateInfo(const std::string& ClassName)` | New controller, state or other class deriving from AInfo. It ends with the level. |
+| `template<class T> T* CreateInfo()` |  |
+| `std::vector<AInfo*> GetInfos() const` |  |
+| `template<class T> T* GetInfo() const` |  |
+| `static UGameInstance* GetGameInstance()` | Lives until Stop, also while levels change. |
+| `template<class T> static T* GetGameInstance()` |  |
+| `template<class T> T* GetSubsystem() const` | The one object of a class deriving from UWorldSubsystem or UGameInstanceSubsystem. |
+| `FJson SaveState() const` | Places and properties of all objects, destroyed and spawned ones, components and players. |
+| `bool LoadState(const FJson& Data)` | Return to a saved state of the same level. |
 | `bool LineTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, const AActor* Ignore = nullptr)` | First object with physics between two points. |
 | `std::vector<AActor*> SphereOverlapActors(const FVector& Center, float Radius, const AActor* Ignore = nullptr)` |  |
+| `std::vector<FHitResult> LineTraceMulti(const FVector& Start, const FVector& End, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` | Everything along a line, the nearest first. |
+| `bool SphereTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, float Radius, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` | Move a shape along a line and find what it touches first. The half height of a capsule contains its round ends. |
+| `bool BoxTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, const FVector& HalfSize, const FRotator& Rotation = FRotator(), const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` |  |
+| `bool CapsuleTraceSingle(FHitResult& Hit, const FVector& Start, const FVector& End, float Radius, float HalfHeight, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` |  |
+| `std::vector<AActor*> BoxOverlapActors(const FVector& Center, const FVector& HalfSize, const FRotator& Rotation = FRotator(), const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` |  |
+| `std::vector<AActor*> CapsuleOverlapActors(const FVector& Center, float Radius, float HalfHeight, const AActor* Ignore = nullptr, uint16_t LayerMask = 0xFFFF)` |  |
+| `int BreakActor(AActor* Actor, const FVector& Point, const FVector& Impulse = FVector())` | Break an object into pieces, for example after an explosion. Returns how many. See "Breaks" in Details. |
 | `std::vector<AActor*> GetActorsInRadius(const FVector& Center, float Radius, const AActor* Ignore = nullptr)` | All objects in a ball, in the order of the scene. |
 | `template<class T> std::vector<T*> GetActorsInRadius(const FVector& Center, float Radius, const AActor* Ignore = nullptr)` |  |
 | `template<class T = AActor> T* GetNearestActor(const FVector& Center, float MaxDistance = 1e6f, const AActor* Ignore = nullptr)` | Nearest object with a script of this class, or null. |
@@ -1263,15 +2264,22 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void OpenLevel(const std::string& Name)` | Open another scene of the project, for example "Level2". |
 | `void QuitGame()` | End Play. |
 | `FTimerManager& GetTimerManager()` |  |
+| `FMessageBus& GetMessages()` | Events between parts of the game that do not know each other, see Core/MessageBus.hpp. |
+| `static const char* RunningScript()` | Class and function that is running now, or null. Other threads may ask, for example for reports. |
+| `static uint64_t ScriptCall()` | Number of the running call, 0 between calls. The same number for a long time means a loop without an end. |
 | `FArena& GetFrameArena()` | Memory for this frame only: TArenaVector<int> List(GetWorld()->GetFrameArena()); It is empty again at the next Tick. |
 | `static float PhysicsStep()` | Seconds of one step of physics, 1/120 unless p.StepRate was changed. |
 | `void SetViewTarget(const AActor* Actor)` | Look through a camera object, or from the place of any other object. |
+| `bool HasViewTarget() const` |  |
 | `bool SetViewTarget(const std::string& Name)` |  |
 | `void SetCameraLocationAndRotation(const FVector& Location, const FRotator& Rotation, float FieldOfView = 0)` | Place the view freely. Field of view 0 keeps the present one. |
 | `void SetCameraOrbit(const FVector& Target, const FRotator& Rotation, float Distance, float FieldOfView = 0)` | Look at a point from a distance. Yaw 0 looks along -Z. |
 | `FVector GetCameraLocation() const` |  |
 | `FRotator GetCameraRotation() const` |  |
 | `BPP::SceneEditor::FEnvironment& GetEnvironment()` | Direct access to everything in Details, Scene. Stop gives the old values back. |
+| `FPostProcess& GetLook()` | How the picture looks: glow, focus, colors, reflections and more. Changes are visible at once. GetWorld()->GetLook().Bloom = .5f; GetWorld()->GetLook().FocusDistance = 4; |
+| `bool SetLook(const std::string& Preset, float Seconds = 0)` | A ready look: Neutral, Realistic, Cinematic, Night, Dream or OldFilm. With seconds it changes slowly. |
+| `void SetLook(const FPostProcess& Look, float Seconds = 0)` |  |
 | `void SetSun(float Height, float Direction, float Strength = 1, const FLinearColor& Color = FColor::White)` | Height above the horizon and direction around the vertical axis in degrees. |
 | `void SetSkyVisible(bool bVisible)` |  |
 | `void SetSkyColors(const FLinearColor& Zenith, const FLinearColor& Horizon, const FLinearColor& Ground)` |  |
@@ -1299,7 +2307,8 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `void Tick(float real, bool playing, bool focused)` | *real*: Seconds of real time. The mouse and pages go on while the game is paused. |
 | `void FixedTick(float step)` |  |
 | `void AfterStep()` | Report touches of the last physics step. |
-| `void EndPlay()` |  |
+| `void AfterAnimations()` | Tell components what their animations did. |
+| `void EndPlay(bool stop = true)` | *stop*: False while another level follows, so the game instance stays. |
 | `void MousePressed()` |  |
 | `void BeginReload()` | Remove all script objects and remember their properties, because their code is replaced. |
 | `void EndReload(std::vector<std::unique_ptr<BppScript>> global)` |  |
@@ -1311,6 +2320,7 @@ Base class of code for objects. Add it to an object in Details > Scripts or crea
 | `uint64_t ShapeRevision() const` | Changes whenever debug shapes changed. |
 | `void CollectShapes(std::vector<OverlayShape>& out) const` |  |
 | `bool UsesCamera() const` | True after the game placed the camera, which then has to be given back. |
+| `void UseEditorView()` | Keep scripted cameras separate from the editor's inspection view. |
 | `bool WantsRestart() const` |  |
 | `bool WantsQuit() const` |  |
 | `std::string TakeNextLevel()` |  |
@@ -1336,6 +2346,8 @@ Functions without an object, with the names of Unreal Engine.
 | `static void OpenLevel(const std::string& Name)` |  |
 | `static void QuitGame()` |  |
 | `static bool SaveGameToSlot(const FJson& Data, const std::string& Slot)` | Write data to Saved/<Slot>.json in the project. |
+| `static bool SaveLevelToSlot(const std::string& Slot)` | Save or load the whole level: every object with its properties, see UWorld::SaveState. |
+| `static bool LoadLevelFromSlot(const std::string& Slot)` |  |
 | `static bool LoadGameFromSlot(FJson& Data, const std::string& Slot)` |  |
 | `static bool DoesSaveGameExist(const std::string& Slot)` |  |
 | `static bool DeleteGameInSlot(const std::string& Slot)` |  |
@@ -1346,6 +2358,1061 @@ Functions without an object, with the names of Unreal Engine.
 | `static void StopSound(uint32_t Handle)` |  |
 | `static void StopAllSounds()` |  |
 | `static void SetMasterVolume(float Volume)` |  |
+
+**`Engine/Renderer/PostSettings.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const std::vector<FPostField>& PostFields()` |  |
+| `FJson PostToJson(const FPostProcess& settings)` | Only what differs from the default. |
+| `void PostFromJson(const FJson& json, FPostProcess& settings)` |  |
+| `FPostProcess MixPost(const FPostProcess& a, const FPostProcess& b, float weight)` | Mix two looks. Choices change in the middle. |
+| `bool PostPreset(const std::string& name, FPostProcess& settings)` | A complete look by name: "Neutral", "Realistic", "Cinematic", "Night", "Dream", "OldFilm". False for unknown ones. |
+
+#### FPostProcess
+
+How the finished picture looks. Every scene has one, and volumes can change it in a part of the world. All values are numbers, so two of them can be mixed. PostFields describes each one for the editor, files and scripts.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float ToneCurve = 0` | 0 as in the settings of the program, 1 none, 2 ACES, 3 film, 4 neutral. |
+| `float Exposure = 0` | Brighter or darker in stops. 1 is twice as bright. |
+| `float AutoExposure = 0` | 1 measures the picture and follows it like an eye. |
+| `float MinExposure = -4, MaxExposure = 4` | Limits of the measured brightness in stops. |
+| `float ExposureSpeed = 1.5f` | How fast the eye gets used to another brightness. |
+| `float MiddleGray = .18f` | Brightness that the measured picture gets. |
+| `float Bloom = 0` | Glow around bright places. |
+| `float BloomThreshold = 1` | Only brighter places glow. 0 lets everything glow a little. |
+| `float BloomSize = .65f` |  |
+| `float LensFlare = 0` | Reflections of bright places inside of the lens. |
+| `float Saturation = 1, Contrast = 1` |  |
+| `float Temperature = 0, Tint = 0` | -1 is cold or green, 1 is warm or pink. |
+| `glm::vec3 Lift{0}, Gamma{1}, Gain{1}` | Color of dark, middle and bright places. |
+| `float Vignette = 0` | Darker corners. |
+| `float Grain = 0` | Noise of a film. |
+| `float ChromaticAberration = 0` | Colored edges near the border. |
+| `float FocusDistance = 0` | Distance to the sharp part. 0 keeps everything sharp. |
+| `float FocusRange = 1` | Depth of the part that stays sharp. |
+| `float FocusBlur = 10` | Largest blur in pixels of a picture with 1080 lines. |
+| `float MotionBlur = 0` | Trace of fast movements. .5 is the shutter of a film. |
+| `float AmbientOcclusion = 0` | Darker corners and gaps, calculated from the picture (GTAO). |
+| `float OcclusionRadius = .6f` | Largest distance of what darkens a place. |
+| `float Reflections = 0` | Mirrors what is visible on the screen (SSR). |
+| `float ContactShadows = 0` | Length of small shadows that shadow maps miss. |
+| `float SoftShadows = 0` | Width of the sun. Edges become softer with the distance to what covers them. |
+| `float SkyLight = 0` | Light and mirrors from the sky, a picture or probes (IBL). 0 uses the simple ambient light. |
+| `float VolumetricFog = 0` | 1 lets lamps and the sun shine through the fog of the scene. |
+| `float FogDistance = 80` | Depth of the volume. |
+| `float FogScattering = .5f` | Positive values shine mostly towards the camera. |
+| `bool operator==(const FPostProcess& o) const` |  |
+| `bool operator!=(const FPostProcess& o) const` |  |
+
+#### FPostField
+
+One value of FPostProcess.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const char *Name, *Group, *Label, *Tooltip` |  |
+| `size_t Offset = 0` |  |
+| `int Parts = 1` |  |
+| `float Low = 0, High = 1, Step = .01f` |  |
+| `int Digits = 2` |  |
+| `std::vector<const char*> Choices` | Texts for a value that is a choice. |
+| `float& Of(FPostProcess& p, int part = 0) const` |  |
+| `float Of(const FPostProcess& p, int part = 0) const` |  |
+
+**`Engine/Renderer/SceneLights.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ELightType { Point, Spot, Area, Probe, Look }` | Kinds of FSceneLight and of lamps in a scene. |
+| `uint32_t MaxSceneLights = 256, MaxLampViews = 96, LampUpdates = 12, MaxProbes = 8` |  |
+| `uint32_t ClusterCount = 16 * 9 * 24, ClusterStride = 64` |  |
+
+#### FSceneLight
+
+A lamp as the renderer needs it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}` |  |
+| `float range = 6` |  |
+| `glm::vec3 color{1}` |  |
+| `float power = 1` |  |
+| `ELightType type = ELightType::Point` |  |
+| `glm::vec3 direction{0, -1, 0}, right{1, 0, 0}` |  |
+| `float inner = 25, outer = 35` | Half angles of the cone in degrees. |
+| `float width = 1, height = 1` |  |
+| `bool shadows = false, contact = false` |  |
+| `float softness = 0` | Size of the source. Shadows become softer with the distance. |
+| `float fog = 1` | Strength in volumetric fog. |
+| `uint32_t picture = UINT32_MAX` | Texture that colors the light. |
+| `uint32_t id = 0` | The same number for the same lamp in every frame. |
+
+#### FSceneProbe
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}, half{5}` |  |
+| `float fade = 1` | Distance from the border over which the probe appears. |
+| `uint32_t id = 0` |  |
+| `bool operator==(const FSceneProbe& o) const` |  |
+
+#### FGpuLight
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec4 place, color, direction, side, more, extra` |  |
+
+#### FLampView
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::mat4 matrix{1}` |  |
+| `glm::vec4 rect{0}` |  |
+
+#### FLampAtlas
+
+Which part of the shadow map belongs to which lamp, and what has to be drawn again.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Assign(const std::vector<FSceneLight>& lights, glm::vec3 eye, uint32_t size, std::vector<int>& first)` | Give every lamp with shadows its place. Near and large lamps get more texels. *first*: Receives the first view of every lamp, or -1. |
+| `void Moved(glm::vec3 center, float radius)` | Something moved here, so lamps that reach it need a new shadow. |
+| `void Everything()` |  |
+| `std::vector<uint32_t> TakeUpdates(uint32_t most = LampUpdates)` | Views to draw in this frame, the longest waiting first. They count as drawn afterwards. |
+| `const std::vector<FLampView>& Views() const` |  |
+| `bool IsReady(uint32_t view) const` | The view was drawn at least once. |
+| `uint32_t NumWaiting() const` |  |
+
+**`Gameplay/Components.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ECollisionResponse { None, Overlap, Block }` |  |
+| `using FComponentOverlapSignature = TMulticastDelegate<UPrimitiveComponent*, AActor*>` | Something entered or left: this component and the other actor. |
+| `enum EComponentShape { Cube, Sphere, Plane, Cylinder, Cone, Torus, Capsule }` |  |
+| `enum ELampType { Point, Spot, Area }` |  |
+
+#### UActorComponent
+
+`class UActorComponent : public UObject`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string ComponentName` | Name inside of the actor. Empty takes the name of the class. |
+| `bool bAutoActivate = true` | Active from the start. |
+| `AActor* GetOwner() const` |  |
+| `UWorld* GetWorld() const` |  |
+| `const std::string& GetName() const` |  |
+| `void Activate()` | An inactive component does not tick and does nothing by itself. |
+| `void Deactivate()` |  |
+| `void SetActive(bool bActive)` |  |
+| `bool IsActive() const` |  |
+| `bool IsRegistered() const` |  |
+| `bool HasBegunPlay() const` |  |
+| `void DestroyComponent()` | Remove it from the actor at the end of the frame. |
+| `bool IsPendingKill() const` |  |
+| `std::vector<std::string> ComponentTags` |  |
+| `bool ComponentHasTag(const std::string& Tag) const` |  |
+| `bool bCanEverTick = true` | False skips TickComponent and FixedTick. |
+| `void OnRegister()` | The component belongs to an actor in the world now. Things in the scene are made here. |
+| `void OnUnregister()` |  |
+| `void InitializeComponent()` | After all components of the actor are registered. |
+| `void BeginPlay()` |  |
+| `void TickComponent(float DeltaTime)` |  |
+| `void FixedTick(float DeltaTime)` | Before every step of physics. |
+| `void UpdateScene()` | At the end of the frame, after everything has moved. Parents come before their children. |
+| `void AfterAnimation()` | After the bones of all characters have moved. |
+| `void PrepareStep(float DeltaTime)` | Colliders take their place before a step of physics, also while the component does not tick. |
+| `void EndPlay()` |  |
+| `void OnActivated()` |  |
+| `void OnDeactivated()` |  |
+| `void OnReloaded()` | New code was loaded while the game runs. |
+
+#### USceneComponent
+
+`class USceneComponent : public UActorComponent`
+
+Component with a place. Its transform is relative to the component it is attached to, or to the actor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector RelativeLocation` |  |
+| `FRotator RelativeRotation` |  |
+| `FVector RelativeScale = FVector(1)` |  |
+| `std::string AttachTo` | Name of the component that carries this one. Empty is the actor itself. |
+| `bool bVisible = true` |  |
+| `bool IsRootComponent() const` | The component of the actor itself. Moving it moves the actor. |
+| `void AttachToComponent(USceneComponent* Parent, bool bKeepWorldTransform = false)` | *bKeepWorldTransform*: It stays where it is now. Otherwise the relative transform is kept. |
+| `void DetachFromComponent(bool bKeepWorldTransform = true)` |  |
+| `USceneComponent* GetAttachParent() const` |  |
+| `const std::vector<USceneComponent*>& GetAttachChildren() const` |  |
+| `FTransform GetComponentTransform() const` |  |
+| `FVector GetComponentLocation() const` |  |
+| `FRotator GetComponentRotation() const` |  |
+| `FVector GetComponentScale() const` |  |
+| `FVector GetForwardVector() const` |  |
+| `FVector GetRightVector() const` |  |
+| `FVector GetUpVector() const` |  |
+| `FTransform GetRelativeTransform() const` |  |
+| `void SetRelativeTransform(const FTransform& Transform)` |  |
+| `void SetRelativeLocation(const FVector& Location)` |  |
+| `void SetRelativeRotation(const FRotator& Rotation)` |  |
+| `void SetRelativeScale(const FVector& Scale)` |  |
+| `void AddRelativeLocation(const FVector& Offset)` |  |
+| `void AddRelativeRotation(const FRotator& Rotation)` |  |
+| `void SetWorldTransform(const FTransform& Transform)` |  |
+| `void SetWorldLocation(const FVector& Location)` |  |
+| `void SetWorldRotation(const FRotator& Rotation)` |  |
+| `void SetVisibility(bool bShow)` |  |
+| `bool IsVisible() const` | False when it, one of its parents or the actor is hidden. |
+| `FTransform GetSocketTransform() const` | Where attached components begin. A spring arm returns its end. |
+
+#### UPrimitiveComponent
+
+`class UPrimitiveComponent : public USceneComponent`
+
+Component with a form in the scene. The renderer and physics treat it like any other object.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ECollisionResponse Collision = ECollisionResponse::None` | Overlap only reports, Block also stops moving objects. |
+| `bool bCastShadow = true` |  |
+| `FComponentOverlapSignature OnComponentBeginOverlap, OnComponentEndOverlap` |  |
+| `FComponentHitSignature OnComponentHit` |  |
+| `std::vector<AActor*> GetOverlappingActors() const` | Actors that touch it now. |
+| `int GetSceneIndex() const` | Place of its object in the scene arrays, or -1. |
+| `void OnRegister()` |  |
+| `void OnUnregister()` |  |
+| `void PrepareStep(float DeltaTime)` |  |
+| `void UpdateScene()` |  |
+| `int CreateSceneObject() = 0` | Make the object of the scene. Returns its index. |
+| `FVector GetShapeScale() const` | Size of the object relative to the component. |
+| `void ApplyProperties(int Index)` | Give changed properties to the object. Called in every frame. |
+| `bool ShowsObject() const` |  |
+| `void CreateObject()` |  |
+
+#### UMeshComponent
+
+`class UMeshComponent : public UPrimitiveComponent`
+
+Look of a mesh. An empty texture and material keep the usual surface.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TAssetRef<EAssetType::Material> Material` |  |
+| `TAssetRef<EAssetType::Texture> Texture` |  |
+| `BPP::FLinearColor Color` |  |
+| `FMaterial GetSurface() const` | Every value of the surface. Material assets are applied before. |
+| `void SetSurface(const FMaterial& Values)` |  |
+| `void ApplyProperties(int Index)` |  |
+
+#### UStaticMeshComponent
+
+`class UStaticMeshComponent : public UMeshComponent`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TAssetRef<EAssetType::Mesh> Mesh` | Mesh asset. Empty shows the shape. |
+| `EComponentShape Shape = EComponentShape::Cube` |  |
+| `void SetStaticMesh(const std::string& Asset)` | Show another mesh asset, also while the game runs. |
+| `int CreateSceneObject()` |  |
+| `void ApplyProperties(int Index)` |  |
+
+#### UShapeComponent
+
+`class UShapeComponent : public UPrimitiveComponent`
+
+Invisible form for collisions and triggers.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool bDrawShape = false` | Draw the outline while the game runs. |
+| `bool ShowsObject() const` |  |
+| `void TickComponent(float DeltaTime)` |  |
+
+#### UBoxComponent
+
+`class UBoxComponent : public UShapeComponent`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector BoxExtent = FVector(.5f)` | Half of each side. |
+| `int CreateSceneObject()` |  |
+| `FVector GetShapeScale() const` |  |
+
+#### USphereComponent
+
+`class USphereComponent : public UShapeComponent`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float SphereRadius = .5f` |  |
+| `int CreateSceneObject()` |  |
+| `FVector GetShapeScale() const` |  |
+
+#### UCapsuleComponent
+
+`class UCapsuleComponent : public UShapeComponent`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float CapsuleRadius = .25f` |  |
+| `float CapsuleHalfHeight = .5f` | From the middle to the top, with the round end. |
+| `int CreateSceneObject()` |  |
+| `FVector GetShapeScale() const` |  |
+
+#### ULightComponent
+
+`class ULightComponent : public UPrimitiveComponent`
+
+Lamp. It shines down in local space, so a lamp without a rotation lights the floor. A scene shows up to 256 of them.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float Intensity = 6` |  |
+| `float Range = 6` |  |
+| `BPP::FLinearColor LightColor{1, .82f, .58f, 1}` |  |
+| `ELampType LightType = ELampType::Point` | Spot shines in a cone, Area is a bright rectangle. |
+| `float InnerConeAngle = 25` | Half angles of the cone in degrees. |
+| `float OuterConeAngle = 35` |  |
+| `float SourceWidth = 1` |  |
+| `float SourceHeight = 1` |  |
+| `bool bLightShadows = false` |  |
+| `bool bContactShadows = false` | Small shadows where things touch, when the look of the scene allows them. |
+| `float ShadowSoftness = 0` | Size of the source. Shadows become softer with the distance. |
+| `float VolumetricIntensity = 1` | Strength in volumetric fog. |
+| `TAssetRef<EAssetType::Texture> LightPicture` | Picture that colors the light, like a slide in a projector. |
+| `int CreateSceneObject()` |  |
+| `void ApplyProperties(int Index)` |  |
+
+#### UReflectionProbeComponent
+
+`class UReflectionProbeComponent : public UPrimitiveComponent`
+
+Takes a picture of its surroundings, which shiny surfaces inside of its box mirror. Works with a sky light or without.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector BoxExtent = FVector(5, 5, 5)` | Half size of the box. |
+| `float BlendDistance = 1` |  |
+| `int CreateSceneObject()` |  |
+| `void ApplyProperties(int Index)` |  |
+
+#### UPostProcessComponent
+
+`class UPostProcessComponent : public UPrimitiveComponent`
+
+Changes the look of the picture while the camera is inside of its box. Set Look in C++, or choose a ready one with Preset.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Preset` | Neutral, Realistic, Cinematic, Night, Dream or OldFilm. Empty uses Look. |
+| `FVector BoxExtent = FVector(5, 5, 5)` |  |
+| `float BlendDistance = 1` |  |
+| `FPostProcess Look` |  |
+| `int CreateSceneObject()` |  |
+| `void ApplyProperties(int Index)` |  |
+
+#### UCameraComponent
+
+`class UCameraComponent : public USceneComponent`
+
+The view of the actor. The last one that was activated is used. SetViewTarget chooses the one of another actor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float FieldOfView = 70` |  |
+| `bool bUsePawnControlRotation = false` | Look where the player looks instead of where the component points. Only on pawns. |
+| `FRotator GetViewRotation() const` |  |
+| `void OnActivated()` |  |
+| `void UpdateScene()` |  |
+
+#### USpringArmComponent
+
+`class USpringArmComponent : public USceneComponent`
+
+Holds a camera at a distance and pulls it closer when a wall is between.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float TargetArmLength = 4` |  |
+| `FVector SocketOffset` | Added to the end of the arm, along its axes. |
+| `bool bUsePawnControlRotation = true` |  |
+| `bool bDoCollisionTest = true` |  |
+| `float CameraLagSpeed = 0` | Speed with which the end follows. 0 follows at once. |
+| `void BeginPlay()` |  |
+| `void UpdateScene()` |  |
+| `FTransform GetSocketTransform() const` |  |
+
+#### UPhysicsComponent
+
+`class UPhysicsComponent : public UActorComponent`
+
+Physics of the actor itself as a component.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int Kind = 1` | 1 dynamic, 2 static, 3 kinematic, 4 trigger, 5 character. |
+| `float Mass = 1` |  |
+| `float Bounce = .35f` |  |
+| `float Friction = .5f` |  |
+| `float GravityScale = 1` |  |
+| `void AddForce(const FVector& Force)` |  |
+| `void AddImpulse(const FVector& Impulse)` |  |
+| `void OnRegister()` |  |
+
+#### UParticleComponent
+
+`class UParticleComponent : public USceneComponent`
+
+Particle effect that follows the component.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int Effect = 0` | 0 fire, 1 smoke, 2 sparks, 3 explosion, 4 snow. |
+| `float Size = 1` |  |
+| `float Amount = 1` |  |
+| `void OnActivated()` |  |
+| `void OnDeactivated()` |  |
+| `void UpdateScene()` |  |
+| `void EndPlay()` |  |
+
+#### USplineComponent
+
+`class USplineComponent : public USceneComponent`
+
+Smooth curve through points, for paths, rails and roads. The points are relative to the component.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FVector> Points = {FVector(0, 0, 0), FVector(0, 0, -5)}` |  |
+| `bool bClosedLoop = false` |  |
+| `bool bDrawSpline = false` | Draw the curve while the game runs. |
+| `float GetSplineLength() const` | Length of the curve. Call UpdateSpline after changing Points. |
+| `FVector GetLocationAtDistance(float Distance) const` | Point of the world at a distance along the curve. A closed curve starts again at its end. |
+| `FVector GetDirectionAtDistance(float Distance) const` |  |
+| `FTransform GetTransformAtDistance(float Distance) const` |  |
+| `float FindDistanceNearestTo(const FVector& Location) const` | Distance along the curve that is nearest to a point of the world. |
+| `void UpdateSpline()` |  |
+| `void TickComponent(float DeltaTime)` | Length up to each step. |
+
+#### UMovementComponent
+
+`class UMovementComponent : public UActorComponent`
+
+Base of components that move their actor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector Velocity` |  |
+| `float GetMaxSpeed() const` |  |
+| `void StopMovement()` | Stop at once. |
+
+**`Gameplay/Framework.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EMatchState { WaitingToStart, InProgress, Ended }` |  |
+| `enum EPathResult { Reached, Blocked, Aborted }` |  |
+
+#### AInfo
+
+`class AInfo : public UObject`
+
+Part of a level that is no object in the scene.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `UWorld* GetWorld() const` |  |
+| `bool bCanEverTick = true` |  |
+| `void BeginPlay()` |  |
+| `void Tick(float DeltaTime)` |  |
+| `void EndPlay()` |  |
+| `void SetupInput(FInputComponent& Input)` | Connect keys to functions. Called before BeginPlay and again after new code was loaded. |
+
+#### APlayerState
+
+`class APlayerState : public AInfo`
+
+Numbers of one player.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string PlayerName = "Player"` |  |
+| `int Score = 0` |  |
+| `void AddScore(int Points)` |  |
+
+#### AGameState
+
+`class AGameState : public AInfo`
+
+Numbers of the whole match.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EMatchState MatchState = EMatchState::WaitingToStart` |  |
+| `float MatchTime = 0` | Seconds since the match began. |
+| `void Tick(float DeltaTime)` |  |
+
+#### AController
+
+`class AController : public AInfo`
+
+Controls a pawn. The pawn may die and be replaced, the controller stays.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Possess(APawn* Pawn)` | Take control. The last controller of the pawn loses it. |
+| `void UnPossess()` |  |
+| `APawn* GetPawn() const` | Null after the pawn was destroyed. |
+| `template<class T> T* GetPawn() const` |  |
+| `FRotator GetControlRotation() const` |  |
+| `void SetControlRotation(const FRotator& Rotation)` |  |
+| `void OnPossess(APawn* Pawn)` |  |
+| `void OnUnPossess()` |  |
+
+#### APlayerController
+
+`class APlayerController : public AController`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `APlayerState* PlayerState = nullptr` |  |
+| `void SetShowMouseCursor(bool bShow)` |  |
+| `bool GetHitResultUnderCursor(FHitResult& Hit, float MaxDistance = 1000) const` | First thing with physics under the mouse. |
+
+#### AAIController
+
+`class AAIController : public AController`
+
+Moves a pawn without a player. It uses the navigation mesh of the level, or walks straight where there is none. See AI.hpp for senses and behavior trees.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void MoveToLocation(const FVector& Goal, float AcceptanceRadius = .5f)` | Walk to a place. OnMoveCompleted tells how it ended. |
+| `void MoveToActor(AActor* Goal, float AcceptanceRadius = 1.5f, bool bStop = false)` | Follow an actor until StopMovement, or until it is reached when bStop is true. |
+| `void StopMovement()` |  |
+| `bool IsMoving() const` |  |
+| `class UNavigationComponent* GetNavigation() const` | The component that moves the pawn. It is added when it is needed. |
+| `void SetFocus(AActor* Actor)` | Keep looking at something. Null looks along the way. |
+| `bool LineOfSightTo(const AActor* Other, float MaxDistance = 1000) const` | Nothing with physics stands between the pawn and the other actor. |
+| `TMulticastDelegate<AAIController*, EPathResult> OnMoveCompleted` |  |
+| `float BlockedTime = 1.5f` | Seconds without getting closer until the way counts as blocked. |
+| `void Tick(float DeltaTime)` | Pawn whose movement is reported. |
+
+#### AGameMode
+
+`class AGameMode : public BppScript`
+
+Rules of the game.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string DefaultPawnClass` | Classes by name. An empty pawn class spawns nothing. |
+| `std::string PlayerControllerClass = "APlayerController"` |  |
+| `std::string PlayerStateClass = "APlayerState"` |  |
+| `std::string GameStateClass = "AGameState"` |  |
+| `bool bStartMatchAtOnce = true` | The match begins together with the level. Otherwise call StartMatch. |
+| `UWorld* GetWorld() const` |  |
+| `AGameState* GetGameState() const` |  |
+| `APlayerController* GetPlayerController() const` |  |
+| `void StartMatch()` |  |
+| `void EndMatch()` |  |
+| `void RestartPlayer()` | Give the player a new pawn at a start. The old one is destroyed. |
+| `void BeginPlay()` | Controller, states and the pawn exist already. |
+| `void Tick(float DeltaTime)` |  |
+| `void EndPlay()` |  |
+| `FTransform ChoosePlayerStart()` | A random object with the tag PlayerStart. Without one the pawn appears one unit above the origin. |
+| `void OnMatchStarted()` |  |
+| `void OnMatchEnded()` |  |
+
+#### UGameInstance
+
+`class UGameInstance : public UObject`
+
+Remembers things while levels change. The first class in the scripts that derives from it is used.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `UWorld* GetWorld() const` |  |
+| `void Init()` | Once when the game starts. |
+| `void OnLevelStarted()` | Every time a level has begun. |
+| `void Shutdown()` |  |
+
+#### USubsystem
+
+`class USubsystem : public UObject`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `UWorld* GetWorld() const` |  |
+| `void Initialize()` | Before any actor begins. |
+| `void Deinitialize()` |  |
+| `void Tick(float DeltaTime)` | Every frame, before the actors. |
+
+**`Gameplay/Movement.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EMovementMode { None, Walking, Falling, Swimming, Flying, Custom }` |  |
+| `BppStruct() struct FVehicleWheel` | One wheel of UVehicleComponent for Details and code. |
+
+#### UCharacterMovementComponent
+
+`class UCharacterMovementComponent : public UActorComponent`
+
+Moves the capsule of its actor with exact collisions.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float MaxWalkSpeed = 5` |  |
+| `float MaxSprintSpeed = 9` |  |
+| `float MaxCrouchSpeed = 2.4f` |  |
+| `float MaxSwimSpeed = 3` |  |
+| `float MaxFlySpeed = 8` |  |
+| `float Acceleration = 40` | Units per second that the speed grows in a second. |
+| `float Braking = 30` | The same without input. |
+| `float AirControl = .3f` | Share of the acceleration in the air. |
+| `float JumpSpeed = 5.5f` |  |
+| `int JumpMaxCount = 1` |  |
+| `float CoyoteTime = .1f` | Seconds after leaving an edge in which a jump still works. |
+| `float GravityScale = 1` |  |
+| `float MaxStepHeight = .4f` | Highest stair. |
+| `float MaxSlope = 46` | Steepest slope in degrees that can be walked on. |
+| `float CrouchHeight = .6f` | Height while crouching, compared with standing. |
+| `bool bFollowPlatforms = true` | Lifts and other moving things carry the character. |
+| `float TurnSpeed = 0` | Turn the actor towards its movement, in degrees per second. 0 is off. |
+| `float Buoyancy = 1.15f` | Upward force in water. 1 floats, less sinks. |
+| `TMulticastDelegate<EMovementMode, EMovementMode> OnModeChanged` | Old and new mode. |
+| `TMulticastDelegate<float> OnLanded` | Speed of the fall. |
+| `void Jump()` |  |
+| `void StopJumping()` | Releasing the key early gives a lower jump. |
+| `void Crouch()` |  |
+| `void UnCrouch()` | Stand up as soon as there is room. |
+| `void SetSprinting(bool bSprint)` |  |
+| `void Launch(const FVector& Speed)` | Throw the character. |
+| `void SetMovementMode(EMovementMode Mode)` |  |
+| `EMovementMode GetMovementMode() const` |  |
+| `void AddInput(const FVector& Direction)` | Direction for the next step for actors that are no pawn. The length is at most 1. |
+| `bool IsWalking() const` |  |
+| `bool IsFalling() const` |  |
+| `bool IsSwimming() const` |  |
+| `bool IsFlying() const` |  |
+| `bool IsCrouching() const` |  |
+| `bool IsSprinting() const` |  |
+| `FVector GetVelocity() const` |  |
+| `void SetVelocity(const FVector& Speed)` |  |
+| `AActor* GetFloorActor() const` | What the character stands on, or null. |
+| `FVector GetFloorNormal() const` |  |
+| `void BeginPlay()` |  |
+| `void EndPlay()` |  |
+| `void FixedTick(float DeltaTime)` |  |
+| `void MoveCustom(const FVector& Input, float DeltaTime)` | Your own movement for the mode Custom, for example climbing. Change velocity and call MoveBy. *Input*: Wanted direction, at most 1 long. |
+| `FVector MoveBy(const FVector& Way, bool bStairs = false)` | Move as far as possible and slide along walls. Returns the way that was made. |
+| `FVector velocity` |  |
+
+#### UVehicleComponent
+
+`class UVehicleComponent : public UActorComponent`
+
+A car. Add it to a dynamic body and give it wheels. Without any it makes four from the size of the body.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FVehicleWheel> Wheels` |  |
+| `float SpringTravel = .25f` | Way of the springs. |
+| `float SpringFrequency = 1.8f` | Swings per second. 1.2 is soft, 2.5 is a sports car. |
+| `float SpringDamping = .45f` |  |
+| `float AntiRoll = .3f` |  |
+| `float EngineForce = 6000` |  |
+| `float BrakeForce = 14000` |  |
+| `float TopSpeed = 45` | Units per second. |
+| `float MaxSteerAngle = 34` |  |
+| `float SteeringAtTopSpeed = .35f` |  |
+| `float Grip = 1.15f` | Friction of the tyres forwards and sideways. Ice has .1. |
+| `float SideGrip = 1.1f` |  |
+| `float Drag = .45f` |  |
+| `float Downforce = 0` |  |
+| `float LowWeight = .3f` | Lowers the middle of the mass, so the car does not fall over. |
+| `bool bPlayerControlled = false` | Drive with the keys MoveForward, MoveRight and Jump for the handbrake. |
+| `void SetThrottle(float Value)` | -1 is backwards, 1 forwards. Against the movement it brakes. |
+| `void SetSteering(float Value)` | 1 is right. |
+| `void SetBrake(float Value)` |  |
+| `void SetHandbrake(bool bPulled)` |  |
+| `float GetForwardSpeed() const` | Forwards in units per second. |
+| `int GetWheelsOnGround() const` |  |
+| `float GetSlip() const` | Largest slip of all tyres. Above 1 they slide. |
+| `const BPP::Physics::Vehicle& GetState() const` |  |
+| `void BeginPlay()` |  |
+| `void TickComponent(float DeltaTime)` |  |
+| `void FixedTick(float DeltaTime)` | Objects of the wheels. Their rotation at the start, relative to the car. |
+
+**`Gameplay/AI.hpp`**
+
+#### FNoise
+
+Sound, or anything else that others may notice.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector Location` |  |
+| `float Range = 10` |  |
+| `std::string Tag` |  |
+| `TWeakObjectPtr<AActor> Source` |  |
+| `float Time = 0` |  |
+
+#### FPlaceQuery
+
+Question for UAISystem::FindPlaces.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EPlaces { Grid, Ring, Tagged }` |  |
+| `enum ESight { Any, MustSee, MustHide }` |  |
+| `enum EBest { NearestToMe, FarthestFromThat, NearestToThat, Random }` |  |
+| `FVector Around` | Middle of the search. |
+| `FVector Me` | Where the way begins. |
+| `EPlaces Places = EPlaces::Grid` |  |
+| `float Radius = 10, Spacing = 2` |  |
+| `std::string Tag` | For Tagged. |
+| `FVector That` | Point that distances and sight refer to. |
+| `const AActor* Ignore[2]{nullptr, nullptr}` |  |
+| `float Nearest = 0, Farthest = 0` | Allowed distances to That. A Farthest of 0 does not matter. |
+| `ESight Sight = ESight::Any` |  |
+| `EBest Best = EBest::NearestToMe` |  |
+| `bool bReachable = true` |  |
+| `std::function<float(const FVector&)> Judge` | Own judgement: below 0 refuses a place, otherwise it is multiplied with the score. |
+
+#### FFoundPlace
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FVector Location` |  |
+| `float Score = 0` |  |
+
+#### FAIGroup
+
+Actors that act together. The group exists as long as somebody is in it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::shared_ptr<FBlackboard> Board = std::make_shared<FBlackboard>()` | Values that every member can read, and that the task Tell Group writes. |
+| `std::vector<AActor*> GetMembers() const` |  |
+| `size_t Num() const` |  |
+| `AActor* GetLeader() const` | The member that joined first. |
+| `bool Take(const std::string& Token, const AActor* Member, int Most = 1)` | Only so many members may do something at the same time, for example attack. Give it back with Return. |
+| `void Return(const std::string& Token, const AActor* Member)` |  |
+| `FVector FormationPlace(const AActor* Member, float Spacing = 2) const` | Place of a member behind the leader: a wedge with the given distance. |
+
+#### UAISystem
+
+`class UAISystem : public UWorldSubsystem`
+
+Navigation, noises and groups of a level. It exists by itself: GetWorld()->GetSubsystem<UAISystem>().
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static UAISystem* Get()` | The system of the running game, or null. |
+| `bool IsNavigationReady()` | The mesh is built in the background as soon as somebody asks. False until it is there. |
+| `std::shared_ptr<const FNavMesh> GetMesh()` | The present mesh. It never changes, a newer one takes its place. |
+| `FNavPath FindPath(const FVector& From, const FVector& To, const FNavFilter* Filter = nullptr)` | Shortest way. Searching takes a moment in large levels, so use FindPathLater for many. |
+| `TTask<FNavPath> FindPathLater(const FVector& From, const FVector& To, const FNavFilter* Filter = nullptr)` |  |
+| `bool ProjectPoint(const FVector& Point, FVector& Result, const FVector& Reach = FVector(1, 2, 1))` | Nearest place on the mesh. False when there is none within reach. |
+| `bool RandomReachablePoint(const FVector& Middle, float Radius, FVector& Result)` |  |
+| `bool CanReach(const FVector& From, const FVector& To)` |  |
+| `static FNavFilter UsualCosts()` | Costs of the areas from the project settings. |
+| `std::vector<FFoundPlace> FindPlaces(const FPlaceQuery& Query, size_t Most = 1)` | Places that fit a question, the best one first. |
+| `void MakeNoise(const FVector& Location, float Range, const std::string& Tag = "Noise", AActor* Source = nullptr)` | Everybody with a hearing range that reaches this place notices it. |
+| `const std::vector<FNoise>& GetNoises() const` |  |
+| `FAIGroup* GetGroup(const std::string& Name)` |  |
+| `FAIGroup* Join(const std::string& Name, AActor* Member)` |  |
+| `void Leave(const std::string& Name, const AActor* Member)` |  |
+| `FCrowd& GetCrowd()` |  |
+| `void ShiftOrigin(const FVector& Shift)` | All places were moved by this much, see UWorldPartition. |
+| `void DebugShapes(uint32_t Flags, std::vector<OverlayShape>& Shapes) const` |  |
+| `void Tick(float DeltaTime)` |  |
+
+#### UNavigationComponent
+
+`class UNavigationComponent : public UActorComponent`
+
+Moves its actor along the navigation mesh and around others. Without a mesh it walks straight.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float Speed = 0` | Units per second. 0 takes the speed of the character, or 4 for other actors. |
+| `float Radius = .4f` |  |
+| `bool bAvoidOthers = true` | Walk around other actors with this component. |
+| `float Priority = .5f` | 1 expects that the others step aside, 0 always steps aside itself. |
+| `float TurnSpeed = 540` | Turn to the way while walking, in degrees per second. Characters turn by themselves. |
+| `float BlockedTime = 1.5f` | Seconds without getting nearer until the way counts as blocked. |
+| `bool bAllowPartialPath = false` | Going as near as possible also counts as reached. |
+| `bool bDrawPath = false` |  |
+| `TMulticastDelegate<EPathResult> OnMoveFinished` |  |
+| `std::function<bool(const std::string&, const FVector&, const FVector&)> OnLink` | A link begins: its name, its start and its end. Return true to move the actor yourself and call FinishLink. |
+| `void MoveTo(const FVector& Goal, float Acceptance = .5f)` | Walk to a place. Acceptance is how near is near enough. |
+| `void MoveToActor(AActor* Goal, float Acceptance = 1.5f, bool bFollow = false)` | Walk to an actor. With bFollow it goes on until StopMovement. |
+| `void StopMovement()` |  |
+| `bool IsMoving() const` |  |
+| `float GetRemainingDistance() const` | Units that are left, 0 when it stands. |
+| `void SetAreaCost(std::string Area, float Cost)` | Make a kind of ground more expensive for this actor only. 0 forbids it. |
+| `void FinishLink()` |  |
+| `bool IsOnLink() const` |  |
+| `const FNavPath& GetPath() const` |  |
+| `FVector GetVelocity() const` |  |
+| `void OnRegister()` |  |
+| `void OnUnregister()` |  |
+| `void TickComponent(float DeltaTime)` |  |
+
+#### FPerceived
+
+Something that was seen, heard or felt.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TWeakObjectPtr<AActor> Actor` | Null for a noise without a source. |
+| `FVector LastLocation, LastVelocity` |  |
+| `bool bVisible = false` |  |
+| `float Age = 0` | Seconds since it was last noticed. |
+| `std::string Sense` | "Sight", "Hearing" or "Damage". |
+
+#### UPerceptionComponent
+
+`class UPerceptionComponent : public UActorComponent`
+
+Sees and hears. It remembers where a target was last seen.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<std::string> Targets = {"Player"}` | Actors with one of these tags are noticed. |
+| `float SightRange = 20` |  |
+| `float LoseRange = 25` | A target that was seen stays visible up to this distance. |
+| `float SightAngle = 110` | Whole angle of view in degrees. |
+| `float EyeHeight = .6f` |  |
+| `float HearingRange = 15` | Noises are heard when their range and this one meet. 0 is deaf. |
+| `float MemorySeconds = 8` | Seconds after which something that is gone is forgotten. |
+| `float Interval = .15f` | Seconds between two looks. Different characters look in different frames. |
+| `bool bDrawSenses = false` |  |
+| `TMulticastDelegate<AActor*> OnSeen` |  |
+| `TMulticastDelegate<AActor*> OnLost` |  |
+| `TMulticastDelegate<const FNoise&> OnHeard` |  |
+| `AActor* GetTarget() const` | The nearest visible target, or the one that was noticed last. |
+| `const std::vector<FPerceived>& GetPerceived() const` |  |
+| `const FPerceived* Find(const AActor* Actor) const` |  |
+| `bool CanSee(const AActor* Actor) const` |  |
+| `void ReportDamage(AActor* By)` | The actor was hurt by somebody, whom it notices now. |
+| `void ForgetAll()` |  |
+| `void BeginPlay()` |  |
+| `void TickComponent(float DeltaTime)` |  |
+
+#### FBehaviorTaskCall
+
+What a task of a game gets: the actor and everything about the node. bStart is true in the first step.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `AActor& Actor` |  |
+| `UBehaviorComponent& Mind` |  |
+| `FBehaviorContext& Context` |  |
+| `bool bStart` |  |
+
+#### FBehaviorTask
+
+A task written in C++ that appears in the editor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static const FFunction* Find(const std::string& Name)` |  |
+
+#### FBehaviorAssets
+
+Behavior trees as assets.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static std::shared_ptr<const FBehaviorTree> Load(const std::string& Name)` | Null when there is no such tree. Loaded trees are shared until an asset changes. |
+| `static bool Save(const std::string& Name, const FBehaviorTree& Tree)` |  |
+| `static void Preview(const std::string& Name, std::shared_ptr<const FBehaviorTree> Tree)` | The editor shows a tree that is not saved yet. Null returns to the file. |
+| `static uint64_t Revision()` | Grows when any tree has changed. |
+
+#### UBehaviorComponent
+
+`class UBehaviorComponent : public UActorComponent, private IBehaviorHost`
+
+Follows a behavior tree. Tasks use the navigation and perception components of the same actor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TAssetRef<EAssetType::BehaviorTree> Tree` |  |
+| `std::string Group` | Members of a group share a blackboard. Empty is no group. |
+| `float Interval = .05f` | Seconds between two steps. 0 thinks in every frame. |
+| `void RunTree(std::string Name)` | Begin another tree. An empty name only stops. |
+| `void StopTree()` |  |
+| `void SetNumber(std::string Key, float Value)` |  |
+| `void SetToggle(std::string Key, bool Value)` |  |
+| `void SetText(std::string Key, std::string Value)` |  |
+| `void SetPlace(const std::string& Key, const FVector& Value)` |  |
+| `void SetActor(const std::string& Key, AActor* Value)` |  |
+| `AActor* GetActor(const std::string& Key) const` |  |
+| `bool GetPlace(const std::string& Key, FVector& Result) const` | Place of a value: its own, or that of the actor it names. |
+| `FBlackboard& GetBlackboard()` |  |
+| `const FBlackboard& GetBlackboard() const` |  |
+| `const FBehaviorRunner& GetRunner() const` |  |
+| `FAIGroup* GetGroup() const` |  |
+| `void BeginPlay()` |  |
+| `void EndPlay()` |  |
+| `void TickComponent(float DeltaTime)` |  |
+
+**`Gameplay/WorldPartition.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ECellState { Unloaded, Reading, Placing, Loaded, Removing }` |  |
+
+#### UStreamingSourceComponent
+
+`class UStreamingSourceComponent : public UActorComponent`
+
+Cells near this actor are loaded. Without any source the player or the camera is one.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float Scale = 1` | Multiplies the distances of the level. |
+
+#### UStreamingVolumeComponent
+
+`class UStreamingVolumeComponent : public UActorComponent`
+
+A prefab that only exists while a source is near, for example the inside of a house.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TAssetRef<EAssetType::Prefab> Prefab` |  |
+| `float Distance = 0` | Distance from the box of this actor at which it is loaded. 0 means that a source has to be inside. |
+| `float Reserve = 5` | Extra distance before it is removed again. |
+| `bool bStayLoaded = false` | Keep it once it was loaded. |
+| `bool IsLoaded() const` |  |
+
+#### UWorldPartition
+
+`class UWorldPartition : public UWorldSubsystem`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static UWorldPartition* Get()` |  |
+| `TMulticastDelegate<const FPartitionCell&> OnCellLoaded` |  |
+| `TMulticastDelegate<const FPartitionCell&> OnCellUnloaded` |  |
+| `TMulticastDelegate<FVector> OnOriginShifted` | All places of the world were moved by this much, because the camera was far from the middle. Correct stored places by subtracting it. |
+| `void LoadNow(const FVector& Location)` | Load everything that is needed at a place now, for example before the player is moved there. |
+| `bool IsBusy() const` |  |
+| `int NumLoaded() const` |  |
+| `void MoveOrigin(const FVector& NewMiddle)` | Move the world, so this place becomes the middle. |
+| `FVector GetOrigin() const` | Present place of the original middle of the level. Place + Origin is the place on the map. |
+| `ECellState StateOf(size_t Cell) const` |  |
+| `void DebugShapes(std::vector<OverlayShape>& Shapes) const` | Boxes of the cells for the editor: green is loaded, yellow is on its way, gray shows its simple model. |
+| `void Initialize()` |  |
+| `void Tick(float DeltaTime)` | In the partition, or -1 for a volume. |
+
+**`Gameplay/Animation.hpp`**
+
+#### UAnimationComponent
+
+`class UAnimationComponent : public USceneComponent`
+
+Controls the bones of an actor. Without a Model it moves the object of the actor itself.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `TAssetRef<EAssetType::Model> Model` | A model with bones that appears at the place of the component. Empty uses the object of the actor. |
+| `TAssetRef<EAssetType::AnimationGraph> Graph` | Animation graph. Empty plays the clip. |
+| `TAssetRef<EAssetType::Animation> Clip` |  |
+| `bool bRootMotion = true` | Clips with movement of the root move the actor. |
+| `float Speed = 1` |  |
+| `TMulticastDelegate<const std::string&, bool> OnNotify` | Name of the event, and whether it begins or ends. Events without a length only begin. |
+| `TMulticastDelegate<const std::string&> OnMontageEnded` |  |
+| `bool PlayAnimation(std::string Name, bool bLoop = true, float PlaySpeed = 1, float Blend = .2f)` | Play a clip instead of the graph. False if there is none. |
+| `void StopAnimation()` | Go back to the graph. |
+| `bool HasAnimationEnded() const` |  |
+| `void SetNumber(std::string Name, float Value)` |  |
+| `void SetToggle(std::string Name, bool Value)` |  |
+| `void SetTrigger(std::string Name)` | On until a transition has used it. |
+| `void SetPlace(const std::string& Name, const FVector& World)` | A place of the world for Look At and IK nodes. |
+| `void ClearPlace(const std::string& Name)` |  |
+| `float GetNumber(std::string Name) const` |  |
+| `std::string GetState(std::string Machine) const` | Name of the present state of a state machine. |
+| `bool PlayMontage(std::string Name, float Rate = 1, std::string Section = "")` |  |
+| `bool PlayMontageClip(const std::string& ClipName, const std::string& Slot = "Body", float BlendIn = .15f, float BlendOut = .2f, float Rate = 1)` | Play a clip once over everything else, without a montage in the graph. |
+| `void StopMontage(std::string Name = "", float Blend = -1)` |  |
+| `bool JumpToSection(std::string Montage, std::string Section)` |  |
+| `bool IsMontagePlaying(std::string Name = "") const` |  |
+| `void SetBoneRotation(const std::string& Bone, const FRotator& Rotation, float Amount = 1)` | Turn a bone in addition to the animation. |
+| `void ClearBone(const std::string& Bone)` |  |
+| `FTransform GetBoneTransform(const std::string& Bone) const` | Place of a bone in the world. The place of the actor if there is no such bone. |
+| `FVector GetBoneLocation(const std::string& Bone) const` |  |
+| `bool AttachActor(AActor* Actor, const std::string& Bone, bool bSnap = true)` | An actor follows a bone from now on, for example a sword. It keeps its present place unless bSnap is true. |
+| `void DetachActor(AActor* Actor)` |  |
+| `void SetMorphTarget(std::string Name, float Value)` |  |
+| `float GetMorphTarget(std::string Name) const` |  |
+| `FVector GetRootMotion() const` | Movement of the root in this frame, in the world. |
+| `bool StartRagdoll(float Mass = 70)` | The bones fall like connected bodies from now on. The animation stops. |
+| `bool StopRagdoll()` | The animation moves the bones again. |
+| `bool IsRagdoll() const` |  |
+| `void PushRagdoll(const FVector& Point, const FVector& Impulse)` | Push the body part that is nearest to a point. |
+| `int GetObject() const` | Index of the object with the bones in the scene, or -1. |
+| `FAnimationPlayer* GetPlayer() const` |  |
+| `void OnRegister()` |  |
+| `void OnUnregister()` |  |
+| `void UpdateScene()` |  |
+| `void AfterAnimation()` | Objects of the model. Those that played in the last frame. |
+
+**`Gameplay/References.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `AActor* FindActorByName(const std::string& name)` | Object of the running level by its name, or null. |
+| `std::vector<AActor*> ScriptsOf(AActor* actor)` | All scripts of an object. |
+
+#### TAssetRef
+
+Name of an asset with a type. Nothing is loaded before the asset is used.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `bool IsSet() const` |  |
+| `operator bool() const` |  |
+| `operator const std::string&() const` |  |
+
+#### TActorRef
+
+Object of the level by its name.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `T* Get() const` |  |
+| `T* operator->() const` |  |
+| `operator bool() const` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const TAssetRef<Type>& value)` |  |
+| `static bool From(const FJson& json, TAssetRef<Type>& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const TActorRef<T>& value)` |  |
+| `static bool From(const FJson& json, TActorRef<T>& value)` |  |
+| `static const BppTypeNode& Node()` |  |
 
 **`Gameplay/Character.hpp`**
 
@@ -1364,12 +3431,15 @@ Actor that is moved by a player or by code.
 | `void AddControllerPitchInput(float Degrees)` |  |
 | `FRotator GetControlRotation() const` |  |
 | `void SetControlRotation(const FRotator& Rotation)` |  |
+| `AController* GetController() const` | Who controls it, or null. See Framework.hpp. |
+| `void PossessedBy(AController* Controller)` |  |
+| `void UnPossessed()` |  |
 
 #### ACharacter
 
 `class ACharacter : public APawn`
 
-Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play. Keys: MoveForward, MoveRight, LookUp, Turn, Jump and Sprint. Change them in SetupInput with Input.AddAction and Input.AddAxis.
+Character that walks, runs, jumps and has a camera. It works without any code: add it to a capsule and press Play. Keys: MoveForward, MoveRight, Jump and Sprint. Call BindMouseLook in SetupInput to enable Turn and LookUp.
 
 | Deklaracja | Opis |
 | --- | --- |
@@ -1378,6 +3448,7 @@ Character that walks, runs, jumps and has a camera. It works without any code: a
 | `float JumpSpeed = 5.5f` | Upward speed of a jump. |
 | `float AirControl = .3f` | How well it can be steered in the air. 0 is not at all. |
 | `int JumpMaxCount = 1` | Jumps without touching the ground, 2 is a double jump. |
+| `bool bAdvancedMovement = false` | Calculated movement instead of forces: stairs, slopes with a limit, crouching, swimming and lifts. See UCharacterMovementComponent, which gets the speeds of this character. |
 | `bool bPlayerControlled = true` | False for characters that are not moved by the player. |
 | `float CameraDistance = 5` | Distance of the camera. 0 is the view from the eyes. |
 | `float CameraHeight = .8f` | Height of the camera target above the middle of the object. |
@@ -1387,12 +3458,16 @@ Character that walks, runs, jumps and has a camera. It works without any code: a
 | `void StopJumping()` |  |
 | `void Sprint()` |  |
 | `void StopSprinting()` |  |
+| `void Crouch()` | Only with the advanced movement. The key is C. |
+| `void StopCrouching()` |  |
+| `UCharacterMovementComponent* GetCharacterMovement() const` | The component of the advanced movement, or null. |
 | `bool IsFalling() const` |  |
 | `bool IsSprinting() const` |  |
 | `void MoveForward(float Value)` |  |
 | `void MoveRight(float Value)` |  |
 | `void LookUp(float Value)` |  |
 | `void Turn(float Value)` |  |
+| `void BindMouseLook(FInputComponent& Input)` |  |
 | `void SetupInput(FInputComponent& Input)` |  |
 | `void BeginPlay()` |  |
 | `void Tick(float DeltaTime)` |  |
@@ -1612,6 +3687,30 @@ Numbers, interpolation and random values.
 | `static FVector VRand()` | Random direction with length 1. |
 | `static FVector RandPointInBox(const FVector& center, const FVector& extent)` |  |
 
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FVector& v)` |  |
+| `static bool From(const FJson& json, FVector& v)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FRotator& r)` |  |
+| `static bool From(const FJson& json, FRotator& r)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FTransform& t)` |  |
+| `static bool From(const FJson& json, FTransform& t)` |  |
+| `static const BppTypeNode& Node()` |  |
+
 **`Gameplay/Guard.hpp`**
 
 | Deklaracja | Opis |
@@ -1626,11 +3725,11 @@ Numbers, interpolation and random values.
 
 #### BppScript
 
+`struct BppScript : UObject`
+
 | Deklaracja | Opis |
 | --- | --- |
 | `BPP::SceneEditor::Scene* scene = nullptr` |  |
-| `const BppClass* Class = nullptr` | Set by generated code: reflected class and the most derived object pointer. |
-| `void* Self = nullptr` |  |
 | `void OnStart()` |  |
 | `void OnUpdate(float)` |  |
 | `void OnFixedUpdate(float)` |  |
@@ -1717,6 +3816,9 @@ One asset of the project, as listed without loading it.
 | `std::string File` | Path of the file. |
 | `EAssetType Type = EAssetType::None` |  |
 | `bool bMain = true` | False for the parts of a package. |
+| `FUuid Id` | The same after renaming and moving. Not valid for old formats. |
+| `std::vector<std::string> Uses` | Names of other assets as they are written in the file. |
+| `uint64_t Bytes = 0, Stored = 0` | Size in memory and in the file. |
 
 #### FAssets
 
@@ -1728,31 +3830,58 @@ Use it on the main thread.
 | `std::string Find(const std::string& name, EAssetType type = EAssetType::None)` | Path of the file and the asset in it, for example "C:/MyGame/Content/Car.bppasset:Wheel". Empty if there is none. |
 | `static std::string NameOf(const std::string& path)` | The shortest name for a path. The opposite of Find. |
 | `static EAssetType TypeOf(const std::string& file)` | Type of the main asset of a file, also for old formats. |
+| `std::string NameOfId(const FUuid& id)` | Name of the asset with this number, or empty. |
+| `FUuid IdOf(const std::string& name)` | Number of an asset, not valid for old formats and missing ones. |
+| `std::vector<std::string> Dependencies(const std::string& name)` | Assets that this one needs, with complete names. "Car" asks for the whole package. |
+| `std::vector<std::string> Referencers(const std::string& name)` | Packages that need this one. |
+| `std::vector<std::pair<std::string, std::string>> Missing()` | Every use of something that does not exist: the user and the missing name. |
+| `std::vector<std::pair<std::string, std::string>> Damaged()` | Packages of the project that cannot be read completely: name and reason. Unpacks everything, so it takes a moment. |
+| `std::vector<std::string> Unused(const std::vector<std::string>& roots)` | Packages of the project that none of these needs, directly or through others. Names that only scripts know cannot be seen. |
+| `std::string Move(const std::string& name, const std::string& to)` | Rename a package of the project or move it to another folder. Everything that uses the old name still finds it. Returns the reason when it fails. |
+| `std::string Duplicate(const std::string& name, const std::string& to)` | Copy a package. The copy has numbers of its own. Returns the reason when it fails. |
 | `std::vector<FAssetItem> List(EAssetType type = EAssetType::None, bool parts = false)` | All assets of one type, or all of them, sorted by name. |
 | `uint32_t Texture(const std::string& name)` | Index of a texture on the graphics card, or UINT32_MAX. It is loaded once and then stays. An empty name is no texture. |
+| `uint32_t Texture(const std::string& name, bool numbers)` | *numbers*: For normals, roughness and other pictures that contain no colors. |
 | `std::string TextureName(uint32_t texture) const` | Name of a texture that was loaded with Texture. Empty for UINT32_MAX and unknown ones. |
 | `std::shared_ptr<const FMeshAsset> Mesh(const std::string& name)` |  |
-| `bool Material(const std::string& name, FMaterialAsset& material)` |  |
+| `bool Material(const std::string& name, FMaterialAsset& material)` | An instance has the values of its parent with its own changes. Its Parent and Own stay visible. |
+| `bool SetMap(ObjectMaterial& material, EMaterialMap map, const std::string& name)` | Use a picture as a map of a material, for example "Rust" or "Rust#1" for its second channel. An empty name removes it. False if there is none. |
+| `std::string MapName(const ObjectMaterial& material, EMaterialMap map) const` | The opposite: the name with its channel, or empty. |
+| `void ApplyGraph(const std::string& name, const FMaterialAsset& material, ObjectMaterial& values, const FJson& own = {}, uint64_t owner = 0)` | Prepare a material made of nodes and write its numbers into values. Does nothing for others. *own*: Parameters that differ from the asset, for one object. *owner*: Number of that object, or 0 when many share the values. |
+| `bool Graph(const std::string& name, FMaterialGraph& graph)` | Read the graph of a material or material function. |
+| `bool IsMaterialFrom(const std::string& name, const std::string& parent)` | The material uses this one or an instance of it. |
 | `bool Model(const std::string& name, FModelAsset& model)` | The parts have complete names afterwards. A single mesh is a model with one part. |
 | `bool Scene(const std::string& name, std::string& text)` |  |
+| `bool Json(const std::string& name, EAssetType type, std::string& className, FJson& json)` | Prefab or data asset. className is empty for a prefab. |
 | `std::shared_ptr<const FSoundAsset> Sound(const std::string& name)` |  |
+| `bool Read(const std::string& name, EAssetType type, const std::function<bool(const BPP::FPackageReader&, const BPP::FAssetRecord&)>& read, std::string* package = nullptr)` | Read an asset that another module knows. package gets the name that stands before ":Name". |
+| `uint64_t Revision() const` | Changes whenever files may have changed. |
 | `std::string Free(const std::string& name)` | The name, or the name with a number when an asset has it already. |
 | `bool Save(const std::string& file, const BPP::FPackageWriter& package)` | Write a package and forget what was loaded from the old file. |
 | `void Refresh()` | Files were added, removed or changed by somebody else. |
-| `void SetTextureLoader(std::function<uint32_t(const std::string& path)> load)` | How textures reach the graphics card. BppEngine sets it. Without it Texture returns UINT32_MAX. |
+| `void SetTextureLoader(std::function<uint32_t(const std::string& path, bool numbers)> load)` | How textures reach the graphics card. BppEngine sets it. Without it Texture returns UINT32_MAX. |
+| `void SetPictureMaker(std::function<uint32_t(const void* rgba, uint32_t width, uint32_t height, uint32_t old)> make)` | How pixels that the program has calculated reach the graphics card. BppEngine sets it. |
+| `uint32_t Picture(const std::string& name, const void* rgba, uint32_t width, uint32_t height)` | A texture made of pixels (RGBA, 8 bits each), under a name that begins with "@". Calling it again replaces the pixels. UINT32_MAX without a renderer. |
 | `void SetTexture(const std::string& name, uint32_t texture)` | Give a texture that already exists a name, such as "@default". |
 
 **`Engine/Assets/AssetData.hpp`**
 
 | Deklaracja | Opis |
 | --- | --- |
+| `const char* MaterialMapName(EMaterialMap map)` | Names of the maps for files, the editor and scripts, for example "Normal". |
+| `FJson MaterialToJson(const ObjectMaterial& values, bool complete = false)` | Values of a material by name. Usual ones are left out unless complete is true. Maps are not part of it. |
+| `void MaterialFromJson(const FJson& json, ObjectMaterial& values)` |  |
+| `FJson MaterialDifference(const FMaterialAsset& parent, const FMaterialAsset& child)` | What differs between two materials, for Own of an instance. |
+| `void ApplyMaterialJson(const FJson& own, FMaterialAsset& material)` | Take over what Own of an instance contains. |
 | `bool AddMesh(FPackageWriter& package, const std::string& name, const FMeshAsset& mesh)` | Vertices and indices are stored as small differences, which compress far better and are exact. |
 | `bool ReadMesh(const FPackageReader& package, const FAssetRecord& record, FMeshAsset& mesh)` |  |
 | `void AddMaterial(FPackageWriter& package, const std::string& name, const FMaterialAsset& material)` |  |
 | `bool ReadMaterial(const FAssetRecord& record, FMaterialAsset& material)` |  |
 | `bool AddModel(FPackageWriter& package, const std::string& name, const FModelAsset& model)` |  |
 | `bool ReadModel(const FAssetRecord& record, FModelAsset& model)` |  |
-| `void AddScene(FPackageWriter& package, const std::string& name, const std::string& text)` |  |
+| `void AddScene(FPackageWriter& package, const std::string& name, const std::string& text, const std::vector<std::string>& uses = {})` | *uses*: Names of the assets in the scene, so they can be found without reading it. |
+| `void AddJson(FPackageWriter& package, EAssetType type, const std::string& name, const std::string& className, const FJson& json, const std::vector<std::string>& uses = {})` | A prefab or data asset: JSON with the class it belongs to. |
+| `bool ReadJson(const FPackageReader& package, const FAssetRecord& record, std::string& className, FJson& json)` |  |
 | `bool ReadScene(const FPackageReader& package, const FAssetRecord& record, std::string& text)` |  |
 | `bool AddSound(FPackageWriter& package, const std::string& name, const FSoundAsset& sound)` |  |
 | `bool ReadSound(const FPackageReader& package, const FAssetRecord& record, FSoundAsset& sound)` |  |
@@ -1765,19 +3894,25 @@ Triangles that are ready for the graphics card.
 | Deklaracja | Opis |
 | --- | --- |
 | `std::vector<Vertex> Vertices` |  |
-| `std::vector<uint16_t> Indices` |  |
+| `std::vector<uint32_t> Indices` |  |
 | `glm::vec3 Low{0}, High{0}` | Box around the vertices, set by FindBounds and by reading a file. |
+| `std::shared_ptr<const FSkinData> Skin` | Bones and morph targets, or null. |
 | `void FindBounds()` |  |
 | `bool IsValid() const` |  |
 
 #### FMaterialAsset
 
-Look of a surface together with its texture.
+Look of a surface together with its textures.
 
 | Deklaracja | Opis |
 | --- | --- |
-| `ObjectMaterial Values` |  |
+| `ObjectMaterial Values` | Without the maps, which are known by their names here. |
 | `std::string Texture` | Name of a texture asset, or empty. |
+| `std::array<std::string, MaterialMapCount> Maps` | Names for every EMaterialMap. "Rust#1" reads the second channel (green) of a picture. |
+| `std::string Parent` | An instance takes everything from another material and only stores its differences in Own. |
+| `FJson Own` |  |
+| `FJson Graph` | Nodes of the material, see FMaterialGraph. Null for a material that only has values. |
+| `FJson Parameters = FJson::Object()` | Values of its parameters by name that differ from the graph. |
 
 #### FModelAsset
 
@@ -1786,6 +3921,8 @@ Several meshes at their places, for example a car with its wheels.
 | Deklaracja | Opis |
 | --- | --- |
 | `std::vector<FPart> Parts` |  |
+| `std::string Skeleton` | Skeleton asset for parts with bones, or empty. |
+| `std::vector<std::string> Animations` | Animation assets that came with the model. |
 
 #### FModelAsset::FPart
 
@@ -1816,6 +3953,9 @@ Sound with 16 bits per sample.
 | `static bool ExportObjects(const BPP::SceneEditor::Scene& scene, std::vector<int> objects, const std::string& file, std::string& message)` | The same for objects of a scene with their modifiers. An empty list means all meshes. |
 | `static std::string SaveObjects(const BPP::SceneEditor::Scene& scene, std::vector<int> objects, const std::string& name, std::string& message)` | Save objects of a scene as one model. Their middle on the ground becomes the origin. Returns the name of the asset. |
 | `static std::string SaveMaterial(const BPP::SceneEditor::Scene& scene, int object, const std::string& name, std::string& message)` | Save the color, shine and texture of an object as a material. |
+| `static std::string CreateMaterialInstance(const std::string& parent, const std::string& name, std::string& message)` | A material that follows another one. Values that are changed and saved later belong to it alone. Returns the name or an empty text. |
+| `static bool SaveMaterialGraph(const std::string& name, const FMaterialGraph& graph, std::string& message)` | Write the nodes of a material or a material function. Other values of an existing asset stay. |
+| `static bool SaveMaterialParameters(const std::string& name, const FJson& parameters, std::string& message)` | Write the parameters of a material made of nodes. An instance only stores those that differ from its parent. |
 | `static int ConvertOldFiles(std::string& message)` | Write .bc7, .wav and .scene files of older versions as packages. The old files move to the trash of the project. Returns their number. |
 | `static bool Pack(const FModelData& model, BPP::FPackageWriter& package, const std::string& name, std::string& message)` |  |
 | `static bool Unpack(const std::string& name, FModelData& model, std::string& message)` |  |
@@ -1848,11 +3988,16 @@ Sound with 16 bits per sample.
 | `std::vector<FPicture> Pictures` |  |
 | `std::vector<FMaterial> Materials` |  |
 | `std::vector<FPart> Parts` |  |
+| `FSkeleton Skeleton` |  |
+| `std::vector<FAnimationClip> Animations` |  |
 | `std::vector<std::string> Warnings` | Things that could not be taken over, for the person who imports. |
 | `void Warn(const std::string& text)` |  |
 | `static void Finish(FMesh& mesh)` | Join equal vertices and give a mesh without normals flat ones. |
 | `static bool Place(FPart& part, const glm::mat4& matrix)` | Set place, rotation and scale of a part from a matrix. Returns: False if they cannot describe it, for example a mirrored or sheared one. The matrix then belongs into the vertices. |
 | `static void Bake(FMesh& mesh, const glm::mat4& matrix)` | Write a matrix into the vertices. Mirrored triangles are turned around. |
+| `static std::shared_ptr<FSkinData> MakeSkin(const FMesh& mesh)` | Bones and morph targets for the vertices as they are now, or null. |
+| `static FSkinVertex Weights(std::vector<std::pair<int, float>> bones)` | Keep the four strongest bones. |
+| `void BindToRest(FMesh& mesh) const` | Move the vertices to the place that the skeleton gives them in its rest pose, so the mesh looks right without bones as well. |
 
 #### FModelData::FVertex
 
@@ -1861,6 +4006,15 @@ Sound with 16 bits per sample.
 | `glm::vec3 Position{0}, Normal{0}` |  |
 | `glm::vec2 UV{0}` |  |
 
+#### FModelData::FMorph
+
+Change of a mesh for every point, see FMesh::Source.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::vector<glm::vec3> Position, Normal` |  |
+
 #### FModelData::FMesh
 
 | Deklaracja | Opis |
@@ -1868,6 +4022,10 @@ Sound with 16 bits per sample.
 | `std::string Name` |  |
 | `std::vector<FVertex> Vertices` |  |
 | `std::vector<uint32_t> Indices` |  |
+| `std::vector<uint32_t> Source` | Point of the file for every vertex, for meshes with bones or morph targets. The lists below belong to points. |
+| `std::vector<FSkinVertex> Skin` |  |
+| `std::vector<FSkinData::FJoint> Joints` |  |
+| `std::vector<FMorph> Morphs` |  |
 
 #### FModelData::FPicture
 
@@ -1878,11 +4036,18 @@ Sound with 16 bits per sample.
 
 #### FModelData::FMaterial
 
+Picture is the color. Maps are pictures with a channel for every EMaterialMap, or -1.
+
 | Deklaracja | Opis |
 | --- | --- |
 | `std::string Name` |  |
 | `ObjectMaterial Values` |  |
 | `int Picture = -1` |  |
+| `std::array<int, MaterialMapCount> Maps` |  |
+| `std::array<int, MaterialMapCount> Channels{}` |  |
+| `FMaterial()` |  |
+| `FMaterial(std::string name, const ObjectMaterial& values, int picture)` |  |
+| `void SetMap(EMaterialMap map, int picture, int channel = 0)` |  |
 
 #### FModelData::FPart
 
@@ -1898,7 +4063,7 @@ One mesh with one material at its place.
 
 | Deklaracja | Opis |
 | --- | --- |
-| `enum EAssetType { None, Texture, Mesh, Material, Model, Scene, Sound, Count }` | New types are appended, because files store the number. |
+| `enum EAssetType { None, Texture, Mesh, Material, Model, Scene, Sound, Prefab, Data, Skeleton, Animation, AnimationGraph, BehaviorTree, Landscape, Procedural, Count }` | New types are appended, because files store the number. |
 | `const char* AssetTypeName(EAssetType type)` | Name of a type for people, for example "Texture". |
 | `const char* AssetExtension = ".bppasset"` |  |
 | `uint64_t HashBytes(const void* data, size_t bytes, uint64_t seed = 0xCBF29CE484222325ull)` | 64 bit checksum. Fast, but no protection against people. |
@@ -1948,6 +4113,7 @@ One asset as described by the table of a package.
 | --- | --- |
 | `std::string Name` | Unique within the package. The main asset has the name of the file. |
 | `EAssetType Type = EAssetType::None` |  |
+| `FUuid Id` | Stays the same when the file is renamed, moved or saved again. |
 | `std::vector<std::string> Uses` | Other assets it needs. ":Name" is one of the same package. |
 | `std::vector<uint8_t> Meta` | Small values, readable without a chunk. |
 | `std::vector<FAssetChunk> Chunks` |  |
@@ -1975,7 +4141,7 @@ Collects assets and writes them as one package.
 | `void Add(FAssetRecord record, const std::vector<std::vector<uint8_t>>& chunks, EPackageCodec codec = EPackageCodec::Fast)` | The first asset is the main one. Adding a name again replaces it. |
 | `bool Copy(const FPackageReader& from, const FAssetRecord& record)` | Take an asset from another package as it is, without unpacking it. |
 | `void Append(const FPackageWriter& other)` | Add everything that another writer has collected. |
-| `bool Save(const std::string& path) const` | Write through a temporary file, so a crash never leaves half a package. |
+| `bool Save(const std::string& path) const` | Write through a temporary file, so a crash never leaves half a package. Assets that the old file had keep their numbers. |
 | `size_t Num() const` |  |
 
 ### Klawiatura i mysz
@@ -2348,9 +4514,23 @@ Identifies an event that can be bound to a bit in FEventFlags.
 | `int PrimitiveCount = int(Primitive::Model) + 1` |  |
 | `size_t MaxObjects = 2048` |  |
 | `bool IsMesh(Primitive p)` |  |
-| `enum EBodyShape { Automatic, Box, Sphere, Capsule }` | Form that collides. Automatic takes a ball or a capsule for these shapes and a box for all others. |
+| `enum EBodyShape { Automatic, Box, Sphere, Capsule, Cylinder, Cone, Convex, Mesh, Terrain, Pieces, Count }` | Form that collides. Automatic takes a ball or a capsule for these shapes and a box for all others. |
+| `enum ESoftKind { None, Cloth, Soft }` |  |
+| `enum ESoftPins { None, Top, Corners, Side, Border, Bottom }` |  |
+| `FJson SoftToJson(const FSoftSettings& soft)` |  |
+| `void SoftFromJson(const FJson& json, FSoftSettings& soft)` |  |
+| `FJson BreakToJson(const FBreakSettings& breaking)` |  |
+| `void BreakFromJson(const FJson& json, FBreakSettings& breaking)` |  |
 | `enum EBodyKind { None, Dynamic, Static, Kinematic, Trigger, Character }` | Starting values for AddBody. None means that an object has no physics. |
+| `FJson LampToJson(const FLampSettings& lamp)` |  |
+| `void LampFromJson(const FJson& json, FLampSettings& lamp)` |  |
+| `FJson AnimationToJson(const FAnimationSettings& animation)` |  |
+| `void AnimationFromJson(const FJson& json, FAnimationSettings& animation)` |  |
+| `enum ENavRole { Automatic, Ignore, Obstacle, Area, Bounds, Link }` | What an object means for navigation. Automatic: bodies that never move are ground and walls. |
 | `enum Transform { None, Move, Rotate, Scale }` |  |
+| `enum ESpace { World, Local, Parent, View }` | Directions of the axes while something is moved. |
+| `enum EPivot { Middle, Active, Each, Point }` | Point around which objects turn and grow. Each: every object around its own middle. Point: a place in the world. |
+| `enum ESnapTo { Steps, Surface, Corner, Edge, Midpoint, FaceCenter, Grid }` | What snapping looks for. Surface puts the selection on what is under the mouse, Corner joins two corners. |
 
 #### FScriptSlot
 
@@ -2362,28 +4542,152 @@ C++ class that runs on an object during Play. It is chosen by name, so it surviv
 | `bool enabled = true` |  |
 | `std::vector<std::pair<std::string, BppValue>> values` | Values of BppProperty members that differ from the class. They are set before BeginPlay. |
 
+#### FSolid
+
+What Scene::SolidOf made for a shape.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EBodyShape shape = EBodyShape::Convex` |  |
+| `glm::vec3 scale{1}, center{0}, half{0}` |  |
+| `size_t vertices = 0, indices = 0` |  |
+| `std::shared_ptr<const Physics::ShapeData> data` |  |
+| `bool failed = false` |  |
+| `bool SameAs(const FSolid& o) const` |  |
+
+#### FSoftSettings
+
+Cloth or a soft body. It moves during a game.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ESoftKind kind = ESoftKind::None` |  |
+| `ESoftPins pins = ESoftPins::None` | Points that stay where the object is. |
+| `float mass = 1, stretch = 0, bend = .002f, damping = .4f, thickness = .02f, friction = .4f, drag = .8f` |  |
+| `float pressure = 1, form = .15f` | Of a soft body: air inside, and how strongly it returns to its form. |
+| `float tear = 0` | Links that are pulled to so many times their length tear. 0 never. |
+| `int iterations = 6` |  |
+| `glm::vec3 wind{0}` |  |
+
+#### FBreakSettings
+
+The object falls into pieces after a hard hit.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool enabled = false` |  |
+| `int pieces = 12` |  |
+| `float strength = 20, life = 8` |  |
+| `uint32_t seed = 1` |  |
+
+#### FPrefabLink
+
+Connects an object with a part of a prefab asset.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string asset` | Empty for objects of their own. |
+| `uint32_t instance = 0` | Objects with the same number were placed together. |
+| `std::string part` | Name of the part inside of the prefab. |
+
+#### FLampSettings
+
+What a lamp is beside its color, power and range. The direction is down in local space, so a lamp without a rotation shines on the floor.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ELightType type = ELightType::Point` |  |
+| `float inner = 25, outer = 35` | Half angles of a cone in degrees. |
+| `float width = 1, height = 1` | Size of a rectangle. |
+| `glm::vec3 box{5}` | Half size of a reflection probe or a volume with its own look. |
+| `float fade = 1` | Distance over which a probe or volume begins. |
+| `bool shadows = false, contact = false` |  |
+| `float softness = 0` | Size of the source. Shadows become softer with the distance. |
+| `float fog = 1` | Strength in volumetric fog. |
+| `std::string picture` | Texture asset that colors the light. |
+| `FPostProcess look` | Of the picture inside of a volume. |
+| `bool operator==(const FLampSettings& o) const` |  |
+| `bool operator!=(const FLampSettings& o) const` |  |
+
+#### FAnimationSettings
+
+How an object with bones moves. It belongs to the first object of a character, whose other parts follow it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string skeleton` | Asset. Empty for an object without bones. |
+| `std::string graph` | Animation graph, or empty. |
+| `std::string clip` | Played when there is no graph. |
+| `float speed = 1` |  |
+| `bool loop = true, playing = true` |  |
+| `bool rootMotion = true` | Clips with movement of the root move the object during a game. |
+| `bool everywhere = false` | Also calculate every frame when it is far away or cannot be seen. |
+| `std::vector<std::pair<std::string, float>> morphs` | Fixed morph targets. |
+| `bool operator==(const FAnimationSettings& o) const` |  |
+| `bool operator!=(const FAnimationSettings& o) const` |  |
+
+#### FNavRole
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ENavRole role = ENavRole::Automatic` |  |
+| `std::string area` | For Area and Link: name from FNavigationConfig, "Blocked" for a hole. |
+| `glm::vec3 to{0, 0, -3}` | Other end of a link, relative to the object. |
+| `float width = 1` | How far from the ends of a link the mesh may be. |
+| `float cost = 1` | A link with the cost 2 is as long as twice its distance. |
+| `bool bothWays = true` |  |
+| `bool operator==(const FNavRole& o) const` |  |
+| `bool operator!=(const FNavRole& o) const` |  |
+
 #### Component
 
 | Deklaracja | Opis |
 | --- | --- |
 | `Primitive kind = Primitive::Cube` |  |
+| `FNavRole navigation` |  |
+| `std::shared_ptr<const FLandscape> landscape` | Ground and plants, see Landscape.hpp. Change them with Scene::EditLandscape and EditFoliage. The asset is written together with the level. |
+| `std::shared_ptr<const FFoliage> foliage` |  |
+| `std::string landscapeAsset` |  |
+| `std::shared_ptr<const FPath> path` | Curve with a road, a wall or something else along it, see Paths.hpp. Change it with Scene::SetPath. |
+| `std::string procedural` | Graph that plants and places things around this object, see Procedural.hpp. |
+| `uint32_t proceduralSeed = 1` |  |
+| `uint32_t proceduralMark = 0` | Number in the tag of everything the graph has made. It is saved, so a loaded level knows its things. |
+| `uint64_t landscapeSaved = 0` |  |
+| `FAnimationSettings animation` |  |
+| `std::string bone` | Bone of the parent that carries this object, or empty, and its place there. Set them with Scene::AttachToBone. |
+| `FBoneTransform bonePlace` |  |
 | `Physics::Body body` |  |
 | `glm::vec3 half{.5f}` |  |
 | `glm::vec3 color{1.f,.82f,.58f}` |  |
 | `float power = 6.f, range = 6.f, fov = 45.f` |  |
+| `FLampSettings lamp` |  |
+| `std::string material` | Material asset the surface follows. Empty when it has values of its own. Set it with Scene::ApplyMaterial. |
+| `FJson parameters` | Parameters of a material made of nodes that only this object has. Set them with Scene::SetMaterialParameter. |
 | `bool hidden = false` |  |
+| `bool locked = false` |  |
+| `std::string folder` |  |
 | `uint32_t uid = 0` |  |
+| `uint32_t owner = 0` |  |
 | `std::vector<FScriptSlot> scripts` |  |
 | `std::vector<std::string> tags` |  |
 | `std::string asset` | Mesh asset whose triangles the object shows, see Scene::SetMeshAsset. Empty after the shape was edited. |
+| `uint32_t parent = 0` | uid of the object that carries this one, or 0. Set it with Scene::SetParent. |
+| `FPrefabLink prefab` |  |
 | `uint32_t group = 0` | Objects with the same number belong together, for example the parts of a model. 0 is no group. |
 | `std::shared_ptr<const EditMesh> mesh` |  |
 | `glm::vec3 center{0}` |  |
 | `bool round = false` |  |
 | `EBodyShape shape = EBodyShape::Automatic` |  |
+| `std::shared_ptr<const FSolid> solid` |  |
+| `std::string physicsMaterial, profile` | Assets and names that were used for the values of body. Set them with Scene::ApplyPhysicsMaterial and ApplyCollisionProfile. |
+| `FSoftSettings soft` |  |
+| `FBreakSettings breaking` |  |
+| `bool ragdoll = false` |  |
+| `Physics::Motion bodyBefore = Physics::Motion::Disabled` |  |
 | `std::vector<FModifier> modifiers` | Changes of the shape, see Modifiers.hpp. Call Scene::UpdateModifiers after editing the list directly. |
 | `std::shared_ptr<const FModifiedShape> modified` |  |
 | `std::shared_ptr<const FBaseShape> base` |  |
+| `glm::vec3 shapeScale{1}, shapeShift{0}` |  |
 | `glm::vec3 ShapeCenter() const` | Middle and half size of the shape that is visible, before the scale. |
 | `glm::vec3 ShapeHalf() const` |  |
 
@@ -2404,6 +4708,9 @@ Sun, sky and fog of a scene.
 | `glm::vec3 fogColor{.6f, .7f, .8f}` |  |
 | `float fogHeight = 0, fogFalloff = 0` | Above this height the fog becomes thinner. A falloff of 0 is the same everywhere. |
 | `bool fogFromSky = true` | Use the color of the horizon while the sky is visible. |
+| `std::string picture` | Texture asset with the surroundings (a .hdr file) instead of the painted sky. |
+| `float pictureTurn = 0` | In degrees. |
+| `FPostProcess look` | How the finished picture looks, see PostSettings.hpp. |
 | `glm::vec3 ToSun() const` |  |
 
 #### Camera
@@ -2413,8 +4720,13 @@ Sun, sky and fog of a scene.
 | `glm::vec3 target{0.f}` |  |
 | `float yaw = 0.6f, pitch = 0.35f, distance = 4.8f, sensitivity = 1.f` |  |
 | `bool ortho = false` |  |
-| `float fov = 45.f, farPlane = 500.f, zoomSpeed = 1.f` |  |
+| `float fov = 45.f, nearPlane = .03f, farPlane = 500.f, zoomSpeed = 1.f` |  |
+| `bool autoClip = false` | Near and far follow the distance to the target, so the view works from a screw to a whole country. |
 | `bool invertX = false, invertY = false` |  |
+| `static float MinDistance = .005f, MaxDistance = 100000.f` |  |
+| `float NearPlane() const` | Planes that are used now. Nothing in front of the first and behind the second one is drawn. |
+| `float FarPlane() const` |  |
+| `void CopyPreferences(const Camera& other)` | Take over everything the user has chosen, but not the place of the camera. |
 | `glm::vec3 Position() const` |  |
 | `glm::vec3 Forward() const` |  |
 | `glm::mat4 View() const` |  |
@@ -2442,6 +4754,16 @@ Sun, sky and fog of a scene.
 | `glm::vec3 point{0}, normal{0}` |  |
 | `float distance = 0.f` |  |
 
+#### FQueryShape
+
+Shape for Scene::Sweep and Scene::OverlapShape. half is the whole half size, also of a capsule.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EBodyShape shape = EBodyShape::Box` |  |
+| `glm::vec3 position{0}, rotation{0}, half{.5f}` |  |
+| `float radius = .5f` |  |
+
 #### Scene
 
 | Deklaracja | Opis |
@@ -2457,16 +4779,31 @@ Sun, sky and fog of a scene.
 | `int preview = -1` |  |
 | `bool playing = false` |  |
 | `bool snap = false` |  |
+| `bool snapMoves = true, snapTurns = true, snapSizes = true` |  |
+| `bool snapHeld = false` |  |
+| `bool Snaps(Transform kind) const` |  |
+| `bool SnapsToThings() const` | Snapping looks for corners, edges or surfaces instead of steps. |
+| `std::optional<glm::vec3> snapped` |  |
 | `float snapMove = .25f, snapRotate = 15.f, snapScale = .1f` |  |
+| `Transform gizmo = Transform::Move` |  |
+| `ESpace space = ESpace::World` |  |
+| `EPivot pivotMode = EPivot::Middle` |  |
+| `glm::vec3 pivotPoint{0}` |  |
+| `ESnapTo snapTo = ESnapTo::Steps` |  |
+| `bool snapAlign = false` |  |
 | `size_t undoLimit = 24` |  |
 | `float time = 0.f` |  |
 | `glm::vec3 gravity{0,-9.81f,0}` |  |
 | `FEnvironment environment` |  |
+| `FPartition partition` | Cells of a large world, see Partition.hpp. |
 | `int Find(const std::string& name) const` |  |
 | `bool Impulse(int index, glm::vec3 impulse)` |  |
 | `bool SetVelocity(int index, glm::vec3 velocity)` |  |
 | `void Step(float dt)` |  |
-| `bool Raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, int ignore = -1) const` |  |
+| `bool Raycast(glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, int ignore = -1, uint16_t mask = 0xFFFF) const` |  |
+| `std::vector<RayHit> RaycastAll(glm::vec3 origin, glm::vec3 direction, float maxDistance, int ignore = -1, uint16_t mask = 0xFFFF) const` | Every object along a line, the nearest first. |
+| `bool Sweep(const FQueryShape& shape, glm::vec3 direction, float maxDistance, RayHit& hit, int ignore = -1, uint16_t mask = 0xFFFF) const` | Move a box, ball or capsule and find what it touches first. |
+| `std::vector<RayHit> OverlapShape(const FQueryShape& shape, int ignore = -1, uint16_t mask = 0xFFFF, bool solidOnly = true) const` | Everything inside of a shape. normal and distance say how to move the shape out. |
 | `std::vector<int> Overlap(glm::vec3 center, float radius) const` |  |
 | `uint32_t Connect(Physics::JointType type, int a, int b, glm::vec3 anchor, glm::vec3 axis = {0,1,0})` | Connect two objects where they are now. b = -1 connects to the world. Returns a joint handle or 0. |
 | `int IndexOf(uint32_t uid) const` |  |
@@ -2489,7 +4826,12 @@ Sun, sky and fog of a scene.
 | `bool SetMeshAsset(int index, const std::string& asset)` | Show the triangles of a mesh asset. Modifiers, material and physics stay. |
 | `bool SetTexture(int index, const std::string& asset)` | Use a texture asset. An empty name removes the texture. |
 | `bool SetMaterial(int index, const ObjectMaterial& material)` |  |
-| `bool ApplyMaterial(int index, const std::string& asset)` | Take color, shine and texture from a material asset. |
+| `bool ApplyMaterial(int index, const std::string& asset)` | Take the whole look from a material asset and follow it from now on, until the object gets values of its own. |
+| `bool SetMaterialParameter(int index, const std::string& name, const FJson& value)` | Change a parameter of a material made of nodes for this object alone: a number, a list of numbers or the name of a texture. Null gives it back to the material. False if there is no such parameter. |
+| `FJson GetMaterialParameter(int index, const std::string& name) const` | The present value, also when it comes from the material. Null if there is none. |
+| `bool SetMaterialMap(int index, EMaterialMap map, const std::string& asset)` | Use a picture as a map, for example "Rust" or "Rust#1" for its second channel. An empty name removes it. |
+| `int UpdateMaterials(const std::string& asset)` | A material asset was changed: every object that follows it or an instance of it is brought up to date. Returns their number. |
+| `void CollectLights(glm::vec3 eye, std::vector<FSceneLight>& lights, std::vector<FSceneProbe>& probes, FPostProcess& look) const` | Everything the renderer needs from the lights, probes and volumes of the scene. eye is the position of the camera. |
 | `void Wake(int index)` | Call it after an object was moved or changed directly. Resting bodies start to move again. |
 | `bool Save(const std::string& asset) const` | Write the scene as an asset, or read one. Old .scene files can be read as well. |
 | `bool Load(const std::string& asset)` |  |
@@ -2518,6 +4860,97 @@ Sun, sky and fog of a scene.
 | `void Constrain(int newAxis)` |  |
 | `bool Drag(glm::vec2 mouse,float width,float height)` |  |
 | `void Finish(bool cancel)` |  |
+| `bool ApplyDifference(int object, const FJson& before, const FJson& after)` | Change only the properties that differ between two states of ObjectToJson. Name, parent and prefab stay. Of the place only the changed numbers. |
+| `bool SelectionLocked() const` | True when a locked object is selected. |
+| `void NavigationInput(FNavInput& input) const` | Triangles, volumes and links of the scene as it is now. |
+| `void UpdateNavigation(float seconds)` | Look for changes and build what is needed in the background. Call it once per frame while somebody needs the mesh. |
+| `void BuildNavigation()` | The same, and wait for the result. |
+| `std::shared_ptr<const FNavMesh> Navigation() const` | The last finished mesh. Empty before the first one. It stays valid as long as somebody holds it. |
+| `bool NavigationBusy() const` |  |
+| `void ClearNavigation()` |  |
+| `void NavigationShapes(std::vector<OverlayShape>& shapes) const` | Mesh, borders and links for the overlay. |
+| `int AddLandscape(int parts = 4, float spacing = 1, const std::string& name = {})` | Flat ground in the middle of the world. parts times 64 corners on each side. Returns its index or -1. |
+| `FLandscape& EditLandscape(int object)` | The ground for a change. It is copied when an undo step or the background still needs the old one. Call LandscapeChanged afterwards. |
+| `FFoliage& EditFoliage(int object)` | Plants of an object. Any object can have them. |
+| `std::function<bool(float x, float z, float& height, glm::vec3& normal, const FFoliageType& type)> GroundOf(int object) const` | What the plants of an object stand on: its landscape, or everything that collides. |
+| `void LandscapeChanged(int object, const FLandscapeArea& area)` | Collision and plants follow the new heights. |
+| `bool SaveLandscapes(const std::string& level)` | Write landscapes that have changed. The level has to be saved afterwards, because it contains their names. |
+| `int AddPath(const std::vector<glm::vec3>& points, FPath::EKind kind = FPath::EKind::Road, const std::string& name = {})` |  |
+| `void SetPath(int object, const FPath& path)` |  |
+| `void BuildPath(int object)` | Make the mesh of a path again, for example after the landscape below it was changed. |
+| `bool GroundBelow(glm::vec3 place, float& height, glm::vec3* normal = nullptr) const` | The highest landscape at a place of the world. |
+| `FLandscapeArea LevelGround(int path, float falloff = 3, int layer = -1)` | Landscapes below a path get a flat strip under it. layer is painted there, -1 for none. |
+| `std::string RunProcedural(int object)` | Run the graph of an object again. What it made before is replaced. Returns the first problem. |
+| `std::string RunProcedural(int object, const FProceduralGraph& graph)` | Run another graph, for example one made by code. |
+| `void ClearProcedural(int object)` | Remove everything a graph has made for an object. |
+| `std::string SplitIntoCells(const std::string& level)` | Move the objects into prefabs, one for each cell. level is the name of the level, whose folder gets the cells. Returns the reason when it fails. |
+| `std::string JoinCells()` | Take all cells back into the level. Their files stay. |
+| `void ShiftOrigin(glm::vec3 shift)` | Subtract this from all places. Nothing moves relative to anything else. |
+| `FPlacement BeginPlacement(const std::string& asset, std::shared_ptr<const FJson> parts, glm::vec3 position)` |  |
+| `void ContinuePlacement(FPlacement& placement, int count)` | Make up to this number of objects. |
+| `void FinishPlacement(FPlacement& placement)` | Parents and joints, after all objects exist. |
+| `enum EExtras { Same, Values, Meshes }` |  |
+| `EExtras UpdateExtras(std::vector<Object>& extras, bool wait = false)` | Objects for BppEngine::extras. Call it once per frame. Large changes are prepared in the background unless wait is true. |
+| `bool LandscapesBusy() const` |  |
+| `std::shared_ptr<struct FSceneState> Stash()` | Take everything out of the scene, with its undo steps and the camera. The scene is empty then. |
+| `void Unstash(std::shared_ptr<struct FSceneState> state)` | Continue with a state from Stash. Instances of prefabs that were changed in the meantime are brought up to date. |
+| `void Clear()` | Remove everything, also the undo steps. Preferences of the camera stay. |
+| `uint64_t changes = 0` | Grows with every undo step, undo and redo. The same number means that nothing was changed. |
+| `std::vector<std::string> History(int& current)` | What each undo step has changed, the oldest first. The first entry is the scene before all of them. |
+| `void GoToStep(int step)` | Undo or redo until this entry of History is the present one. |
+| `glm::mat3 TransformAxes() const` | Axes of the chosen space, as columns. |
+| `glm::vec3 TransformPoint() const` | The chosen pivot. |
+| `bool HasGizmo() const` |  |
+| `int GizmoHandle(glm::vec2 mouse, glm::vec2 size) const` | Part of the handles under a pixel: 0 to 2 an axis, 3 to 5 the plane without it, 6 all directions, -1 none. |
+| `void GizmoShapes(glm::vec2 size, int hot, std::vector<OverlayShape>& shapes) const` |  |
+| `bool BeginGizmo(int handle, glm::vec2 mouse)` | Start to move, turn or scale with a handle. Drag and Finish as usual. |
+| `bool SurfaceAt(glm::vec2 pixel, glm::vec2 size, bool others, glm::vec3& point, glm::vec3& normal, int* object = nullptr) const` | The visible surface under a pixel. others leaves the selection out. |
+| `bool CornerAt(glm::vec2 pixel, glm::vec2 size, bool selected, glm::vec3& point, float reach = 26) const` | The corner of a mesh that is nearest to a pixel, of the selection or of everything else. |
+| `bool SnapTarget(glm::vec2 pixel, glm::vec2 size, glm::vec3& point, const EditMesh* editing = nullptr) const` |  |
+| `void SnapShapes(glm::vec2 size, std::vector<OverlayShape>& shapes) const` | Dot and ring at the place that snapping has found. |
+| `bool SetParent(int child, int parent)` | Attach an object to another one, or to nothing with -1. It stays where it is. False for circles. Records no undo step. |
+| `bool ApplyPhysicsMaterial(int object, const std::string& asset)` | Take friction, bounce and mass from a physics material asset. An empty name only removes the link. |
+| `bool ApplyCollisionProfile(int object, const std::string& profile)` | Take layer and mask from a named profile of the project. |
+| `Physics::Collider BodyShape(int object) const` | The shape that collides, at its place. It points into the scene, so use it at once. |
+| `float VolumeOf(int object) const` | Cubic meters of the collision shape. |
+| `bool StartRagdoll(int object, float mass = 70)` | The bones of a character fall. mass is the one of the whole body. False without a skeleton. |
+| `bool StopRagdoll(int object)` |  |
+| `bool IsRagdoll(int object) const` |  |
+| `void PushRagdoll(int object, glm::vec3 point, glm::vec3 impulse)` | Push the bone that is closest to a point. |
+| `Physics::SoftBody* SoftOf(int object)` | The running cloth of an object, or null before the first step. |
+| `std::vector<int> Break(int object, glm::vec3 point, glm::vec3 impulse = glm::vec3(0))` | Break an object now. Returns the pieces. The object itself is hidden. |
+| `void StepVehicle(int object, Physics::Vehicle& vehicle, float seconds)` | Move a car with its springs and tyres. Call it before every Step. |
+| `std::vector<uint32_t> TakeBroken()` | uids of objects that broke since the last call. |
+| `void ClearBodies()` |  |
+| `void PhysicsShapes(uint32_t flags, std::vector<::OverlayShape>& shapes)` | Lines for the physics debugger, see EPhysicsView. |
+| `std::vector<int> softMeshes` | Objects whose vertices were changed by cloth. The renderer takes them and clears the list. |
+| `void UpdateAnimations(float seconds, const FAnimationView& view)` | Move all characters. Fired events and movement of the roots stay until the next call. Different characters are calculated at the same time. |
+| `void SendPoses(class ::BppEngine& engine, bool all)` | Give the poses to the renderer. all is needed after the scene was built again. |
+| `FAnimationPlayer* PlayerOf(int object)` | The player of an object, of its parent when it is a part of a character, or null. It exists after the first UpdateAnimations. |
+| `int AnimatedBy(int object) const` | The object whose animation moves this one, or -1. |
+| `bool BonePlace(int object, const std::string& bone, FBoneTransform& place)` | Place of a bone in the world. False if there is none. |
+| `bool AttachToBone(int object, int character, const std::string& bone)` | Hang an object on a bone where it is now. An empty name takes it off again. |
+| `void SetMorph(int object, const std::string& name, float value)` | Strength of a morph target of an object or character. It is added to those of the animation. |
+| `float GetMorph(int object, const std::string& name) const` |  |
+| `std::vector<std::string> MorphsOf(int object) const` | Names of the morph targets of an object and its parts. |
+| `std::vector<std::pair<glm::vec3, glm::vec3>> BoneLines(int object)` | Lines between the bones of a character in the world, for the editor. |
+| `bool posesMoved = false` | Something moved in the last UpdateAnimations. |
+| `bool previewAnimations = true` | Characters move in the editor as well. |
+| `int ParentOf(int object) const` |  |
+| `std::vector<int> ChildrenOf(int object) const` |  |
+| `std::vector<int> TreeOf(int object) const` | The object, its children and theirs. |
+| `void UpdateHierarchy()` | Move children whose parent has moved. Call it once per frame and after moving objects directly. |
+| `FJson ObjectToJson(int object) const` | Every property of an object by name. Two of them can be compared with DiffJson. |
+| `bool ApplyJson(int object, const FJson& json)` | Give an object the properties that the JSON contains. |
+| `std::string SavePrefab(const std::string& asset, const std::vector<int>& roots)` | Write objects with their children as a prefab and make them its first instance. The first object is the root. Objects that are instances already keep their connection inside of the new prefab, so it is a variant or contains the other one. Returns the reason when it fails. |
+| `std::vector<int> AddPrefab(const std::string& asset, glm::vec3 position, glm::vec3 rotation = {}, glm::vec3 scale = glm::vec3(1))` | Place an instance. The first object is the root. Empty when it does not exist or does not fit. |
+| `std::vector<int> PrefabObjects(int object) const` | All objects that were placed together with this one. |
+| `FJson PrefabOverrides(int object) const` | What differs from the prefab. Null when nothing does. The place of the root does not count. |
+| `std::string ApplyToPrefab(int object)` | Write the changes of an instance into the prefab. All other instances get them, but keep their own changes. |
+| `bool RevertToPrefab(int object)` | Give an instance the values of its prefab again. |
+| `bool UnpackPrefab(int object)` | Make objects of an instance ordinary ones. |
+| `int UpdatePrefabs(const std::string& asset, const FJson& before)` | Bring all instances up to date after a prefab was changed. Without a name all prefabs. Returns the number of changed objects. |
+| `void SyncPrefabs(const std::vector<std::pair<size_t, std::string>>& changes)` | Used while a scene is read: links and the changes of each object. |
 | `std::shared_ptr<const EditMesh> Mesh(int index) const` | Polygons of an object. Null for lights and cameras. |
 | `bool SetMesh(int index, std::shared_ptr<const EditMesh> mesh)` | Replace the shape of an object together with its bounds and collision. False if it has too many vertices. |
 | `int AddModifier(int object, const std::string& type)` | Add a modifier to the end of the list, for example "Array". Returns its index or -1. |
@@ -2542,7 +4975,7 @@ Sun, sky and fog of a scene.
 | `glm::vec3 Center(int index) const` | World position of the middle of the shape. |
 | `int JoinSelected()` | Add the other selected meshes to the active one. |
 | `int CenterOrigins()` | Move the origin to the middle of the shape. Nothing moves on the screen. |
-| `int ApplyTransforms(bool position = false)` | Write rotation and scale, or also the position, into the vertices. |
+| `int ApplyTransforms(bool position = false, bool rotation = true, bool scale = true)` | Write rotation and scale, or also the position, into the vertices. |
 | `int MirrorSelected(int axis)` |  |
 | `int ShadeSelected(bool smooth)` |  |
 | `bool BeginArray(int copies, glm::vec2 mouse)` | Copy the selection several times and move it. Each copy moves one distance further. Finish(true) removes the copies. |
@@ -2560,7 +4993,23 @@ Sun, sky and fog of a scene.
 | `bool StopPlay()` |  |
 | `bool HasPlayState() const` |  |
 | `std::shared_ptr<void> TakePlayState()` | Keep the state that StopPlay returns to while another level is loaded into this scene. |
-| `void GivePlayState(std::shared_ptr<void> state)` |  |
+| `void GivePlayState(std::shared_ptr<void> state)` | Last material whose parameters were changed. |
+
+#### Scene::FAnimationView
+
+What decides how often distant characters move.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 camera{0}` |  |
+| `glm::mat4 projection{1}` |  |
+| `bool known = false` |  |
+
+#### Scene::FAnimationStats
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t characters = 0, updated = 0, bones = 0` |  |
 
 **`SceneEditor/MeshEdit.hpp`**
 
@@ -2568,7 +5017,10 @@ Sun, sky and fog of a scene.
 | --- | --- |
 | `enum ESelect { Vertex, Edge, Face }` |  |
 | `uint32_t NoIndex = UINT32_MAX` |  |
-| `size_t MaxMeshVertices = 65535` | Objects use 16 bit indices. |
+| `uint32_t PackNormal(glm::vec3 normal)` | Normal as Vertex stores it. |
+| `glm::vec3 UnpackNormal(uint32_t normal)` |  |
+| `size_t MaxMeshVertices = 500000` | Objects use 16 bit indices. |
+| `size_t MaxModifiedVertices = 65535` | The result of modifiers is calculated again while options change, so it stays smaller. |
 | `std::vector<uint32_t> WeldPositions(const std::vector<glm::vec3>& positions, float distance)` | Index of the first vertex within the distance for each position. |
 | `std::vector<uint32_t> TriangulatePolygon(const std::vector<glm::vec3>& points)` | Ear clipping. Returns indices into the polygon, three for each triangle. |
 
@@ -2633,8 +5085,8 @@ Movement of vertices and texture coordinates per unit of a mouse drag, for inset
 | `std::vector<EditEdge> edges` | Made by Connect. Wires without faces stay. |
 | `std::vector<uint32_t> cornerEdge` | Edge from each corner to the next one of its face. |
 | `bool twoSided = false` | Open meshes are visible from both sides, for example planes. |
-| `static EditMesh FromTriangles(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices)` | Weld equal positions and join coplanar triangles to quads and flat fans to polygons. |
-| `bool ToTriangles(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices) const` | Make triangles with normals. False if more than 65535 vertices would be needed; the vectors stay unchanged. |
+| `static EditMesh FromTriangles(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)` | Weld equal positions and join coplanar triangles to quads and flat fans to polygons. |
+| `bool ToTriangles(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const` | Make triangles with normals. False if more than MaxMeshVertices would be needed; the vectors stay unchanged. |
 | `std::vector<EditTriangle> Triangulate() const` |  |
 | `void Connect()` | Find edges again after faces changed. Selected edges stay selected. |
 | `void AddFace(const std::vector<EditCorner>& corners, bool smooth = false, bool selected = false)` | Add a face. Call Connect after the last one. |
@@ -2667,6 +5119,7 @@ Movement of vertices and texture coordinates per unit of a mouse drag, for inset
 | `bool AlongNormals(MeshOffset& offset, glm::vec3 scale = glm::vec3(1)) const` | Direction of every selected vertex for a move along its normal. |
 | `void Apply(const EditMesh& base, const MeshOffset& offset, float amount)` | Positions and texture coordinates of base moved by the amount. Both meshes have the same topology. |
 | `bool LoopCut(uint32_t edge, int cuts = 1, float slide = 0)` | Cut a strip of quads. slide -1 to 1 moves the cuts to the ends of the edge. |
+| `std::vector<glm::vec3> LoopCutLines(uint32_t edge, int cuts) const` | Lines that LoopCut would make, as pairs of points. Empty when the edge has no quad beside it. |
 | `bool Subdivide()` |  |
 | `bool MergeAt(glm::vec3 position)` |  |
 | `size_t MergeByDistance(float distance)` | Join selected vertices that are closer than the distance. Returns the number of removed vertices. |
@@ -2674,6 +5127,9 @@ Movement of vertices and texture coordinates per unit of a mouse drag, for inset
 | `bool ConnectVertices()` | Split faces between selected vertices. |
 | `bool Delete(ESelect mode)` |  |
 | `bool Dissolve(ESelect mode)` | Remove elements and keep the surface closed. |
+| `bool DissolveFlat(float degrees = 5)` | Join faces that lie in one plane, up to this angle in degrees. Without a selection the whole mesh is simplified. |
+| `bool DeleteOnlyFaces()` | Remove only faces. Their edges stay as wires. |
+| `bool Collapse()` | Pull the ends of every group of connected selected edges together to one vertex. |
 | `bool Duplicate()` |  |
 | `bool Separate(EditMesh& part)` | Move the selected faces to another mesh. |
 | `void Append(const EditMesh& other, const glm::mat4& transform = glm::mat4(1))` | Add another mesh. Only the new part is selected. |
@@ -2833,7 +5289,7 @@ The own shape of an object that was never edited, kept while modifiers hide it.
 | --- | --- |
 | `EditMesh mesh` |  |
 | `std::vector<Vertex> vertices` |  |
-| `std::vector<uint16_t> indices` |  |
+| `std::vector<uint32_t> indices` |  |
 
 #### FModifierCache
 
@@ -2863,6 +5319,8 @@ Results of the last calculation. Modifiers in front of the first changed one do 
 | `bool DragMove(const DragInput& input, float step, glm::vec3& offset)` | World offset. A step above 0 rounds it. False if the pivot is behind the camera. |
 | `glm::quat DragRotate(const DragInput& input, float step, float* degrees = nullptr)` | Turn around the pivot, by default as seen from the camera. The step is in degrees. |
 | `glm::vec3 DragScale(const DragInput& input, float step)` |  |
+| `bool SnapRotate(const DragInput& input, glm::vec3 from, glm::vec3 to, glm::quat& turn, float* degrees = nullptr)` | Turn that brings a point of the selection as close as possible to another point. False when one of them lies on the axis. |
+| `bool SnapScale(const DragInput& input, glm::vec3 from, glm::vec3 to, glm::vec3& factors)` | Factors that bring a point of the selection as close as possible to another point. |
 
 #### TypedNumber
 
@@ -2885,6 +5343,754 @@ Number typed while something is moved. It replaces the distance of the mouse.
 | `glm::vec3 pivot{0}` | World position that follows the mouse. |
 | `glm::vec3 direction{0}` | Only along this unit vector while no axis is chosen. 0 moves freely. |
 | `const TypedNumber* typed = nullptr` |  |
+| `glm::mat3 axes{1}` | Directions of the three axes, for example those of an object. |
+| `bool exact = false` | The mouse holds a handle beside the pivot. The place under it stays under it. |
+
+### AI i nawigacja
+
+**`AI/NavMesh.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint8_t NavBlocked = 0, NavGround = 1, NavAreas = 32` | Area 0 cannot be entered, 1 is the usual ground. Others get their costs from FNavFilter. |
+| `enum ENavPoint { Corner, LinkStart, LinkEnd, End }` |  |
+| `using FNavPlace = uint32_t` | 0 is no place. |
+
+#### FNavSettings
+
+Who walks. Everything is in units of the world.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float CellSize = .2f` | Smaller cells follow walls closer and need more time. |
+| `float CellHeight = .1f` |  |
+| `float Radius = .4f, Height = 1.8f` |  |
+| `float MaxStep = .4f` | Highest stair. |
+| `float MaxSlope = 46` | In degrees. |
+| `float MinArea = .5f` | Islands that are smaller are left out. |
+| `int TileCells = 64` | Cells along the side of a tile, 16 to 128. |
+| `bool operator==(const FNavSettings& o) const` |  |
+| `bool operator!=(const FNavSettings& o) const` |  |
+| `float TileSize() const` |  |
+
+#### FNavTriangle
+
+solid: number of a convex object whose triangles follow each other. Everything inside of it is filled. 0 is a surface.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 a, b, c` |  |
+| `uint8_t area = NavGround` |  |
+| `uint32_t solid = 0` |  |
+
+#### FNavVolume
+
+A box that gives the ground inside of it another area, or blocks it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 center{0}, half{1}` |  |
+| `glm::mat3 axes{1}` |  |
+| `uint8_t area = NavBlocked` |  |
+
+#### FNavLink
+
+A way that is no ground, for example a jump, a ladder or a teleport.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t id = 0` |  |
+| `glm::vec3 from{0}, to{0}` |  |
+| `float radius = 1` |  |
+| `bool bothWays = true` |  |
+| `float cost = 1` |  |
+| `uint8_t area = NavGround` |  |
+| `std::string name` |  |
+
+#### FNavInput
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FNavTriangle> triangles` |  |
+| `std::vector<FNavVolume> volumes` |  |
+| `std::vector<FNavLink> links` |  |
+| `std::vector<std::pair<glm::vec3, glm::vec3>> bounds` | Tiles outside of these boxes are not built. Empty means everything. |
+
+#### FNavFilter
+
+What ways cost. A cost of 2 makes the same distance twice as long.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::array<float, NavAreas> cost` |  |
+| `uint32_t allowed = 0xFFFFFFFE` | One bit for each area. |
+| `bool links = true` |  |
+
+#### FNavPathPoint
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}` |  |
+| `ENavPoint kind = ENavPoint::Corner` |  |
+| `uint32_t link = 0` |  |
+
+#### FNavPath
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FNavPathPoint> points` | The first one is the start. |
+| `float cost = 0, length = 0` |  |
+| `bool complete = false` | False when the path only comes as near as possible. |
+| `uint64_t version = 0` | Of the mesh it was made with. |
+| `uint32_t visited = 0` | Polygons the search has looked at. |
+| `bool IsValid() const` |  |
+
+#### FNavHit
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}, normal{0}` |  |
+| `float distance = 0, cost = 0` |  |
+| `bool blocked = false` |  |
+
+#### FNavPolygon
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint16_t x0, z0, x1, z1` | In cells of the tile, the second corner is outside. |
+| `float y[4]` | Heights at (x0,z0), (x1,z0), (x1,z1), (x0,z1). |
+| `uint8_t area` |  |
+
+#### FNavMesh
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Build(const FNavSettings& settings, const FNavInput& input, const std::function<void(int, const std::function<void(int)>&)>& parallel = {})` | Build all tiles. parallel(count, work) may call work(i) from several threads. |
+| `FNavMesh Update(const FNavInput& input, const std::vector<std::pair<glm::vec3, glm::vec3>>& changed, const std::function<void(int, const std::function<void(int)>&)>& parallel = {}) const` | A new mesh in which the tiles that touch these boxes are built again. Everything else is shared. |
+| `bool IsEmpty() const` |  |
+| `const FNavSettings& Settings() const` |  |
+| `uint64_t Version() const` |  |
+| `FNavPlace Nearest(glm::vec3 point, glm::vec3 reach, glm::vec3* on = nullptr, const FNavFilter* filter = nullptr) const` | The place on the mesh that is nearest to a point. 0 when there is none within reach. |
+| `FNavPath FindPath(glm::vec3 from, glm::vec3 to, const FNavFilter& filter = {}, glm::vec3 reach = {1, 2, 1}, uint32_t limit = 20000) const` | Shortest way. Both ends move to the mesh when they are within reach of it. |
+| `FNavHit Walk(glm::vec3 from, glm::vec3 to, const FNavFilter& filter = {}) const` | Go straight until the mesh ends. |
+| `glm::vec3 Slide(glm::vec3 from, glm::vec3 to, const FNavFilter& filter = {}) const` | Move and slide along the borders of the mesh. |
+| `bool RandomPoint(glm::vec3 middle, float radius, const std::function<float()>& random, glm::vec3& point, const FNavFilter& filter = {}) const` | A random place within a distance that can be reached from the middle. False if the middle is not on the mesh. |
+| `bool SameIsland(glm::vec3 a, glm::vec3 b, glm::vec3 reach = {1, 2, 1}) const` | Whether a way may exist. Much faster than a path. Links are not considered. |
+| `FStats Stats() const` |  |
+| `void Polygons(const std::function<void(const glm::vec3 (&corners)[4], uint8_t area)>& visit) const` | Corners and area of every polygon, for drawing. |
+| `void BordersNear(glm::vec3 point, float radius, const std::function<void(glm::vec3, glm::vec3)>& visit) const` | Edges of the mesh near a point, for example to keep away from walls. |
+| `void Borders(const std::function<void(glm::vec3, glm::vec3)>& visit) const` | Edges where the mesh ends. |
+| `const std::vector<FNavLink>& Links() const` |  |
+| `std::string Save() const` | The same mesh in a file. Load returns false for damaged data. |
+| `bool Load(const std::string& data)` |  |
+
+#### FNavMesh::FStats
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int tiles = 0, polygons = 0, portals = 0, links = 0` |  |
+| `float area = 0` |  |
+| `double milliseconds = 0` |  |
+
+**`AI/Crowd.hpp`**
+
+#### FCrowdAgent
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}` |  |
+| `float radius = .4f, maxSpeed = 4, acceleration = 16` |  |
+| `float horizon = 1.5f` | How far ahead the others are considered, in seconds. |
+| `float priority = .5f` | 0 goes around everybody, 1 only expects that others go around it. |
+| `uint32_t layers = 1, avoids = 0xFFFFFFFF` | Only agents whose layers fit are avoided. |
+| `glm::vec3 velocity{0}` |  |
+| `glm::vec3 wanted{0}` | Velocity without the others. Follow sets it, or set it yourself when path is empty. |
+| `FNavPath path` |  |
+| `size_t next = 1` | Point of the path that is approached. |
+| `float stopDistance = .1f, slowDistance = 1` |  |
+| `bool moves = true` | False when something else moves it, for example physics. Update only calculates the velocity then. |
+| `bool arrived = true` |  |
+| `uint32_t link = 0` | Link that the agent is on, or 0. |
+| `bool used = false` |  |
+| `FNavFilter filter` | For new paths when the agent was pushed away from its own. |
+| `float left = 0` | Remaining way of the last step. |
+| `float lost = 0` | Seconds since the next point of the path was last in a straight line. |
+| `float patience = 0` | Grows while it wants to walk and cannot. Then it tries to get past the others. |
+| `uint32_t repaths = 0, looks = 0, number = 0` |  |
+| `void Follow(FNavPath way)` |  |
+| `void Stop()` |  |
+| `float Remaining() const` | Way that is left. |
+
+#### FCrowd
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int Add(const FCrowdAgent& agent)` |  |
+| `void Remove(int index)` |  |
+| `FCrowdAgent* Get(int index)` |  |
+| `const FCrowdAgent* Get(int index) const` |  |
+| `size_t Num() const` |  |
+| `void Clear()` |  |
+| `void Update(float seconds, const FNavMesh* mesh = nullptr, const std::function<void(int, const std::function<void(int)>&)>& parallel = {})` | Calculate all velocities from the same moment and move the agents. With a mesh nobody leaves it. |
+
+**`AI/Steering.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 Flat(glm::vec3 v)` |  |
+| `glm::vec3 Limit(glm::vec3 v, float most)` |  |
+| `glm::vec3 Towards(glm::vec3 way, float speed)` |  |
+| `glm::vec3 Seek(glm::vec3 at, glm::vec3 goal, float speed)` |  |
+| `glm::vec3 Flee(glm::vec3 at, glm::vec3 danger, float speed)` |  |
+| `glm::vec3 Arrive(glm::vec3 at, glm::vec3 goal, float speed, float slowDistance)` | Slow down inside of a distance, so the goal is reached without running past it. |
+| `glm::vec3 Predict(glm::vec3 at, glm::vec3 other, glm::vec3 otherVelocity, float speed, float most = 2)` | Where something will be when it is met. |
+| `glm::vec3 Pursue(glm::vec3 at, glm::vec3 other, glm::vec3 otherVelocity, float speed)` |  |
+| `glm::vec3 Evade(glm::vec3 at, glm::vec3 other, glm::vec3 otherVelocity, float speed)` |  |
+| `glm::vec3 Separate(glm::vec3 at, const std::vector<glm::vec3>& others, float distance, float speed)` | Keep a distance to others. The nearest ones push most. |
+| `glm::vec3 Gather(glm::vec3 at, const std::vector<glm::vec3>& others, float speed)` | Move to the middle of a group. |
+| `glm::vec3 Align(const std::vector<glm::vec3>& velocities, float speed)` | Move like the others. |
+| `glm::vec3 Wander(float& angle, float speed, float change, float seconds, const std::function<float()>& random)` | Walk around without a goal. Keep the angle for the next call. |
+
+**`AI/BehaviorTree.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EBoardKind { Nothing, Toggle, Number, Text, Place, Object }` |  |
+| `enum EBehaviorKind { Composite, Task, Rule, Service }` |  |
+| `enum EBehaviorResult { Running, Succeeded, Failed }` |  |
+
+#### FBoardValue
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EBoardKind kind = EBoardKind::Nothing` |  |
+| `double number = 0` | Also 0 and 1 of a toggle. |
+| `std::string text` |  |
+| `glm::vec3 place{0}` |  |
+| `uint32_t object = 0` | Number of an object, 0 for none. |
+| `static FBoardValue Object(uint32_t v)` |  |
+| `bool IsSet() const` | False for nothing, false, 0, an empty text and no object. |
+| `bool operator==(const FBoardValue& o) const` |  |
+| `std::string ToString() const` |  |
+| `FJson ToJson() const` |  |
+| `static FBoardValue FromJson(const FJson& json, EBoardKind kind)` |  |
+
+#### FBlackboard
+
+Shared memory of one character or of a group.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Set(const std::string& key, FBoardValue value)` |  |
+| `void Clear(const std::string& key)` |  |
+| `const FBoardValue& Get(const std::string& key) const` |  |
+| `bool Has(const std::string& key) const` |  |
+| `const std::map<std::string, FBoardValue>& All() const` |  |
+| `std::shared_ptr<FBlackboard> parent` | Values that are missing here are looked up there, for example on the board of the group. |
+| `std::function<void(const std::string& key, const FBoardValue& value)> onChanged` |  |
+
+#### FBehaviorField
+
+One field of a node.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EKind { Number, Text, Toggle, Choice, Key, Asset }` |  |
+| `std::string name` |  |
+| `EKind kind = EKind::Text` |  |
+| `FJson usual` |  |
+| `std::vector<std::string> options` |  |
+| `std::string help` |  |
+
+#### FBehaviorType
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string name` |  |
+| `EBehaviorKind kind = EBehaviorKind::Task` |  |
+| `std::string help` |  |
+| `std::vector<FBehaviorField> fields` |  |
+
+#### FBehaviorTypes
+
+All types that exist. Games may add their own before trees are loaded.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static const std::vector<FBehaviorType>& All()` |  |
+| `static const FBehaviorType* Find(const std::string& name)` |  |
+| `static void Add(FBehaviorType type)` |  |
+| `static void Remove(const std::string& name)` |  |
+
+#### FBehaviorPart
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string type` |  |
+| `FJson values = FJson::Object()` |  |
+
+#### FBehaviorNode
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t id = 0` |  |
+| `std::string type, name` | The name is free, states are found by it. |
+| `FJson values = FJson::Object()` |  |
+| `std::vector<uint32_t> children` | In the order in which they are tried. |
+| `std::vector<FBehaviorPart> rules, services` |  |
+| `glm::vec2 place{0}` | In the editor. |
+
+#### FBehaviorKey
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string name` |  |
+| `EBoardKind kind = EBoardKind::Number` |  |
+| `FBoardValue usual` |  |
+
+#### FBehaviorProblem
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t node = 0` |  |
+| `std::string text` |  |
+
+#### FBehaviorTree
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FBehaviorKey> keys` |  |
+| `std::vector<FBehaviorNode> nodes` |  |
+| `uint32_t root = 0` |  |
+| `const FBehaviorNode* Find(uint32_t id) const` |  |
+| `FBehaviorNode* Find(uint32_t id)` |  |
+| `uint32_t Add(const std::string& type, glm::vec2 place = {})` | New node with the usual values. |
+| `void Remove(uint32_t id)` |  |
+| `std::string Connect(uint32_t parent, uint32_t child)` | Hang a node below another one. Returns the reason when that is impossible. |
+| `void Disconnect(uint32_t child)` |  |
+| `uint32_t ParentOf(uint32_t id) const` |  |
+| `std::vector<FBehaviorProblem> Check() const` | Everything that would not work. |
+| `FJson ToJson() const` |  |
+| `static FBehaviorTree FromJson(const FJson& json)` | Damaged parts are left out, so the result can always run. |
+
+#### FBehaviorContext
+
+What a task or service sees.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const FBehaviorPart& part` |  |
+| `FBlackboard& board` |  |
+| `float seconds` | Of this step. |
+| `float time` | Since the task has started. |
+| `uint32_t node` |  |
+| `std::shared_ptr<void>& memory` | Belongs to the task until it ends. |
+| `double Number(const char* field) const` | A field, or the value of the blackboard it names with "$". |
+| `std::string Text(const char* field) const` |  |
+| `bool Toggle(const char* field) const` |  |
+| `std::string Key(const char* field) const` | Name of the key that is written in a field. |
+
+#### IBehaviorHost
+
+The world of a runner. The engine has one for actors, tests may have another.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EBehaviorResult StartTask(FBehaviorContext& context) = 0` |  |
+| `EBehaviorResult TickTask(FBehaviorContext& context) = 0` |  |
+| `void StopTask(FBehaviorContext& context)` | Called when a task is interrupted. Tasks that end by themselves are not stopped. |
+| `void RunService(FBehaviorContext& context)` |  |
+| `bool Check(FBehaviorContext& context)` | Rules that the runner does not know itself. |
+| `std::shared_ptr<const FBehaviorTree> LoadTree(const std::string& name)` |  |
+| `float Random() = 0` | From 0 to 1. |
+
+#### FBehaviorRunner
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void SetTree(std::shared_ptr<const FBehaviorTree> tree)` | Use another tree. Call Stop before, while the host still exists. Values that the board already has stay. |
+| `const std::shared_ptr<const FBehaviorTree>& Tree() const` |  |
+| `EBehaviorResult Tick(float seconds, FBlackboard& board, IBehaviorHost& host)` | One step. The tree begins again when its root has ended. |
+| `void Stop(FBlackboard& board, IBehaviorHost& host)` |  |
+| `const FState* StateOf(uint32_t node) const` | What a node does now. Null for unknown nodes. |
+| `std::vector<std::string> ActivePath() const` | Names of the active nodes from the root to the task. |
+| `const FBehaviorRunner* Inner(uint32_t node) const` | Runner of a "Run Tree" node, or null. |
+
+#### FBehaviorRunner::FState
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool active = false` |  |
+| `EBehaviorResult last = EBehaviorResult::Running` |  |
+| `float time = 0, ended = 1e9f` |  |
+| `uint32_t runs = 0` |  |
+| `float score = 0` |  |
+
+**`SceneEditor/Navigation.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FJson NavRoleToJson(const FNavRole& role)` |  |
+| `void NavRoleFromJson(const FJson& json, FNavRole& role)` |  |
+
+#### FNavAreaType
+
+Kind of ground. Index 0 is blocked, index 1 the usual ground. The project keeps them in Config/Navigation.json.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `float Cost = 1` |  |
+| `glm::vec3 Color{.2f, .6f, .9f}` |  |
+
+#### FNavigationConfig
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FNavigationConfig& Get()` |  |
+| `std::vector<FNavAreaType> Areas` |  |
+| `FNavSettings Agent` | Size of everybody who uses the mesh. |
+| `uint8_t Find(const std::string& name) const` | Index of an area, or the usual ground when there is no such name. |
+| `FNavFilter Filter() const` |  |
+| `void Reset()` |  |
+| `bool Load(const std::string& file)` |  |
+| `bool Save(const std::string& file) const` |  |
+
+### Teren i świat
+
+**`SceneEditor/Landscape.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::shared_ptr<const FSharedMesh> MakeLandscapePart(const FLandscape& land, int x, int z, glm::vec3& middle, float& radius)` | Mesh of one part with its levels of detail. Borders hang down a little, so different levels leave no holes. |
+| `std::vector<FFoliageMesh> FoliageMeshes(const FFoliageType& type)` |  |
+
+#### FLandscapeLayer
+
+One of four materials of a landscape.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name = "Layer", Texture, Normal` | Assets. Without a picture the color alone is shown. |
+| `glm::vec3 Color{1}` |  |
+| `float Tiling = .25f` | Repeats of the picture per unit. |
+| `float Roughness = .9f` |  |
+| `bool operator==(const FLandscapeLayer& o) const` |  |
+
+#### FLandscapeBrush
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ETool { Raise, Lower, Smooth, Flatten, Noise, Erode, Paint }` |  |
+| `ETool Tool = ETool::Raise` |  |
+| `float Radius = 6, Strength = 1` | Raise moves the middle by this many units per second. |
+| `float Falloff = .6f` | Part of the radius in which the strength fades out. |
+| `int Layer = 1` | For Paint. |
+| `float Target = 0` | Height for Flatten. |
+| `uint32_t Seed = 1` |  |
+
+#### FLandscapeNoise
+
+Hills from a formula.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Seed = 1` |  |
+| `float Height = 24, Size = 160` | Of the largest hills. |
+| `int Octaves = 6` |  |
+| `float Roughness = .5f` | How strong each smaller wave is. |
+| `float Ridges = 0` | 0 round hills, 1 sharp mountains. |
+| `float Terraces = 0` | Height of flat steps, 0 for none. |
+| `float Island = 0` | 1 lowers the border. |
+| `bool bAdd = false` | Keep what is there. |
+
+#### FLandscapeErosion
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int Drops = 60000` |  |
+| `uint32_t Seed = 1` |  |
+| `int Steps = 48` | Longest way of a drop. |
+| `float Erode = .3f, Deposit = .3f, Capacity = 4, Inertia = .05f, Evaporate = .02f` |  |
+
+#### FLandscapeAutoPaint
+
+Chooses layers from height and slope.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float SteepFrom = 32, SteepTo = 42` |  |
+| `int SteepLayer = 2` |  |
+| `float HighFrom = 1e9f, HighTo = 1e9f` |  |
+| `int HighLayer = 3` |  |
+| `float LowFrom = -1e9f, LowTo = -1e9f` |  |
+| `int LowLayer = 1` |  |
+| `int BaseLayer = 0` |  |
+
+#### FLandscapeArea
+
+Changed corners, both inclusive. Empty when x1 < x0.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int x0 = 1 << 30, z0 = 1 << 30, x1 = -1, z1 = -1` |  |
+| `bool IsEmpty() const` |  |
+| `void Add(int x, int z)` |  |
+
+#### FLandscape
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static int Part = 64, MaxParts = 64, Layers = 4` |  |
+| `std::vector<FLandscapeLayer> Materials` | Always four. The first one covers everything at the beginning. |
+| `std::string Material` | Own material asset instead of the layers. Its UV go once over the ground. |
+| `int Parts() const` |  |
+| `int Corners() const` | Corners along one side. |
+| `float Spacing() const` |  |
+| `float Size() const` |  |
+| `void SetSpacing(float value)` |  |
+| `void Resize(int newParts)` | Another number of parts. The middle stays where it is. |
+| `float Height(int x, int z) const` |  |
+| `void SetHeight(int x, int z, float height)` |  |
+| `glm::u8vec4 Weights(int x, int z) const` | Parts of the four layers, together 255. |
+| `void SetWeights(int x, int z, glm::u8vec4 weights)` |  |
+| `glm::vec3 Normal(int x, int z) const` |  |
+| `bool HeightAt(float x, float z, float& height, glm::vec3* normal = nullptr) const` | Ground below a place relative to the middle. False outside. |
+| `float LayerAt(float x, float z, int layer) const` | Strength of a layer from 0 to 1. |
+| `bool Ray(glm::vec3 origin, glm::vec3 direction, float length, float& distance, glm::vec3& normal) const` | The first place that a line touches. |
+| `void Limits(float& low, float& high) const` |  |
+| `glm::vec3 Place(int x, int z) const` |  |
+| `FLandscapeArea Apply(const FLandscapeBrush& brush, glm::vec2 middle, float seconds)` |  |
+| `FLandscapeArea Generate(const FLandscapeNoise& noise)` |  |
+| `FLandscapeArea Erode(const FLandscapeErosion& erosion, const std::function<bool(float)>& progress = {})` | Water that carries ground away. progress gets 0 to 1 and returns false to stop. |
+| `FLandscapeArea AutoPaint(const FLandscapeAutoPaint& rule)` |  |
+| `FLandscapeArea Level(const std::vector<glm::vec3>& line, float width, float falloff, int layer = -1)` | Ground along a line gets its height, for example under a road. Points are relative to the middle. |
+| `std::string Import(const std::string& file, float low, float high)` | A grayscale picture (.png with 8 or 16 bits, .r16, .raw) becomes the heights between low and high. Another size is stretched. Returns the reason when it fails. |
+| `std::string Export(const std::string& file) const` | .png with 16 bits, or the plain numbers as .r16. |
+| `void Write(BPP::FPackageWriter& package, const std::string& name) const` |  |
+| `static std::shared_ptr<FLandscape> Read(const BPP::FPackageReader& package, const BPP::FAssetRecord& record)` |  |
+| `uint64_t PartRevision(int x, int z) const` | Changes with every change of a part, also of its neighbors. Equal numbers mean equal meshes. |
+| `uint64_t HeightRevision() const` | Of the heights, and of the layers. |
+| `uint64_t WeightRevision() const` |  |
+| `std::vector<float> Heights() const` |  |
+| `void LayersChanged()` | Call it after Materials or Material was changed. |
+| `bool operator==(const FLandscape& o) const` |  |
+
+#### FFoliageType
+
+Kind of plant, stone or other thing that covers the ground.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Mesh = "*Grass"` | Mesh or model asset, or *Grass, *Bush, *Tree and *Stone. |
+| `std::string Material` | Empty keeps the one of the model. |
+| `float Density = 40` | Per 100 square units. |
+| `float ScaleMin = .8f, ScaleMax = 1.25f` |  |
+| `bool bRandomTurn = true` |  |
+| `float Align = 0` | 1 stands at right angles to the ground. |
+| `float Tilt = 4` | Largest random angle in degrees. |
+| `float SlopeMin = 0, SlopeMax = 40, HeightMin = -10000, HeightMax = 10000` |  |
+| `int Layer = -1` | Only where this layer of the landscape is strong. -1 is everywhere. |
+| `float Distance = 0` | Units per pixel is not asked: farther away nothing is drawn. 0 is always. |
+| `float Wind = .1f` |  |
+| `bool bShadow = true` |  |
+| `float Sink = .02f` | So deep in the ground. |
+| `std::string Maker` | Node of a procedural graph that made this kind. Running the graph again replaces it. |
+
+#### FFoliage
+
+All plants of one object. Cells of 16 units are culled and drawn together.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static float Cell = 16` |  |
+| `std::vector<FFoliageType> Types` |  |
+| `int Paint(int type, glm::vec2 middle, float radius, float amount, const FGround& ground, uint32_t seed)` | Fill a circle up to the density. amount is the part that is added now. Returns the number of new ones. |
+| `int Erase(int type, glm::vec2 middle, float radius, float amount, uint32_t seed)` | Remove a part of the plants in a circle. type -1 removes all kinds. |
+| `int Scatter(int type, glm::vec2 low, glm::vec2 high, const FGround& ground, uint32_t seed)` | Remove a kind and plant it again in a rectangle. The same seed gives the same plants. |
+| `void Add(int type, const FInstance& plant)` |  |
+| `void AddMany(int type, const std::vector<FInstance>& plants)` |  |
+| `int Settle(glm::vec2 low, glm::vec2 high, const FGround& ground)` | The ground was changed: everything in this box gets its new height. |
+| `void RemoveType(int type)` |  |
+| `size_t Num(int type = -1) const` |  |
+| `const std::map<FKey, std::shared_ptr<const FInstanceGroup>>& Cells() const` |  |
+| `uint64_t Revision() const` |  |
+| `void Changed()` |  |
+| `void Write(BPP::FPackageWriter& package, const std::string& name) const` |  |
+| `static std::shared_ptr<FFoliage> Read(const BPP::FPackageReader& package, const BPP::FAssetRecord& record)` |  |
+
+#### FFoliage::FKey
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int type, x, z` |  |
+| `bool operator<(const FKey& o) const` |  |
+
+#### FFoliageMesh
+
+Meshes of a kind of foliage: several for a tree with leaves.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::shared_ptr<const FSharedMesh> mesh` |  |
+| `ObjectMaterial material` |  |
+| `uint32_t texture = UINT32_MAX` |  |
+| `glm::vec3 low{0}, high{0}` |  |
+
+**`SceneEditor/Paths.hpp`**
+
+#### FPath
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EKind { Line, Road, River, Rails, Wall, Fence, Tube, Model }` |  |
+| `EKind Kind = EKind::Road` |  |
+| `std::vector<glm::vec3> Points` | Relative to the object. |
+| `bool bClosed = false` |  |
+| `bool bOnGround = true` | Follows the landscape below it. |
+| `float Width = 4, Height = .12f` | Height of a wall, thickness of a road, radius of a tube is half the width. |
+| `float Step = 1` | Distance between two cross sections. Posts and sleepers have their own. |
+| `float Lift = .03f` | Above the ground. |
+| `std::string Model` | For EKind::Model: mesh asset. Its Z axis follows the path, and it is bent. |
+| `bool operator==(const FPath& o) const` |  |
+| `float Length() const` |  |
+| `bool At(float distance, glm::vec3& place, glm::vec3& direction) const` | Place and direction after a distance. A closed path begins again. False with less than two points. |
+| `float Nearest(glm::vec3 place, float& away) const` | Distance along the path that is nearest to a place, seen from above. away gets how far it is. |
+| `std::vector<glm::vec3> Places(float spacing) const` | Places with equal distances. |
+| `FJson ToJson() const` |  |
+| `static FPath FromJson(const FJson& json)` |  |
+| `void Build(const std::function<bool(float x, float z, float& height)>& ground, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const` | Triangles along the path. ground gives the height below a place, relative to the object. |
+
+**`SceneEditor/Procedural.hpp`**
+
+#### FProceduralType
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string name, category, help` |  |
+| `std::vector<std::string> inputs` | Each one takes points. |
+| `bool output = true` |  |
+| `std::vector<FBehaviorField> fields` |  |
+
+#### FProceduralNode
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t id = 0` |  |
+| `std::string type` |  |
+| `FJson values = FJson::Object()` |  |
+| `glm::vec2 place{0}` |  |
+
+#### FProceduralLink
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t from = 0, to = 0` |  |
+| `int input = 0` |  |
+
+#### FProceduralPoint
+
+A place with everything that later nodes may use. Relative to the object that runs the graph.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}, normal{0, 1, 0}` |  |
+| `float scale = 1, turn = 0` |  |
+| `uint32_t seed = 1` |  |
+
+#### FProceduralWorld
+
+What a graph can ask about the world. Everything is relative to the object that runs it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec2 low{-50}, high{50}` | Largest area. |
+| `std::function<bool(float x, float z, float& height, glm::vec3& normal)> ground` |  |
+| `std::function<float(float x, float z, int layer)> layer` |  |
+| `std::function<std::vector<glm::vec3>(const std::string& tag)> objects` |  |
+| `std::function<std::vector<glm::vec3>(const std::string& name, float spacing, std::vector<glm::vec3>* turns)> path` | Places along all paths whose name begins with this. turns gets their directions. |
+
+#### FProceduralResult
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FGroup> plants, objects, ground` |  |
+| `size_t points = 0` |  |
+
+#### FProceduralResult::FGroup
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const FProceduralNode* node = nullptr` |  |
+| `std::vector<FProceduralPoint> points` |  |
+
+#### FProceduralGraph
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FProceduralNode> nodes` |  |
+| `std::vector<FProceduralLink> links` |  |
+| `static const std::vector<FProceduralType>& Types()` |  |
+| `static const FProceduralType* FindType(const std::string& name)` |  |
+| `const FProceduralNode* Find(uint32_t id) const` |  |
+| `FProceduralNode* Find(uint32_t id)` |  |
+| `uint32_t Add(const std::string& type, glm::vec2 place = {})` |  |
+| `void Remove(uint32_t id)` |  |
+| `std::string Connect(uint32_t from, uint32_t to, int input = 0)` | Returns the reason when it is impossible. An input has one connection, a new one replaces the old one. |
+| `std::vector<FBehaviorProblem> Check() const` |  |
+| `FProceduralResult Run(const FProceduralWorld& world, uint32_t seed) const` | Calculate all points. It does not change the world, so it may run in any thread. |
+| `FJson ToJson() const` |  |
+| `static FProceduralGraph FromJson(const FJson& json)` |  |
+| `static FProceduralGraph Create()` | A small forest to begin with. |
+| `static bool Save(const std::string& asset, const FProceduralGraph& graph)` |  |
+| `static bool Load(const std::string& asset, FProceduralGraph& graph)` |  |
+
+**`SceneEditor/Partition.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::shared_ptr<const FJson> ReadPrefabFile(const std::string& file)` | Read the parts of a prefab in any thread. Null when it contains other prefabs or is damaged, then Scene::PrefabParts has to do it. |
+
+#### FPartitionCell
+
+| Deklaracja | Opis |
+| --- | --- |
+| `int x = 0, z = 0` |  |
+| `std::string asset, distant` | Prefab with the objects, and model for the distance. Either may be empty. |
+| `glm::vec3 low{0}, high{0}` | Box around its objects. |
+| `int objects = 0` |  |
+| `bool operator==(const FPartitionCell& o) const` |  |
+
+#### FPartition
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float Cell = 64` | Side of a cell. |
+| `float Load = 96, Unload = 128` | Distance from a source to the box of a cell. |
+| `float Distant = 600` | Up to here cells that are not loaded show their simple model. 0 has none. |
+| `float Detail = .15f` | Part of the triangles that the simple model keeps. |
+| `float Budget = 2` | Milliseconds per frame for new objects. |
+| `float Rebase = 0` | When the camera is so far from the middle, the world moves back. 0 is never. |
+| `std::vector<FPartitionCell> Cells` |  |
+| `bool IsActive() const` |  |
+| `bool operator==(const FPartition& o) const` |  |
+| `FJson ToJson() const` |  |
+| `static FPartition FromJson(const FJson& json)` |  |
+
+#### FPlacement
+
+A prefab that is placed in small steps, so no frame takes long.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string asset` |  |
+| `std::shared_ptr<const FJson> parts` |  |
+| `glm::vec3 position{0}` |  |
+| `size_t next = 0` |  |
+| `uint32_t instance = 0` |  |
+| `std::vector<std::pair<std::string, uint32_t>> made` | Name of the part and uid of its object. |
+| `bool failed = false` |  |
+| `bool IsDone() const` |  |
 
 ### Fizyka
 
@@ -2893,11 +6099,12 @@ Number typed while something is moved. It replaces the distance of the mouse.
 | Deklaracja | Opis |
 | --- | --- |
 | `enum Motion { Disabled, Static, Dynamic, Kinematic }` |  |
-| `enum Shape { Box, Sphere, Capsule }` |  |
+| `enum Shape { Box, Sphere, Capsule, Cylinder, Cone, Convex, Mesh, Height, Compound }` |  |
+| `bool Meets(const Body& a, const Body& b)` |  |
 | `void Step(Collider* colliders, size_t count, glm::vec3 gravity, float dt, Contact* contacts = nullptr, size_t capacity = 0, size_t* written = nullptr, const Settings* settings = nullptr)` |  |
 | `bool Raycast(const Collider* colliders, size_t count, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly = true)` |  |
 | `size_t OverlapSphere(const Collider* colliders, size_t count, glm::vec3 center, float radius, uint32_t* out, size_t capacity)` |  |
-| `enum JointType { Ball, Hinge, Fixed, Distance }` |  |
+| `enum JointType { Ball, Hinge, Fixed, Distance, Slider, Cone }` |  |
 
 #### Body
 
@@ -2915,6 +6122,12 @@ Number typed while something is moved. It replaces the distance of the mouse.
 | `float sleepTimer = 0.f` |  |
 | `uint8_t lockMove = 0` |  |
 | `uint8_t lockTurn = 0` |  |
+| `uint16_t layer = 1, mask = 0xFFFF` |  |
+| `uint32_t owner = 0` |  |
+| `float staticFriction = -1` |  |
+| `glm::vec3 centerOfMass{0}` |  |
+| `glm::vec3 inertia{0}` |  |
+| `bool ccd = false` |  |
 
 #### Collider
 
@@ -2927,6 +6140,7 @@ Number typed while something is moved. It replaces the distance of the mouse.
 | `Shape shape = Shape::Box` |  |
 | `float radius = .5f` |  |
 | `uint32_t id = UINT32_MAX` |  |
+| `std::shared_ptr<const ShapeData> data` |  |
 
 #### Contact
 
@@ -2979,8 +6193,10 @@ Number typed while something is moved. It replaces the distance of the mouse.
 | `bool collide = false` |  |
 | `bool limited = false` |  |
 | `float minAngle = -1.5707963f, maxAngle = 1.5707963f` |  |
+| `float twist = .5f` |  |
 | `uint32_t handle = 0` |  |
 | `glm::vec3 linearImpulse{0}, angularImpulse{0}` |  |
+| `float motorImpulse = 0` |  |
 
 #### WorldStats
 
@@ -2999,7 +6215,11 @@ Physics that remembers data between steps. Collisions are found with a bounding 
 | `World& operator=(const World&)` |  |
 | `void Step(Collider* colliders, size_t count, glm::vec3 gravity, float dt, Contact* contacts = nullptr, size_t capacity = 0, size_t* written = nullptr, const Settings* settings = nullptr)` |  |
 | `void Sync(const Collider* colliders, size_t count)` |  |
-| `bool Raycast(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly = true, int ignore = -1) const` |  |
+| `bool Raycast(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const` |  |
+| `size_t RaycastAll(const Collider* colliders, glm::vec3 origin, glm::vec3 direction, float maxDistance, RayHit* hits, size_t capacity, bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0...` |  |
+| `bool Sweep(const Collider* colliders, const Collider& shape, glm::vec3 direction, float maxDistance, RayHit& hit, bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) const` |  |
+| `size_t SweepAll(const Collider* colliders, const Collider& shape, glm::vec3 direction, float maxDistance, RayHit* hits, size_t capacity, bool solidOnly = true, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask ...` |  |
+| `size_t Overlap(const Collider* colliders, const Collider& shape, uint32_t* out, size_t capacity, Contact* contacts = nullptr, bool solidOnly = false, int ignore = -1, uint32_t ignoreOwner = 0, uint16_t mask = 0xFFFF) ...` |  |
 | `size_t OverlapSphere(const Collider* colliders, glm::vec3 center, float radius, uint32_t* out, size_t capacity) const` |  |
 | `size_t OverlapBox(glm::vec3 low, glm::vec3 high, uint32_t* out, size_t capacity) const` |  |
 | `uint32_t AddJoint(const Joint& joint)` |  |
@@ -3010,6 +6230,871 @@ Physics that remembers data between steps. Collisions are found with a bounding 
 | `size_t BrokenJoints(uint32_t* handles, size_t capacity) const` |  |
 | `const WorldStats& Stats() const` |  |
 | `void Clear()` |  |
+
+**`Physichs/Shapes.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `ClosestResult Closest(const Convex& a, const Convex& b)` | Distance between two shapes, negative when they overlap. |
+| `float TimeOfImpact(Convex a, glm::vec3 motion, const Convex& b, glm::vec3& point, glm::vec3& normal)` | Time from 0 to 1 at which a touches b while it moves, or -1. |
+
+#### Hull
+
+Smallest convex shape around points.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<glm::vec3> points` |  |
+| `std::vector<Face> faces` |  |
+| `glm::vec3 low{0}, high{0}, center{0}` | center is the middle of the mass. |
+| `glm::vec3 inertia{1}` | For a mass of 1 around the axes through center. |
+| `float volume = 0` |  |
+| `static std::shared_ptr<const Hull> Make(const std::vector<glm::vec3>& points, size_t most = 64)` | *most*: Largest number of corners. Points that change the shape least are left out. Returns: Null for fewer than four points or points in one plane. |
+| `static std::shared_ptr<const Hull> Cylinder(float radius, float halfHeight, int sides = 24)` |  |
+| `static std::shared_ptr<const Hull> Cone(float radius, float halfHeight, int sides = 24)` |  |
+| `static std::shared_ptr<const Hull> Box(glm::vec3 half)` |  |
+| `glm::vec3 Support(glm::vec3 direction) const` |  |
+
+#### Hull::Face
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 normal{0, 1, 0}` |  |
+| `float offset = 0` |  |
+| `std::vector<uint16_t> corners` |  |
+
+#### TriangleMesh
+
+Triangles for objects that do not move by themselves, such as terrain and buildings.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<glm::vec3> points` |  |
+| `std::vector<uint32_t> indices` |  |
+| `glm::vec3 low{0}, high{0}` |  |
+| `static std::shared_ptr<const TriangleMesh> Make(std::vector<glm::vec3> points, std::vector<uint32_t> indices)` |  |
+| `size_t Num() const` |  |
+| `template<class F> void Query(glm::vec3 lo, glm::vec3 hi, F&& visit) const` | Visit every triangle whose box touches this one. |
+| `void Triangle(uint32_t i, glm::vec3 out[3]) const` |  |
+| `std::vector<uint8_t> edges` | Bit k: the edge from corner k to the next one is a real edge, and not only a line in a flat or hollow surface. |
+
+#### HeightField
+
+Terrain: heights at the corners of a grid around the middle of the collider.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t columns = 0, rows = 0` | Corners along x and z, at least 2. |
+| `float cell = 1` |  |
+| `std::vector<float> heights` | Row by row. |
+| `float low = 0, high = 0` |  |
+| `static std::shared_ptr<const HeightField> Make(uint32_t columns, uint32_t rows, float cell, std::vector<float> heights)` |  |
+| `glm::vec3 Corner(uint32_t x, uint32_t z) const` |  |
+| `bool Height(float x, float z, float& height, glm::vec3* normal = nullptr) const` | Height at a place, or false outside of the field. |
+
+#### Compound
+
+Several shapes as one body.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<Part> parts` |  |
+
+#### Compound::Part
+
+| Deklaracja | Opis |
+| --- | --- |
+| `Shape shape = Shape::Box` |  |
+| `glm::vec3 half{.5f}` |  |
+| `float radius = .5f` |  |
+| `std::shared_ptr<const ShapeData> data` |  |
+| `glm::vec3 position{0}` |  |
+| `glm::quat rotation{1, 0, 0, 0}` |  |
+
+#### ShapeData
+
+What Collider::data points to. One of the members is set.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::shared_ptr<const Hull> hull` |  |
+| `std::shared_ptr<const TriangleMesh> mesh` |  |
+| `std::shared_ptr<const HeightField> field` |  |
+| `std::shared_ptr<const Compound> compound` |  |
+| `glm::vec3 low{-.5f}, high{.5f}` | Box around the shape. |
+| `glm::vec3 center{0}, inertia{1}` | Middle of the mass and inertia for a mass of 1. |
+| `static std::shared_ptr<const ShapeData> Make(std::shared_ptr<const Hull> hull)` |  |
+| `static std::shared_ptr<const ShapeData> Make(std::shared_ptr<const TriangleMesh> mesh)` |  |
+| `static std::shared_ptr<const ShapeData> Make(std::shared_ptr<const HeightField> field)` |  |
+| `static std::shared_ptr<const ShapeData> Make(Compound compound)` |  |
+
+#### Convex
+
+Any convex shape at its place. A radius around the core makes spheres and capsules exact.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum Core { Point, Segment, Box, Hull, Triangle }` |  |
+| `glm::vec3 p{0}` |  |
+| `glm::mat3 R{1}` |  |
+| `glm::vec3 half{.5f}` | Box, or half.y for a segment. |
+| `float radius = 0` |  |
+| `const Hull* hull = nullptr` |  |
+| `glm::vec3 triangle[3]` | In world space. |
+| `glm::vec3 Support(glm::vec3 direction) const` | Of the core. |
+| `glm::vec3 Center() const` |  |
+
+#### ClosestResult
+
+| Deklaracja | Opis |
+| --- | --- |
+| `float distance = 0` |  |
+| `glm::vec3 a{0}, b{0}, normal{0, 1, 0}` |  |
+| `bool inside = false` |  |
+
+**`Physichs/Vehicle.hpp`**
+
+#### Wheel
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 place{0}` | Middle of the wheel without load, relative to the body and without its scale. |
+| `float radius = .35f` |  |
+| `float travel = .25f` | How far the spring can be pressed. |
+| `float frequency = 1.8f` | Of the spring in swings per second. A sports car has 2.5, a limousine 1.2. It fits every weight. |
+| `float damping = .45f` | 0 swings for ever, 1 does not swing at all. |
+| `float grip = 1.15f, sideGrip = 1.1f` | Friction of the tyre forwards and sideways. Ice has .1. |
+| `float drive = 0` | Share of the engine. |
+| `float brake = 1, handbrake = 0` | Share of the brakes. |
+| `float steer = 0` | Share of the steering, negative for rear wheels that turn the other way. |
+| `float angle = 0, spin = 0` | Rotation in radians and its speed. |
+| `float turned = 0` | Steering angle in radians. |
+| `float pressed = 0` | Way of the spring, 0 to travel. |
+| `float load = 0` | Newton. |
+| `float slip = 0` | Above 1 the tyre slides. Use it for smoke and sound. |
+| `bool grounded = false` |  |
+| `glm::vec3 contact{0}, normal{0, 1, 0}` |  |
+| `int object = -1` | Collider below the wheel. |
+
+#### Vehicle
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<Wheel> wheels` |  |
+| `float force = 6000` | Of the engine in Newton at low speed. |
+| `float brakes = 14000` | Newton of all brakes together. |
+| `float topSpeed = 45` | Meters per second. The engine becomes weaker towards it. |
+| `float reverseSpeed = 10` |  |
+| `float maxSteer = .6f` | Largest angle in radians. |
+| `float steerSpeed = 3` | Radians per second. |
+| `float fastSteer = .35f` | Share of the angle that is left at top speed. |
+| `float drag = .45f` | Air resistance. |
+| `float downforce = 0` | Pressed to the ground by the speed. |
+| `float antiRoll = .3f` | Holds the body upright in curves, 0 to 1. Wheels 0 and 1, 2 and 3 are pairs. |
+| `float throttle = 0, steering = 0, brake = 0, handbrake = 0` |  |
+| `void Step(World& world, Collider* colliders, size_t count, size_t body, float dt, uint16_t mask = 0xFFFF)` | Forward is -Z, up is Y and right is X of the body, as in the rest of the engine. |
+| `float speed = 0` | Forwards in meters per second. |
+| `int onGround = 0` | Wheels that touch the ground. |
+
+**`Physichs/SoftBody.hpp`**
+
+#### SoftBody
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<glm::vec3> points, velocities` |  |
+| `std::vector<float> lightness` | 1 divided by the mass of a point. 0 is pinned and only moves when you move it. |
+| `std::vector<Link> links` |  |
+| `std::vector<uint32_t> triangles` |  |
+| `float stretch = 0` | 0 does not stretch. .001 is rubber. Way per Newton. |
+| `float bend = .002f` | 0 is stiff like cardboard, 1 is silk. |
+| `float damping = .4f` | Share of the speed that is lost in a second. |
+| `float thickness = .02f` | Distance to everything it lies on. |
+| `float friction = .4f` |  |
+| `float drag = .8f` | How strongly the wind takes it. |
+| `float pressure = 0` | Keeps the volume of a closed body: 1 is the original one, 1.5 is inflated, 0 is off. |
+| `float shape = 0` | Pulls it back to its form, 0 is cloth and 1 is hard rubber. |
+| `glm::vec3 wind{0}` |  |
+| `float tearLength = 0` | Links that become so many times longer tear. 0 never tears. |
+| `int iterations = 6` | Small steps per step. More make it stiffer. |
+| `bool sleeping = false` |  |
+| `static SoftBody Make(const std::vector<glm::vec3>& points, const std::vector<uint32_t>& triangles, float mass, std::vector<uint32_t>& number)` | Points at the same place become one. Returns for every given point its number in points. |
+| `void Pin(uint32_t point)` |  |
+| `void Step(const World* world, Collider* colliders, size_t count, glm::vec3 gravity, float dt, int ignore = -1, uint16_t mask = 0xFFFF)` | *colliders*: May be null. Dynamic bodies are pushed as well. |
+| `float Volume() const` |  |
+| `void Bounds(glm::vec3& low, glm::vec3& high) const` |  |
+| `size_t NumTorn() const` | Form relative to its middle. |
+
+#### SoftBody::Link
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t a = 0, b = 0` |  |
+| `float length = 0` |  |
+| `bool bend = false` |  |
+
+**`SceneEditor/Bodies.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool LoadPhysicsMaterial(const std::string& asset, FPhysicsMaterial& material)` |  |
+| `bool SavePhysicsMaterial(const std::string& asset, const FPhysicsMaterial& material)` |  |
+| `std::vector<FMeshPiece> FractureMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, int pieces, uint32_t seed, const glm::vec3* impact = nullptr)` |  |
+| `std::shared_ptr<const Physics::ShapeData> MakeSolid(EBodyShape shape, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, glm::vec3 center, glm::vec3 half, glm::vec3 scale)` | Form of a mesh for collisions. scale is applied to the points, and center becomes the origin. |
+| `enum EPhysicsView { ShowColliders = 1, ShowContacts = 2, ShowVelocity = 4, ShowMass = 8, ShowJoints = 16, ShowSleeping = 32, ShowBones = 64, ShowNavigation = 128, ShowPaths = 256, ShowSenses = 512, ShowCells = 1024 }` | What the physics debugger draws. |
+
+#### FPhysicsMaterial
+
+How a surface behaves. Stored as a data asset of the class PhysicsMaterial.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` | Of the asset. |
+| `float Friction = .5f` | While it slides. |
+| `float StaticFriction = -1` | Before it begins to slide. Below 0 the same. |
+| `float Bounce = .35f` |  |
+| `float Density = 0` | Kilograms per cubic meter. 0 leaves the mass of the object. |
+| `std::string Surface` | Free name for games, for example "Metal" for the sound of a step. |
+
+#### FCollisionProfile
+
+Named rules for what touches what. The project keeps them in Config/Physics.json.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `uint16_t Layer = 1, Mask = 0xFFFF` |  |
+| `bool Trigger = false` |  |
+
+#### FCollisionProfiles
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FCollisionProfiles& Get()` |  |
+| `std::array<std::string, 16> Layers` | Names of the 16 layers. |
+| `std::vector<FCollisionProfile> Profiles` |  |
+| `const FCollisionProfile* Find(const std::string& name) const` |  |
+| `int Layer(const std::string& name) const` |  |
+| `void Reset()` |  |
+| `bool Load(const std::string& file)` |  |
+| `bool Save(const std::string& file) const` |  |
+
+#### FMeshPiece
+
+Cut a closed or open mesh into pieces with straight cuts. Cut surfaces are closed.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<Vertex> vertices` |  |
+| `std::vector<uint32_t> indices` |  |
+| `glm::vec3 center{0}` |  |
+
+### Animacje
+
+**`Animation/Skeleton.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FBoneTransform Mix(const FBoneTransform& a, const FBoneTransform& b, float amount)` |  |
+| `void BlendPose(FPose& pose, const FPose& other, float amount, const std::vector<float>* mask = nullptr)` | *mask*: Share of the second pose for every bone, or null for all. |
+| `FPose MakeAdditive(const FPose& pose, const FPose& reference)` | Difference between a pose and a reference, for AddPose. |
+| `void AddPose(FPose& pose, const FPose& difference, float amount, const std::vector<float>* mask = nullptr)` |  |
+| `bool SolveTwoBones(const FSkeleton& skeleton, FPose& local, int end, glm::vec3 target, glm::vec3 pole, float amount = 1)` | Bend two bones, so the third one reaches a point: hip, knee, foot. *pole*: Direction in which the middle joint bends. A zero vector keeps the present direction. |
+| `bool SolveChain(const FSkeleton& skeleton, FPose& local, int end, int bones, glm::vec3 target, float amount = 1, int iterations = 12)` | Move a chain of bones with FABRIK until its last one reaches a point. bones is the number of links above the end. |
+| `bool SolveLookAt(const FSkeleton& skeleton, FPose& local, int bone, glm::vec3 target, glm::vec3 forward = {0, 0, 1}, float limit = 80, float amount = 1)` | Turn a bone, so one of its axes points at a target. *forward*: Axis in the rest pose of the object, usually {0, 0, 1}. *limit*: Largest angle in degrees between the animation and the target. |
+
+#### FBoneTransform
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 Position{0}` |  |
+| `glm::quat Rotation{1, 0, 0, 0}` |  |
+| `glm::vec3 Scale{1}` |  |
+| `glm::mat4 Matrix() const` |  |
+| `glm::vec3 Apply(glm::vec3 p) const` |  |
+| `FBoneTransform operator*(const FBoneTransform& child) const` | First the other one, then this. Uneven scales of a turned child are approximated. |
+| `FBoneTransform Inverse() const` |  |
+| `static FBoneTransform FromMatrix(const glm::mat4& m)` | Position, rotation and scale of a matrix without shear. |
+
+#### FBone
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `int Parent = -1` |  |
+| `FBoneTransform Rest` |  |
+
+#### FSkeleton
+
+Hierarchy of bones. A parent always stands before its children.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` | Of the asset. |
+| `std::vector<FBone> Bones` |  |
+| `int Find(const std::string& name) const` |  |
+| `int Add(const std::string& name, int parent, const FBoneTransform& rest)` | Add a bone. Returns -1 when the parent does not exist or the name is used. |
+| `size_t Num() const` |  |
+| `FPose RestPose() const` |  |
+| `bool IsBelow(int bone, int ancestor) const` |  |
+| `int Depth(int bone) const` |  |
+| `std::vector<float> Mask(const std::string& bone, int falloff = 0) const` | 1 for a bone and everything below it, 0 for others. With a falloff the first bones of the branch take part only a little. |
+| `int Root() const` | The bone that carries all others and moves with the character. |
+| `int Hips() const` | Hips: the first bone from the root with several children. |
+| `void ToObject(const FPose& local, FPose& object) const` | Transform of every bone relative to the object. |
+| `void ToLocal(const FPose& object, FPose& local) const` |  |
+| `float Height() const` | Height of the rest pose, for example to compare two characters. |
+| `FJson ToJson() const` |  |
+| `static bool FromJson(const FJson& json, FSkeleton& skeleton)` |  |
+
+#### FRetarget
+
+Plays poses of one skeleton on another one with other proportions and names.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FRetarget(const FSkeleton& from, const FSkeleton& to)` | Bones are matched by name and by their role in the body, for example "mixamorig:LeftArm" and "upperarm_l". |
+| `void Map(const std::string& to, const std::string& from)` | Pair of bones that the names do not show. An empty source name removes a pair. |
+| `void Apply(const FPose& from, FPose& to) const` |  |
+| `int SourceOf(int bone) const` |  |
+| `size_t NumMatched() const` |  |
+| `static std::string RoleOf(const std::string& name)` | The role of a bone from its name: "leftarm", "spine1", ... or the simplified name. |
+
+**`Animation/Clip.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EKeyMode { Linear, Step, Smooth }` | Smooth passes through every key without corners. |
+| `float SampleKeys(const TKeys<float>& keys, float time, EKeyMode mode, float fallback)` |  |
+| `void AddAnimation(FPackageWriter& package, const std::string& name, const FAnimationClip& clip)` | Keys are stored with 16 bits per number, rotations with 48 bits. |
+| `bool ReadAnimation(const FPackageReader& package, const FAssetRecord& record, FAnimationClip& clip)` |  |
+
+#### TKeys
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<float> Times` |  |
+| `std::vector<T> Values` |  |
+| `bool Empty() const` |  |
+| `size_t Set(float time, const T& value)` | Add a key or replace the one at the same time. Returns its number. |
+| `bool Remove(float time)` |  |
+
+#### FAnimationTrack
+
+Keys of one bone. A part without keys stays as in the rest pose.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Bone` |  |
+| `TKeys<glm::vec3> Position, Scale` |  |
+| `TKeys<glm::quat> Rotation` |  |
+| `EKeyMode Mode = EKeyMode::Linear` |  |
+
+#### FAnimationCurve
+
+A number over time. "Morph.Smile" moves the morph target Smile, all others can be read by a game.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `TKeys<float> Keys` |  |
+| `EKeyMode Mode = EKeyMode::Smooth` |  |
+
+#### FAnimationNotify
+
+Something happens at a time, for example a footstep. With a length it also has an end.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `float Time = 0, Length = 0` |  |
+
+#### FFiredNotify
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `enum EKind { Event, Begin, End }` |  |
+
+#### FAnimationClip
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Skeleton` | Assets. |
+| `float Length = 1, Speed = 1` |  |
+| `float Rate = 30` | Frames per second for the time line. Keys may lie between them. |
+| `bool Loop = true` |  |
+| `bool RootMotion = false` | The movement of the root moves the character instead of the mesh. |
+| `bool Additive = false` | The clip is a difference to its first frame and is added to others. |
+| `std::vector<FAnimationTrack> Tracks` |  |
+| `std::vector<FAnimationCurve> Curves` |  |
+| `std::vector<FAnimationNotify> Notifies` |  |
+| `FAnimationTrack* Track(const std::string& bone, bool add = false)` |  |
+| `FAnimationCurve* Curve(const std::string& name, bool add = false)` |  |
+| `void Sample(const FSkeleton& skeleton, float time, FPose& pose, int depth = -1) const` | Pose at a time in seconds. Bones without keys take the rest pose. bones limits the work to the first ones for distant characters, or is -1. |
+| `FBoneTransform SampleBone(const FAnimationTrack& track, float time, const FBoneTransform& rest) const` |  |
+| `float SampleCurve(const std::string& name, float time, float fallback = 0) const` |  |
+| `FBoneTransform RootDelta(const FSkeleton& skeleton, float from, float to) const` | Movement of the root between two times. A smaller end means that the clip began again. |
+| `void Collect(float from, float to, bool looped, std::vector<FFiredNotify>& fired) const` | Notifies between two times, in their order. |
+| `size_t NumKeys() const` |  |
+| `void Sort()` |  |
+| `size_t Reduce(float distance = .0005f, float degrees = .1f)` | Remove keys that others describe well enough. *distance*: Largest error of a position in meters. *degrees*: Largest error of a rotation. Returns: Number of keys that were removed. |
+
+#### FBlendSpace
+
+Clips at places of a line or an area, for example standing, walking and running by speed and direction.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, X = "Speed", Y` | Variables. Without Y the space is a line. |
+| `glm::vec2 Low{0}, High{1}` |  |
+| `float Smooth = .15f` | Seconds until the place has followed most of a change. |
+| `std::vector<FSample> Samples` |  |
+| `std::vector<float> Weights(glm::vec2 place) const` | Share of every sample at a place. The sum is 1. |
+
+#### FBlendSpace::FSample
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Clip` |  |
+| `glm::vec2 Place{0}` |  |
+
+#### FMontage
+
+A clip that a game starts at any time over everything else, for example an attack.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Clip, Slot = "Body"` |  |
+| `float BlendIn = .15f, BlendOut = .2f, Rate = 1` |  |
+| `std::vector<FSection> Sections` |  |
+
+#### FMontage::FSection
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `float Start = 0` |  |
+| `std::string Next` |  |
+
+**`Animation/AnimationGraph.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const std::vector<FAnimationNodeType>& AnimationNodeTypes()` |  |
+| `const FAnimationNodeType* FindAnimationNode(const std::string& name)` |  |
+
+#### FAnimationVariable
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `enum EKind { Number, Toggle, Trigger, Place }` | A trigger is off again after a transition used it. A place is a point of the world. |
+| `float Default = 0` |  |
+
+#### FAnimationNode
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Id = 0` |  |
+| `std::string Type` |  |
+| `glm::vec2 Place{0}` |  |
+| `FJson Values = FJson::Object()` |  |
+
+#### FAnimationLink
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t From = 0, To = 0` |  |
+| `int Input = 0` |  |
+
+#### FAnimationSetting
+
+Something of a node that is chosen.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EKind { Number, Toggle, Text, Vector, Variable, Clip, Space, Machine, Bone }` |  |
+| `std::string Name, Label, Tooltip` |  |
+| `EKind Kind = EKind::Number` |  |
+| `glm::vec3 Default{0}` |  |
+
+#### FAnimationNodeType
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Category, Tooltip` |  |
+| `std::vector<std::string> Inputs` |  |
+| `std::vector<FAnimationSetting> Settings` |  |
+
+#### FAnimationState
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Id = 0` |  |
+| `std::string Name` |  |
+| `glm::vec2 Place{0}` |  |
+| `enum EContent { Clip, Space, Pose }` | Pose is a node Named Pose of the same graph. |
+| `std::string Source` | Name of the clip, blend space or pose. |
+| `float Speed = 1` |  |
+| `std::string SpeedBy` | Variable that is multiplied with the speed. |
+| `bool Loop = true` |  |
+
+#### FAnimationCondition
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ETest { Greater, Less, Equal, NotEqual, On, Off }` |  |
+| `std::string Variable` |  |
+| `float Value = 0` |  |
+
+#### FAnimationTransition
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t From = 0, To = 0` | From 0 is possible in every state. |
+| `float Blend = .2f` | Seconds. |
+| `std::vector<FAnimationCondition> Conditions` | All of them have to be true. |
+| `bool AtEnd = false` | Also wait until the clip of the state is nearly over. |
+
+#### FAnimationMachine
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `uint32_t Entry = 0` |  |
+| `std::vector<FAnimationState> States` |  |
+| `std::vector<FAnimationTransition> Transitions` | The first one that is possible wins. |
+| `const FAnimationState* Find(uint32_t id) const` |  |
+| `FAnimationState* Find(uint32_t id)` |  |
+
+#### FAnimationGraph
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Skeleton` | Assets. |
+| `std::vector<FAnimationVariable> Variables` |  |
+| `std::vector<FAnimationNode> Nodes` |  |
+| `std::vector<FAnimationLink> Links` |  |
+| `std::vector<FAnimationMachine> Machines` |  |
+| `std::vector<FBlendSpace> Spaces` |  |
+| `std::vector<FMontage> Montages` |  |
+| `static FAnimationGraph Create(const std::string& skeleton = {})` | A graph with an output and a state machine. |
+| `FAnimationNode* Find(uint32_t id)` |  |
+| `const FAnimationNode* Find(uint32_t id) const` |  |
+| `uint32_t Add(const std::string& type, glm::vec2 place)` |  |
+| `bool Remove(uint32_t id)` |  |
+| `std::string Connect(uint32_t from, uint32_t to, int input)` | Give the pose of a node to another one. Returns the reason when it is not possible, for example a circle. |
+| `bool Disconnect(uint32_t to, int input)` |  |
+| `const FAnimationLink* LinkTo(uint32_t id, int input) const` |  |
+| `const FAnimationMachine* Machine(const std::string& name) const` |  |
+| `const FBlendSpace* Space(const std::string& name) const` |  |
+| `const FMontage* Montage(const std::string& name) const` |  |
+| `std::vector<std::pair<uint32_t, std::string>> Problems(const FSkeleton* skeleton = nullptr) const` | Names that do not exist and nodes without a pose. The first number is the node, or 0. |
+| `std::vector<std::string> Clips() const` | Clips that are used anywhere. |
+| `FJson ToJson() const` |  |
+| `static bool FromJson(const FJson& json, FAnimationGraph& graph)` |  |
+
+#### FAnimationContext
+
+What a player has to know about the world.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FBoneTransform Object` | Place of the character. |
+| `std::function<bool(glm::vec3 from, glm::vec3 to, glm::vec3& hit, glm::vec3& normal)> Ground` | Ground between two points of the world. Without it feet are not placed. |
+| `int Depth = -1` | Bones further from the root are not animated, for distant characters. -1 has no limit. |
+
+#### FAnimationPlayer
+
+State of one animated character. It is used by one thread at a time, and different ones may run at the same time.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Setup(std::shared_ptr<const FSkeleton> skeleton, std::shared_ptr<const FAnimationGraph> graph, FClipLoader clips, FSkeletonLoader skeletons = {})` | *graph*: May be null. Then the player only shows the clip of Play and montages. |
+| `const std::shared_ptr<const FSkeleton>& Skeleton() const` |  |
+| `const std::shared_ptr<const FAnimationGraph>& Graph() const` |  |
+| `void SetNumber(const std::string& name, float value)` |  |
+| `void SetToggle(const std::string& name, bool value)` |  |
+| `void SetTrigger(const std::string& name)` |  |
+| `void SetPlace(const std::string& name, glm::vec3 world)` |  |
+| `void ClearPlace(const std::string& name)` |  |
+| `float GetNumber(const std::string& name) const` |  |
+| `bool Play(const std::string& clip, bool loop = true, float speed = 1, float blend = .2f)` | One clip instead of the graph. An empty name goes back to the graph. |
+| `bool PlayMontage(const std::string& name, float rate = 1, const std::string& section = {})` |  |
+| `bool PlayMontage(const FMontage& montage, float rate = 1, const std::string& section = {})` | A montage that is not part of the graph. |
+| `void StopMontage(const std::string& name = {}, float blend = -1)` |  |
+| `bool JumpToSection(const std::string& montage, const std::string& section)` |  |
+| `bool IsMontagePlaying(const std::string& name = {}) const` |  |
+| `void SetBone(const std::string& name, const FBoneTransform& change, float amount = 1)` | Turn, move or scale a bone in addition to the animation. |
+| `void ClearBone(const std::string& name)` |  |
+| `void Seek(float seconds)` |  |
+| `float Time() const` |  |
+| `bool HasEnded() const` |  |
+| `void Update(float seconds, const FAnimationContext& context = {})` |  |
+| `const FPose& Local() const` |  |
+| `const FPose& Object() const` |  |
+| `void SetObject(const FPose& pose)` | Another place for every bone until the next update, for example from a ragdoll. |
+| `const std::vector<std::pair<std::string, float>>& Curves() const` |  |
+| `float Curve(const std::string& name) const` |  |
+| `const std::vector<FFiredNotify>& Notifies() const` | Events since the last update. |
+| `std::vector<FFiredNotify> TakeNotifies()` | The same, but every event is given away once. |
+| `FBoneTransform TakeRootMotion()` |  |
+| `std::vector<std::string> MontageNames() const` |  |
+| `const FBoneTransform& RootMotion() const` | Movement of the root since the last update, relative to the object. |
+| `std::string StateOf(const std::string& machine) const` | Name of the present state of a machine. |
+
+**`Animation/AnimationAssets.hpp`**
+
+#### FAnimationAssets
+
+Loaded skeletons, clips and graphs. Files are only read on the main thread. Other threads get what is loaded already.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FAnimationAssets& Get()` |  |
+| `std::shared_ptr<const FSkeleton> Skeleton(const std::string& name)` |  |
+| `std::shared_ptr<const FAnimationClip> Clip(const std::string& name)` |  |
+| `std::shared_ptr<const FAnimationGraph> Graph(const std::string& name)` |  |
+| `void Preload(const FAnimationGraph& graph)` | Load everything a graph needs, so players on other threads find it. |
+| `uint64_t Revision()` | Changes when files were changed. Players have to be set up again then. |
+| `void Override(const std::string& name, std::shared_ptr<const FAnimationClip> clip)` | Show this version of a clip or graph instead of the file, for editors. Null shows the file again. |
+| `void Override(const std::string& name, std::shared_ptr<const FAnimationGraph> graph)` |  |
+| `static bool Save(const std::string& name, const FAnimationClip& clip)` |  |
+| `static bool Save(const std::string& name, const FAnimationGraph& graph)` |  |
+| `static bool Save(const std::string& name, const FSkeleton& skeleton)` |  |
+
+**`Engine/Renderer/Skinning.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void SkinVertices(const FSkinData& skin, const FSkinPose& pose, const std::vector<Vertex>& from, std::vector<Vertex>& to)` | The same calculation as the shader, for the processor. |
+| `void SkinLevels(MeshLod* levels, uint32_t count, glm::vec3 low, glm::vec3 high)` | Simple levels of a straight arm look wrong as soon as it bends, so the levels of a skinned mesh begin later. |
+
+#### FSkinVertex
+
+Up to four bones that move a vertex. The weights add up to 65535.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::array<uint16_t, 4> Joints{}, Weights{}` |  |
+
+#### FSkinData
+
+What a skinned mesh has in addition to its triangles. Belongs to the vertices of Object::vertices.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FJoint> Joints` |  |
+| `std::vector<FSkinVertex> Vertices` | Empty for a mesh that only has morph targets. |
+| `std::vector<FMorph> Morphs` |  |
+| `std::vector<float> Reach` | Largest distance between a bone and the vertices it moves, for the box around a pose. Set by Prepare. |
+| `void Prepare(const std::vector<Vertex>& vertices)` |  |
+| `bool IsValid(size_t vertices) const` |  |
+| `int FindMorph(const std::string& name) const` |  |
+
+#### FSkinData::FJoint
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Bone` |  |
+| `glm::mat4 ToBone{1}` |  |
+
+#### FSkinData::FMorph
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `std::vector<uint32_t> Vertices` |  |
+| `std::vector<glm::vec3> Position, Normal` |  |
+
+#### FSkinMatrix
+
+Three rows of a matrix, as the shader reads them.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec4 Rows[3]{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}` |  |
+
+#### FSkinPose
+
+Pose of an object: one matrix per joint, one number per morph target, and the box around the result.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FSkinMatrix> Matrices` |  |
+| `std::vector<float> Morphs` |  |
+| `glm::vec3 Low{0}, High{0}` |  |
+
+#### FSkinning
+
+Buffers for the bones and the pass that moves the vertices. Owned by BppEngine.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FDraw> draws` |  |
+| `void Add(VkDevice device, VkPhysicalDevice physical, FDraw draw, const std::shared_ptr<const BPP::Mesh::Cooked>& mesh, const std::vector<Vertex>& vertices)` | Weights for the vertices of the prepared mesh, which are in another order than those of the object. |
+| `void Begin()` | The scene is built again. |
+| `bool Upload(VkDevice device, VkPhysicalDevice physical)` |  |
+| `void Record(VkCommandBuffer commands, FComputeContext& compute, VkBuffer vertices, uint32_t frame)` |  |
+| `void Destroy(VkDevice device)` |  |
+| `void Unload(FComputeContext& compute)` |  |
+| `uint32_t NumMoved() const` |  |
+
+#### FSkinning::FDraw
+
+One object of the scene that has bones.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t object = 0, source = 0, target = 0, count = 0, weights = 0, morphs = UINT32_MAX` |  |
+| `std::shared_ptr<const FSkinData> skin` |  |
+| `FSkinPose pose` |  |
+| `bool changed = true` |  |
+
+### Materiały z nodów
+
+**`Engine/Materials/MaterialGraph.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `const std::vector<FMaterialNodeType>& MaterialNodeTypes()` |  |
+| `const FMaterialNodeType* FindMaterialNode(const std::string& name)` |  |
+| `enum EMaterialBlend { Opaque, Holes, Translucent }` | How the result is mixed with what is behind it. |
+| `using FMaterialFunctionLoader = std::function<bool(const std::string& name, FMaterialGraph& graph)>` | Reads the graph of a material function by the name of its asset. |
+| `FMaterialProgram CompileMaterial(const FMaterialGraph& graph, const FMaterialFunctionLoader& load = {}, bool live = false)` | *live*: Every number becomes a hidden parameter, so an editor can change it without a new shader. |
+| `FMaterialNodeType PinsOf(const FMaterialNode& node, const FMaterialFunctionLoader& load = {})` | Inputs and outputs of a node, which depend on the function for the node Function. |
+
+#### FMaterialPin
+
+An input or output of a node.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `int Width = 0` | Numbers it carries, 1 to 4. 0 takes the width of what is connected. |
+| `glm::vec4 Default{0}` | Used without a connection. The node can store another value under the name. |
+
+#### FMaterialSetting
+
+Something of a node that is chosen and not connected.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EKind { Number, Vector, Text, Code, Texture, Function, Choice, Toggle }` |  |
+| `std::string Name, Label, Tooltip` |  |
+| `EKind Kind = EKind::Number` |  |
+| `glm::vec4 Default{0}` |  |
+| `std::vector<std::string> Choices` |  |
+| `int Parts = 1` |  |
+
+#### FMaterialNodeType
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name, Category, Tooltip` |  |
+| `std::vector<FMaterialPin> Inputs, Outputs` |  |
+| `std::vector<FMaterialSetting> Settings` |  |
+
+#### FMaterialNode
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Id = 0` |  |
+| `std::string Type` |  |
+| `glm::vec2 Place{0}` |  |
+| `FJson Values = FJson::Object()` | Settings and values of inputs without a connection. |
+
+#### FMaterialLink
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t From = 0` |  |
+| `int Output = 0` |  |
+| `uint32_t To = 0` |  |
+| `int Input = 0` |  |
+
+#### FMaterialGraph
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FMaterialNode> Nodes` |  |
+| `std::vector<FMaterialLink> Links` |  |
+| `EMaterialBlend Blend = EMaterialBlend::Opaque` |  |
+| `bool TwoSided = false` |  |
+| `bool IsFunction = false` | Has FunctionOutput nodes instead of the surface, and is used by other graphs. |
+| `static FMaterialGraph Create(bool function = false)` | A graph with the node Surface, or an empty function. |
+| `FMaterialNode* Find(uint32_t id)` |  |
+| `const FMaterialNode* Find(uint32_t id) const` |  |
+| `uint32_t Add(const std::string& type, glm::vec2 place)` | Returns the number of the new node, or 0 for an unknown type and for a second surface. |
+| `bool Remove(uint32_t id)` |  |
+| `std::string Connect(uint32_t from, int output, uint32_t to, int input)` | Connect two nodes. An input has one connection, so an older one is replaced. Returns the reason when it is not possible, for example a circle. |
+| `bool Disconnect(uint32_t to, int input)` |  |
+| `const FMaterialLink* LinkTo(uint32_t id, int input) const` |  |
+| `bool Reaches(uint32_t from, uint32_t to) const` | The second node receives something from the first one, directly or through others. |
+| `FJson ToJson() const` |  |
+| `static bool FromJson(const FJson& json, FMaterialGraph& graph)` |  |
+
+#### FMaterialParameter
+
+A value that instances and games can change without a new shader.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `enum EKind { Scalar, Vector, Texture }` |  |
+| `glm::vec4 Default{0}` |  |
+| `std::string Texture` | Name of the asset for Kind Texture. |
+| `bool Numbers = false` | The texture contains no colors. |
+| `bool Shown = true` | False for textures without a name of their own. |
+
+#### FMaterialProblem
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Node = 0` |  |
+| `std::string Text` |  |
+| `bool Warning = false` |  |
+
+#### FMaterialProgram
+
+Result of a graph.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Code` | Statements that fill `o`. NAME stands for the name of the function. |
+| `std::string Globals` | Functions of nodes with own code. |
+| `std::vector<FMaterialParameter> Parameters` | Every one uses one place in the parameter block, in this order. |
+| `std::vector<FMaterialProblem> Problems` |  |
+| `std::vector<std::string> Functions` | Assets of the functions that were used. |
+| `bool IsValid() const` |  |
+
+**`Engine/Materials/MaterialLibrary.hpp`**
+
+#### FMaterialLibrary
+
+All materials made of nodes that are in use. Their functions become a part of the surface shader, and the values of their parameters lie in one buffer. BppEngine compiles the shader in the background when a function changes. A material whose code has an error is shown in pink, and all others go on.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FMaterialLibrary& Get()` |  |
+| `uint32_t Graph(const std::string& name, const FMaterialProgram& program)` | Number for a graph. Graphs with the same result share it. 0 when the graph has a problem. |
+| `uint32_t Preview(const FMaterialProgram& program)` | The one graph that an editor shows. Every call replaces it, and other numbers need no new shader. Returns its number, also while the program has a problem. |
+| `bool IsAnimated() const` | The shown code contains a clock, so pictures change without input. |
+| `uint32_t Parameters(uint32_t graph, const FJson& values, uint64_t owner = 0)` | Place of parameter values. Equal ones share it. *values*: Own values by name: a number, a list of numbers or the name of a texture. Others keep their default. *owner*: With a number only this one uses the place, and later calls change it without a new one. |
+| `void Release(uint64_t owner)` | The owner needs its place no longer. |
+| `const std::vector<FMaterialParameter>* ParametersOf(uint32_t graph) const` |  |
+| `std::string NameOf(uint32_t graph) const` |  |
+| `uint64_t CodeRevision() const` | Changes with every new function. |
+| `std::string Code(const std::vector<uint32_t>& broken = {}, uint32_t only = 0) const` | Functions for shader.frag. Those in the list are replaced by a pink color. |
+| `const std::vector<glm::vec4>& Values() const` |  |
+| `uint64_t ValueRevision() const` |  |
+| `std::vector<uint32_t> Textures() const` | Textures of all materials, so the streamer can keep them sharp. |
+| `uint32_t NumGraphs() const` |  |
+| `std::string Error(uint32_t graph) const` | Message of the shader compiler for a graph, or empty. |
+| `void SetError(uint32_t graph, const std::string& text)` |  |
+| `uint64_t ErrorRevision() const` |  |
+| `static uint32_t MaxValues = 16384` |  |
 
 ### Interfejs: klasy z HudEditora
 
@@ -3917,6 +8002,8 @@ Clickable single-content UI control supporting state brushes, color tinting, and
 | `FOnButtonReleasedEvent OnReleased` | Broadcast when mouse button is released. |
 | `FOnButtonHoverEvent OnHovered` | Broadcast when mouse cursor enters the button's bounding area. |
 | `FOnButtonHoverEvent OnUnhovered` | Broadcast when mouse cursor leaves the button's bounding area. |
+| `std::function<bool(FDragDropOperation&)> DragPayload` | Fills in what the button carries when it is dragged, for example the name of a file. Without it a button cannot be dragged. |
+| `bool OnDragDetected(FDragDropOperation& operation)` |  |
 | `FMulticastDelegate* FindEvent(EHudEventSlot slot)` |  |
 | `FVector2D ComputeDesiredSize() const` |  |
 | `FReply OnMouseButtonDown(const FPointerEvent& event)` |  |
@@ -4075,6 +8162,7 @@ Base class of every interface page, as in Unreal. A tab of HudEditor is a class 
 | `FSlateColor ForegroundColor{}` |  |
 | `FMargin Padding{}` |  |
 | `int32_t ZOrder=0` |  |
+| `UserWidget* Owner=nullptr` | Page whose layout contains this widget as an instance of another class. Null for pages on their own. |
 | `bool bToolPage=false` | Page of a tool. It uses the whole window while a game runs in a part of it. |
 | `void RebuildTree()` |  |
 | `Slate::SLayer* AddToViewport(int32_t z_order=0)` | Compile the Slate hierarchy on first attachment and sort it by layer. |
@@ -4090,6 +8178,7 @@ Base class of every interface page, as in Unreal. A tab of HudEditor is a class 
 | `std::vector<std::string> WidgetNames` | Names of the widgets in Content, in the same order. Empty names are allowed. |
 | `std::vector<std::string> MissingWidgets` | Members marked with BindWidget that the layout does not contain. They are null, so do not show such a page. |
 | `void NativeOnInitialized()` | Once, after all widgets exist and BindWidget members are set. |
+| `void NativePreConstruct()` | Instances inside of another page: after the values chosen in HudEditor were applied to them. |
 | `void NativeConstruct()` | Every time the widget becomes part of a viewport. |
 | `void NativeTick(float)` | Every frame while it is in a viewport. |
 | `void NativeDestruct()` |  |
@@ -4111,6 +8200,16 @@ Ordered display list. Source widgets own their live instances.
 | `Button* HitTest(FVector2D point,FVector2D size,uint32_t first=0,uint32_t last=UINT32_MAX) const` | Resolve buttons from front to back, including active switcher pages. |
 | `void Invalidate()` |  |
 | `uint64_t Revision=0` |  |
+
+#### TBppJson
+
+Colors as properties: red, green, blue and opacity.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const BPP::FLinearColor& c)` |  |
+| `static bool From(const FJson& json, BPP::FLinearColor& c)` |  |
+| `static const BppTypeNode& Node()` |  |
 
 **`PWidget/Widgets.hpp`**
 
@@ -4615,6 +8714,11 @@ Virtualised rows shared by ListView and TreeView. Only visible rows are painted.
 | `FMulticastDelegate OnSelectionChanged, OnItemActivated` |  |
 | `std::set<int32_t> Selection` |  |
 | `std::set<int32_t> MutedRows` | Rows with a weaker color, for example files that are missing. |
+| `std::vector<std::string> RowButtons` | Small buttons at the end of each row: names of icons with '\|' between them. |
+| `std::function<void(int32_t row, int32_t button)> OnRowButton` |  |
+| `std::function<void(int32_t row)> OnContext` | Right button on a row, which is selected before. |
+| `bool bDropOnRows = false` | Dragged rows are dropped on others instead of between them. |
+| `int32_t ButtonAt(const FPointerEvent& event, int32_t row) const` |  |
 | `int32_t CurrentRow = -1, HoveredRow = -1, DropRow = -1` |  |
 | `int32_t RowCount() const = 0` |  |
 | `std::string RowText(int32_t row) const = 0` |  |
@@ -4644,7 +8748,7 @@ Virtualised rows shared by ListView and TreeView. Only visible rows are painted.
 | `bool OnDragDetected(FDragDropOperation& operation)` |  |
 | `bool OnDragOver(const FDragDropOperation& operation, const FPointerEvent& event)` |  |
 | `void OnDragLeave()` |  |
-| `bool OnDrop(const FDragDropOperation& operation, const FPointerEvent& event)` |  |
+| `bool OnDrop(const FDragDropOperation& operation, const FPointerEvent& event)` | One of several selected rows was pressed. Without a drag only it stays selected. |
 
 #### ListView
 
@@ -4655,6 +8759,11 @@ Virtualised rows shared by ListView and TreeView. Only visible rows are painted.
 | `std::vector<std::string> Items{"First item", "Second item", "Third item"}` |  |
 | `int32_t RowCount() const` |  |
 | `std::vector<int32_t> Depths` | Levels of indentation chosen by the program. Rows without an entry are not indented. |
+| `std::vector<int32_t> Expansions` | 1 for open rows, 0 for closed ones, -1 without an arrow. |
+| `std::function<void(int32_t row)> OnToggle` |  |
+| `std::function<bool(int32_t from, int32_t to)> OnMoved` | Rows were dropped on another one. The number of rows means the free space below. |
+| `int32_t RowExpansion(int32_t row) const` |  |
+| `void ToggleRow(int32_t row)` |  |
 | `int32_t RowDepth(int32_t row) const` |  |
 | `std::string RowText(int32_t row) const` |  |
 | `bool MoveRow(int32_t from, int32_t to)` |  |
@@ -4732,6 +8841,7 @@ Key with modifiers (Unreal FInputChord).
 | `std::vector<EHudEventSlot> Events` |  |
 | `std::vector<FWidgetProperty> Properties` |  |
 | `std::vector<FWidgetProperty> FixedProperties` | Values that .hud files keep in fixed fields. Animations and styles use them; the editor has its own rows for them. |
+| `bool ForTools = false` | The program uses it for its own lists. HudEditor does not offer it, but shows it where it is used already. |
 | `bool IsPanel() const` |  |
 | `bool IsGeneric() const` | Types whose values are stored as named properties instead of fixed fields. |
 | `bool UsesBoxSlots() const` | Children use BoxSlot instead of an anchored canvas slot. |
@@ -4756,6 +8866,7 @@ Key with modifiers (Unreal FInputChord).
 | `size_t PositionAt(const std::string& line, const FSlateFontInfo& font, float x)` | Byte offset nearest to a horizontal position inside a single line. |
 | `using FTextMeasure = float(*)(const char* text, size_t length, const FSlateFontInfo& font, void* userData)` | Measures text with the metrics of the active font atlas. |
 | `void SetTextMeasure(FTextMeasure function, void* userData)` |  |
+| `void SetTextScale(float scale)` | Texts are measured with letters of this size, so a smaller or larger interface fits exactly. |
 | `float MeasureTextWidth(const char* text, size_t length, const FSlateFontInfo& font)` |  |
 | `float MeasureTextWidth(const std::string& text, const FSlateFontInfo& font)` |  |
 | `FVector2D MeasureText(const std::string& text, const FSlateFontInfo& font, float lineHeight = 1.2f)` | Size of possibly multi-line text without wrapping. |
@@ -4810,6 +8921,7 @@ One visual line after wrapping. End excludes the line break itself.
 | `void Tick()` |  |
 | `bool PollKeyboard = true` |  |
 | `std::function<bool(const FKeyEvent&)> OnUnhandledKey` | Keys that no widget used, for example shortcuts of a command list. |
+| `std::function<void(const FDragDropOperation&, FVector2D)> OnDropOutside` | Something was dropped where no widget takes it, for example into the 3D view. |
 | `void SetInputLayer(int32_t lowest = INT32_MIN)` | Only layers with at least this Z order react. A modal window passes its own order. |
 | `void SetFocus(Widget* widget, bool fromKeyboard = false)` |  |
 | `void ClearFocus()` |  |
@@ -4817,12 +8929,13 @@ One visual line after wrapping. End excludes the line break itself.
 | `Widget* GetFocused() const` |  |
 | `Widget* GetHovered() const` |  |
 | `Widget* GetCaptured() const` |  |
+| `bool IsInside(const Widget* widget, const Widget* page) const` | True for the page itself and everything inside of it, also in pages that it contains. |
 | `bool IsDragging() const` |  |
 | `bool WantsKeyboard() const` | True while keys must not reach game or editor shortcuts. |
 | `bool HasOpenPopup() const` |  |
 | `void CloseAllPopups()` |  |
 | `Widget* WidgetAt(FVector2D position) const` | Widget below the position that reacts to the mouse, or null. |
-| `FRect GeometryOf(const Widget* widget) const` | Painted rectangle of a widget in window pixels. Empty when it was not painted last time. |
+| `FRect GeometryOf(const Widget* widget) const` | Painted rectangle of a widget in units of the interface, see SetInterfaceScale. Empty when it was not painted last time. |
 | `bool ConsumeRepaint()` | True once after a change that is not visible yet. Includes animations. |
 | `void Invalidate()` |  |
 | `void Reset()` | Forget every widget pointer. Call before widgets are destroyed outside of a viewport. |
@@ -5139,6 +9252,7 @@ Messages in the lower right corner (Unreal FSlateNotificationManager).
 | `FTextRenderCallback text` |  |
 | `void* userData` |  |
 | `float opacity = 1.0f` |  |
+| `float pixelScale = 1.0f` | Everything drawn now is enlarged by this factor afterwards. Lines, texts and icons are aligned to the pixels of the result. |
 
 #### FPainter::Mark
 
@@ -5200,10 +9314,257 @@ Frame graph, scopes of FProfiler and its counters in a corner of the viewport.
 
 ### Refleksja
 
+**`Core/Object.hpp`**
+
+#### FObjectHandle
+
+Place of an object in the global list. The generation changes when the place is used again.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Index = UINT32_MAX, Generation = 0` |  |
+| `operator bool() const` |  |
+
+#### UObject
+
+| Deklaracja | Opis |
+| --- | --- |
+| `UObject(const UObject& other)` | A copy is an object of its own. |
+| `UObject& operator=(const UObject& other)` |  |
+| `const BppClass* Class = nullptr` | Set by generated code: reflected class and the most derived object pointer. |
+| `void* Self = nullptr` |  |
+| `bool IsA(const std::string& ClassName) const` | True for the class itself and everything that derives from it. |
+| `FObjectHandle GetHandle() const` |  |
+| `const FUuid& GetUuid() const` | Unique number, made when it is asked for the first time. |
+| `void SetUuid(const FUuid& Id)` |  |
+| `static UObject* New(const std::string& ClassName)` | New object of a reflected class that derives from UObject. Null for abstract and unknown classes. The caller owns it. |
+| `static UObject* Find(FObjectHandle Handle)` | The object of a handle, or null when it does not exist any more. Safe on every thread. |
+| `static size_t Count()` | Number of objects that exist now. A number that grows all the time shows a leak. |
+
+#### TWeakObjectPtr
+
+Pointer that becomes null by itself when the object is destroyed.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `T* Get() const` |  |
+| `bool IsValid() const` |  |
+| `void Reset()` |  |
+| `operator bool() const` |  |
+| `T* operator->() const` |  |
+
+**`Core/Types.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EBppKind { None, Bool, Int, Float, String, Object, Struct, Array, Set, Map, Vector, Rotator, Color, Transform, Asset, Actor }` |  |
+| `template<class T> struct TBppJson<T, std::enable_if_t<(std::is_integral_v<T> && !std::is_same_v<T, bool>) \|\| std::is_enum_v<T>>>` |  |
+| `void MergeJson(FJson& base, const FJson& changes)` | Take over the members that differ. A null removes a member. Arrays are replaced as a whole. |
+| `FJson DiffJson(const FJson& from, const FJson& to)` | What MergeJson needs to turn one value into the other. Null when they are equal. |
+| `bool EqualJson(const FJson& a, const FJson& b)` |  |
+
+#### BppTypeNode
+
+Description of a type for editors and tools. Lives as long as the program.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `EBppKind Kind = EBppKind::None` |  |
+| `std::string Name` | Enum, struct, class of an actor or type of an asset. |
+| `const BppTypeNode *Key = nullptr, *Value = nullptr` | Parts of collections. |
+
+#### TBppJson
+
+How a type is written and read. Specialise it for a value type of your own with To, From and Node.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const T& value)` |  |
+| `static bool From(const FJson& json, T& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(bool value)` |  |
+| `static bool From(const FJson& json, bool& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(T value)` |  |
+| `static bool From(const FJson& json, T& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const std::string& value)` |  |
+| `static bool From(const FJson& json, std::string& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+Objects exist only while the game runs, so they are never written. Use TActorRef or TAssetRef for things that have a name.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(T*)` |  |
+| `static bool From(const FJson&, T*&)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const std::vector<T, A>& list)` |  |
+| `static bool From(const FJson& json, std::vector<T, A>& list)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const std::set<T, C, A>& list)` |  |
+| `static bool From(const FJson& json, std::set<T, C, A>& list)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+A list of pairs, so that every type may be a key.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const std::map<K, T, C, A>& map)` |  |
+| `static bool From(const FJson& json, std::map<K, T, C, A>& map)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FUuid& value)` |  |
+| `static bool From(const FJson& json, FUuid& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppType
+
+Every class type travels through BppValue as JSON text. Names of assets and actors, tags and numbers stay plain text.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static EBppType Type = EBppType::String` |  |
+| `static bool Plain()` |  |
+| `static T Get(const BppValue& v)` |  |
+| `static BppValue Make(const T& v)` |  |
+
+**`Core/Uuid.hpp`**
+
+#### FUuid
+
+Number that is unique everywhere. Files and objects keep it when their name or place changes.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint64_t High = 0, Low = 0` |  |
+| `static FUuid New()` | A new random number (version 4). |
+| `static FUuid FromName(const std::string& Name)` | Always the same number for the same text, for things that had no number yet (version 8). |
+| `static FUuid Parse(const std::string& Text)` | Read "6ba7b810-9dad-41d1-80b4-00c04fd430c8". Invalid text gives an invalid number. |
+| `std::string ToString() const` |  |
+| `bool IsValid() const` |  |
+
+#### std
+
+`struct std : :hash<FUuid>`
+
+| Deklaracja | Opis |
+| --- | --- |
+| `size_t operator()(const FUuid& id) const noexcept` |  |
+
+**`Core/GameplayTags.hpp`**
+
+#### FGameplayTag
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `bool IsValid() const` |  |
+| `bool Matches(const FGameplayTag& Parent) const` | The same tag, or one below it: Enemy.Boss matches Enemy, but Enemy does not match Enemy.Boss. |
+| `FGameplayTag GetParent() const` | Enemy for Enemy.Boss. Empty at the top. |
+
+#### FGameplayTagContainer
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool Add(const FGameplayTag& Tag)` | False when it is not valid or already there. |
+| `bool Remove(const FGameplayTag& Tag)` |  |
+| `void Reset()` |  |
+| `bool HasTag(const FGameplayTag& Tag) const` |  |
+| `bool HasTagExact(const FGameplayTag& Tag) const` |  |
+| `bool HasAny(const FGameplayTagContainer& Other) const` |  |
+| `bool HasAll(const FGameplayTagContainer& Other) const` | True for an empty list as well. |
+| `size_t Num() const` |  |
+| `bool IsEmpty() const` |  |
+| `const std::vector<FGameplayTag>& GetTags() const` |  |
+
+#### FGameplayTagQuery
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FGameplayTagContainer All, Any, None` |  |
+| `bool Matches(const FGameplayTagContainer& Tags) const` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FGameplayTag& value)` |  |
+| `static bool From(const FJson& json, FGameplayTag& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+#### TBppJson
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FJson To(const FGameplayTagContainer& value)` |  |
+| `static bool From(const FJson& json, FGameplayTagContainer& value)` |  |
+| `static const BppTypeNode& Node()` |  |
+
+**`Core/MessageBus.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FMessageBus& GlobalMessages()` | Messages between the engine, the editor and games. They live as long as the program. Queued ones are sent once per frame. |
+
+#### FSubscription
+
+Keeps a function connected. Copies share the connection, and the last one ends it.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Reset()` |  |
+| `bool IsActive() const` |  |
+
+#### FMessageBus
+
+| Deklaracja | Opis |
+| --- | --- |
+| `template<class T, class F> FSubscription Subscribe(F&& function, int order = 0)` | Call a function for every message of a type. Lower orders come first. |
+| `template<class T> size_t Publish(const T& message)` | Call all functions now. Returns their number. Functions may subscribe, publish and end subscriptions. |
+| `template<class T> void Queue(T message)` | Send it in the next Flush. The only function that other threads may call. |
+| `void Flush()` | Send everything that waits. Messages that are queued meanwhile wait for the next time. |
+| `void Clear()` |  |
+
 **`Core/Reflection.hpp`**
 
 | Deklaracja | Opis |
 | --- | --- |
+| `FJson SaveProperties(const BppClass& Class, const void* Instance, const void* Defaults = nullptr)` | All properties of an object as JSON, or only those that differ from another object of the class. |
+| `void LoadProperties(const BppClass& Class, void* Instance, const FJson& Data)` | Give the properties that a JSON object names their values. Unknown names are ignored. |
 | `template<typename ClassType, typename MethodPtr> void BppInvokeExecAdapter(void* Instance, void* Params, MethodPtr Method)` | Adapts both void(T::*)() and void(T::*)(void*) methods into an exec thunk. |
 
 #### BppMeta
@@ -5253,8 +9614,25 @@ Reflected member variable (Unreal FProperty).
 | `GetFuncPtr Getter = nullptr` |  |
 | `SetFuncPtr Setter = nullptr` |  |
 | `BppMeta Meta` |  |
+| `const BppTypeNode* Node = nullptr` | Full description of the type. Lists, maps and structs have parts. |
+| `FJson (*JsonGetter)(const void* Instance) = nullptr` |  |
+| `bool (*JsonSetter)(void* Instance, const FJson& Value) = nullptr` |  |
+| `bool IsCompound() const` | Lists, maps, structs, vectors and other types that BppValue carries as JSON text. |
+| `FJson ToJson(const void* Instance) const` |  |
+| `bool FromJson(void* Instance, const FJson& Value) const` | Like Set, with the limits of the marker. |
 | `BppValue Get(const void* Instance) const` |  |
 | `bool Set(void* Instance, const BppValue& Value) const` | Applies the Min and Max limits declared in the marker. |
+
+#### BppStructInfo
+
+Reflected struct (Unreal UScriptStruct).
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `const std::type_info* NativeType = nullptr` |  |
+| `std::vector<BppProperty> Properties` |  |
+| `BppMeta Meta` |  |
 
 #### BppEnumInfo
 
@@ -5291,6 +9669,7 @@ Reflected class metadata (Unreal UClass).
 | `void* (*Create)() = nullptr` | Null for abstract classes or classes without a default constructor. |
 | `void (*Destroy)(void*) = nullptr` |  |
 | `BppScript* (*CreateScript)() = nullptr` | New object of a class deriving from BppScript with Class and Self set. |
+| `UObject* (*CreateObject)() = nullptr` | New object of any class deriving from UObject with Class and Self set. See UObject::New. |
 | `const std::type_info* NativeType = nullptr` | Null for classes that exist only in a .hud file. |
 | `BPP::UserWidget* (*CreateUserWidget)() = nullptr` |  |
 | `void* (*FromUserWidget)(BPP::UserWidget*) = nullptr` |  |
@@ -5318,6 +9697,10 @@ Global class registry shared by Core.dll, Engine.dll and executables. Generated 
 | `bool IsChildOf(const BppClass* Cls, const std::string& BaseName) const` |  |
 | `const BppFunction* FindFunction(const std::string& ClassName, const std::string& FunctionName) const` |  |
 | `const Keymapfinder<std::string, BppClass*>& GetAllClasses() const` |  |
+| `void RegisterStruct(BppStructInfo* Info)` | A struct with the same name is replaced, for example by a new build of the scripts. |
+| `const BppStructInfo* FindStruct(const std::string& StructName) const` |  |
+| `const BppStructInfo* FindStruct(const std::type_info& Type) const` |  |
+| `std::vector<std::string> ChildrenOf(const std::string& BaseName) const` | Names of all classes that derive from another one and can be created, sorted. |
 | `void RegisterEnum(BppEnumInfo* Info)` |  |
 | `const BppEnumInfo* FindEnum(const std::string& EnumName) const` |  |
 
@@ -5411,6 +9794,10 @@ Delayed and repeated calls on the main thread, similar to the timer manager in U
 
 **`Core/Systems/TaskGraph.hpp`**
 
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ETaskPriority { High, Normal, Low }` | High: somebody waits for it in this frame. Low: nobody does, for example for copies and caches. |
+
 #### FTask
 
 Work that may be waited for. Copies refer to the same task.
@@ -5420,6 +9807,27 @@ Work that may be waited for. Copies refer to the same task.
 | `bool IsValid() const` |  |
 | `bool IsDone() const` |  |
 | `void Wait() const` | Wait for the task and run other tasks meanwhile. Rethrows an exception of the task. |
+| `bool Cancel() const` | Give the work up when it has not started yet. Dependants do not run then. False when it is too late. |
+| `bool IsCancelled() const` |  |
+
+#### FTaskCancelled
+
+`struct FTaskCancelled : std::runtime_error`
+
+What waiting for a cancelled task throws.
+
+#### TTask
+
+A task with a result.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool IsValid() const` |  |
+| `bool IsReady() const` |  |
+| `const T& Get() const` | Wait for the result. It stays inside, so every copy can read it. Rethrows an exception of the task. |
+| `T Take()` | Wait and move the result out. The others find an empty value. |
+| `bool Cancel() const` |  |
+| `operator FTask() const` | For the list of prerequisites of another task. |
 
 #### FTaskGraph
 
@@ -5428,7 +9836,8 @@ Background tasks with dependencies.
 | Deklaracja | Opis |
 | --- | --- |
 | `static FTask Run(const char* name, std::function<void()> work, std::initializer_list<FTask> after = {})` |  |
-| `static FTask Run(const char* name, std::function<void()> work, const std::vector<FTask>& after)` |  |
+| `static FTask Run(const char* name, std::function<void()> work, const std::vector<FTask>& after, ETaskPriority priority = ETaskPriority::Normal)` |  |
+| `template<class T, class F> static TTask<T> Async(const char* name, F&& work, const std::vector<FTask>& after = {}, ETaskPriority priority = ETaskPriority::Normal)` | Calculate a value in the background. |
 | `static FTask RunOnMainThread(const char* name, std::function<void()> work, const std::vector<FTask>& after = {})` | Queue work for the main thread, such as calls that touch the GPU or widgets. |
 | `static void PumpMainThread(double milliseconds = 2.0)` | Run queued main thread work for at most the given time. Call once per frame. |
 | `static void WaitAll(const std::vector<FTask>& tasks)` |  |
@@ -5582,6 +9991,43 @@ Lets containers of the standard library use an arena. Memory of a vector that gr
 | `template<class U> bool operator==(const TArenaAllocator<U>& other) const` |  |
 | `template<class U> bool operator!=(const TArenaAllocator<U>& other) const` |  |
 
+#### FStackAllocator
+
+Memory in the order of a stack: what was taken last is given back first. It never grows.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void* Allocate(size_t bytes, size_t alignment = alignof(std::max_align_t))` | Null when it is full. |
+| `template<class T> T* NewArray(size_t count)` |  |
+| `size_t Used() const` |  |
+| `size_t Capacity() const` |  |
+| `size_t Peak() const` | Most bytes that were in use at once. Helps to choose the size. |
+
+#### FStackAllocator::Scope
+
+| Deklaracja | Opis |
+| --- | --- |
+| `Scope(FStackAllocator& stack)` |  |
+
+#### TFrameAllocator
+
+Memory of the last frames. What was made in a frame stays readable for Frames - 1 more, for example for the graphics card.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FArena& Get()` | Arena of the present frame. |
+| `FArena& Before(size_t frames)` | Arena of an earlier frame, 1 is the last one. |
+| `void Next()` | Start a frame and forget the oldest one. |
+
+#### TReusePool
+
+Keeps objects that are expensive to make and gives them out again.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::shared_ptr<T> Take()` |  |
+| `size_t NumFree() const` |  |
+
 #### FHandle
 
 Stable reference to a pool object. It stops resolving when the object is removed.
@@ -5674,6 +10120,166 @@ Reports files changed inside a folder. Windows sends the changes, so nothing is 
 | `bool IsValid() const` |  |
 | `void Poll()` | Deliver changes that are complete. Programs save a file in several steps, so a path is reported once it was quiet for 150 ms. |
 
+**`Core/Systems/Serialization.hpp`**
+
+#### FBinaryWriter
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void Bytes(const void* data, size_t size)` |  |
+| `void Count(uint64_t value)` | Small numbers need one byte. |
+| `template<class T> std::enable_if_t<std::is_arithmetic_v<T> \|\| std::is_enum_v<T>, FBinaryWriter&> operator<<(T value)` |  |
+| `FBinaryWriter& operator<<(const std::string& text)` |  |
+| `FBinaryWriter& operator<<(const char* text)` |  |
+| `template<class T> FBinaryWriter& operator<<(const std::vector<T>& list)` |  |
+| `template<class K, class T> FBinaryWriter& operator<<(const std::map<K, T>& map)` |  |
+| `FBinaryWriter& operator<<(const FJson& json)` |  |
+| `void Begin(const std::string& name, uint32_t version)` | Start a section. Sections may contain others. |
+| `void End()` |  |
+| `const std::string& Text() const` |  |
+| `std::string Take()` |  |
+
+#### FBinaryReader
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FBinaryReader(const std::string& text)` | The text has to live as long as the reader. |
+| `bool IsValid() const` | False as soon as something was missing or impossible. Everything that is read after that is zero. |
+| `bool AtEnd() const` |  |
+| `size_t Left() const` |  |
+| `void Fail()` |  |
+| `bool Bytes(void* data, size_t size)` |  |
+| `uint64_t Count()` |  |
+| `template<class T> std::enable_if_t<std::is_arithmetic_v<T> \|\| std::is_enum_v<T>, FBinaryReader&> operator>>(T& value)` |  |
+| `FBinaryReader& operator>>(std::string& text)` |  |
+| `template<class T> FBinaryReader& operator>>(std::vector<T>& list)` |  |
+| `template<class K, class T> FBinaryReader& operator>>(std::map<K, T>& map)` |  |
+| `FBinaryReader& operator>>(FJson& json)` |  |
+| `uint32_t Begin(const std::string& name)` | Enter a section. Returns its version, or 0 when the next one has another name. Nothing is skipped then. |
+| `void End()` | Leave the section. What a newer program wrote at its end is skipped. |
+| `std::string Next()` | Name of the next section, or empty. |
+| `void Skip()` | Jump over the next section. |
+
+#### FMigrations
+
+Steps that bring old data to the present version.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FMigrations& Add(int from, std::function<void(FJson&)> step)` | From this version to the next one. |
+| `bool Run(FJson& data, int to) const` | False for data of a newer version. Steps that are missing change nothing. |
+
+**`Core/Systems/VirtualFiles.hpp`**
+
+#### FPackFile
+
+Many files in one, with a checksum for each. The extension is .bpppak.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static std::string Create(const std::string& File, const std::string& Folder)` | Write all files of a folder. Returns the reason when it fails. |
+| `static std::string Create(const std::string& File, const std::map<std::string, std::string>& Files)` |  |
+| `bool Open(const std::string& File, std::string* Error = nullptr)` |  |
+| `const std::vector<FEntry>& Entries() const` |  |
+| `const FEntry* Find(const std::string& Name) const` |  |
+| `bool Read(const std::string& Name, std::string& Data) const` | False when the entry is missing or damaged. Several threads may read at the same time. In the order of their names. |
+
+#### FPackFile::FEntry
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` |  |
+| `uint64_t Offset = 0, Size = 0, Stored = 0, Hash = 0` |  |
+
+#### FVirtualFiles
+
+| Deklaracja | Opis |
+| --- | --- |
+| `static FVirtualFiles& Get()` |  |
+| `void Mount(const std::string& Point, const std::string& Folder, int Priority = 0)` | A folder appears under a name like "/Mods". Several folders may share a name. |
+| `bool MountPack(const std::string& Point, const std::string& File, int Priority = 0, std::string* Error = nullptr)` |  |
+| `void MountMemory(const std::string& Point, std::map<std::string, std::string> Files, int Priority = 0)` | Files that only exist in memory, for tests and generated data. |
+| `void Unmount(const std::string& Point, const std::string& Source = {})` |  |
+| `bool Exists(const std::string& Name) const` |  |
+| `bool Read(const std::string& Name, std::string& Data) const` |  |
+| `TTask<std::string> ReadAsync(const std::string& Name, ETaskPriority Priority = ETaskPriority::Normal) const` | Read in a background thread. Empty data when the file is missing. |
+| `bool Write(const std::string& Name, const std::string& Data)` | Write through a temporary file, so a crash leaves the old content. Only folders can be written. |
+| `FTask WriteAsync(const std::string& Name, std::string Data)` |  |
+| `std::vector<std::string> List(const std::string& Point) const` | Names of all files below a name, without doubles. |
+| `std::string RealPath(const std::string& Name) const` | Path in Windows, or empty for files in packs and in memory. |
+
+**`Core/Systems/Config.hpp`**
+
+#### FConfig
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum ELayer { Engine, Project, Player }` |  |
+| `static FConfig& File(const std::string& Name)` | The settings with this name. They are read once. |
+| `static void Forget()` | Forget all files, for example when another project opens. |
+| `const FJson& Find(const std::string& Path) const` | Value of the last layer that has it. The path of a value uses '/'. |
+| `template<class T> T Get(const std::string& Path, T Default) const` |  |
+| `std::string Get(const std::string& Path, const char* Default) const` |  |
+| `template<class T> void Set(const std::string& Path, const T& Value, ELayer Layer = ELayer::Player)` |  |
+| `void Set(const std::string& Path, const char* Value, ELayer Layer = ELayer::Player)` |  |
+| `void SetJson(const std::string& Path, FJson Value, ELayer Layer = ELayer::Player)` |  |
+| `void Reset(const std::string& Path, ELayer Layer = ELayer::Player)` | Return to the value of the layers below. |
+| `bool Save()` | Write the changed layers. |
+| `void Reload()` | Read the files again. Values that were set and not saved are lost. |
+| `std::function<void(const std::string&)> OnChanged` | Called with the path after a value was set or reset. An empty path means everything. |
+
+**`Core/ProjectBackup.hpp`**
+
+#### FProjectCopy
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string Name` | "2027-01-01 12-30-05", also the order of the list. |
+| `std::string Reason` |  |
+| `size_t Files = 0` |  |
+| `uint64_t Bytes = 0` | Of all files, not of the room that is needed. |
+
+#### FProjectBackup
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FProjectBackup(std::string Folder)` | *Folder*: Of the project, for example FProject::Get().Folder(). |
+| `std::string Make(const std::string& Reason, size_t Keep = 20)` | Copy everything that is new. Takes a moment for large projects, so call it in a background task. Returns the reason when it fails. |
+| `std::vector<FProjectCopy> List() const` | The newest copy first. |
+| `std::vector<std::string> Compare(const std::string& Name) const` | Files that differ from a copy, with '+' for new, '-' for missing and '*' for changed ones in front. |
+| `std::string Restore(const std::string& Name)` | Make the project what it was. Files that are replaced or did not exist then go to Intermediate/Trash, nothing is deleted. Every stored file is checked before the first one is written. Returns the reason when it fails. |
+
+**`Runtime/CrashReport.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `void InstallCrashReport(const std::string& program)` | From now on a crash leaves two files in the Saved folder of the project: a text with the reason and the names of the functions that were running, and a .dmp for a debugger. |
+| `std::string WriteCrashReport(const std::string& reason, EXCEPTION_POINTERS* exception = nullptr)` | The same text for an error that the program has noticed itself. Returns its path, or nothing. |
+| `bool RestartProgram()` | Start this program again with the same arguments. False when it was restarted less than a minute ago, so it never repeats forever. |
+| `std::string DescribeAddress(const void* address)` | "Engine.dll+0x1234 BppEngine::beginFrame(...)". The name needs the symbols that the compiler leaves in the file. |
+| `std::vector<std::string> DescribeStack(HANDLE thread = nullptr)` | Functions of a thread, the innermost first. Another thread is stopped for a moment. |
+
+#### FScriptWatch
+
+Notices scripts that never come back. C++ cannot be stopped from outside, so the person decides: wait, or end the program. A report with the running function is written in both cases.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FScriptWatch()` | *main*: Thread that runs the scripts, usually the calling one. |
+
+**`Engine/Renderer/VulkanErrors.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::string DescribeVulkan(VkResult result)` | "VK_ERROR_DEVICE_LOST: the graphics card stopped working ..." |
+| `void CheckVulkan(VkResult result, const char* what)` | Throws FDeviceLost or std::runtime_error with a readable text, except for VK_SUCCESS and other good results. |
+
+#### FDeviceLost
+
+`struct FDeviceLost : std::runtime_error`
+
+The driver or the graphics card has stopped. Nothing of the device can be used any more, so the program starts again.
+
 **`Core/Json.hpp`**
 
 #### FJson
@@ -5697,11 +10303,16 @@ Small JSON document for tool files such as build/Reflection.json. Members keep t
 | `const FJson& operator[](const char* key) const` |  |
 | `const std::vector<std::pair<std::string, FJson>>& Items() const` | Name and value of every member. Names are empty in arrays. |
 | `void Add(FJson value)` |  |
+| `bool Has(const std::string& key) const` | True when a member with this name exists, also with the value null. |
+| `bool Remove(const std::string& key)` |  |
+| `void SetAt(size_t index, FJson value)` |  |
+| `void RemoveAt(size_t index)` |  |
+| `FJson& Edit(const std::string& key)` | The member with this name for changing it. It is added when it is missing. |
 | `void Set(const std::string& key, FJson value)` |  |
 | `std::string ToString(int indent = 2) const` |  |
 | `static bool Parse(const std::string& source, FJson& out, std::string* error = nullptr)` |  |
 | `static bool Load(const std::string& path, FJson& out, std::string* error = nullptr)` |  |
-| `bool Save(const std::string& path) const` |  |
+| `bool Save(const std::string& path) const` | The old file stays complete until the new one is written, so a crash never leaves half a file. |
 
 **`Core/Containers/array.hpp`**
 
@@ -5885,6 +10496,10 @@ Custom open-addressing hash map (replacement for std::unordered_map) backed by N
 | `glm::mat4 shadowMatrix[4]{}` |  |
 | `glm::vec4 shadowEnd{0.f}` |  |
 | `glm::vec4 shadowInfo{0.f}` |  |
+| `glm::mat4 camera{1.f}, previousCamera{1.f}` |  |
+| `glm::vec4 screen{1.f}, history{0.f}, screenEffects{0.f}, clusterInfo{.1f, 100.f, 0.f, 0.f}, skyLight{0.f}, volumetric{0.f}` |  |
+| `glm::vec4 probePlace[MaxProbes]{}, probeSize[MaxProbes]{}` |  |
+| `glm::vec4 clock{0.f}` |  |
 
 #### CullingView
 
@@ -5924,6 +10539,7 @@ Owns the Vulkan device, swapchain, pipelines, and HUD resources.
 | `void submitGeometry(VkDeviceSize vertices,VkDeviceSize indices,VkDeviceSize vertexTarget=0,VkDeviceSize indexTarget=0)` | Copies vertices and indices from the staging buffer to the given places. |
 | `struct { std::unordered_map<const BPP::Mesh::Cooked*, FUploadedMesh> meshes; uint32_t vertices = 0, indices = 0; } geometry` |  |
 | `uint32_t objectscount` |  |
+| `uint32_t firstExtra = 0` | Objects before the extras. |
 | `HWND window` |  |
 | `uint64_t frameCounter = 0` |  |
 | `uint64_t nextHudRefresh = UINT64_MAX` |  |
@@ -5966,6 +10582,26 @@ Owns the Vulkan device, swapchain, pipelines, and HUD resources.
 | `FSceneTargets targets` | Images of the scene with anti-aliasing and render scale, see r.MSAA, r.FXAA, r.RenderScale and r.DynamicResolution. |
 | `FShadowMaps shadows` |  |
 | `MsaaPass msaa` |  |
+| `void setPreviewPose(const FSkinPose& pose)` | Move the bones of the small picture. |
+| `bool isCompilingMaterials() const` | True while changed materials are compiled. The old ones stay visible until then. |
+| `std::vector<FSceneLight> lamps` | Lamps of the scene, at most MaxSceneLights. When it is empty, the eight lamps of UniformBufferObject are used. |
+| `std::vector<FSceneProbe> probes` | At most MaxProbes. New and changed ones take a picture of their surroundings, one per frame. |
+| `FPostProcess post` | Look of the picture, see PostSettings.hpp. The console decides whether an effect is allowed at all. |
+| `uint32_t skyPicture = UINT32_MAX` | Picture of the surroundings instead of the painted sky, or UINT32_MAX. |
+| `float skyTurn = 0` | Of the picture in degrees. |
+| `float frameSeconds = 1 / 60.f` |  |
+| `void CutCamera()` | The camera jumped, so pictures of the last frame are of no use. |
+| `void RefreshProbes()` | Take the pictures of all probes again. |
+| `size_t NumProbesWaiting() const` |  |
+| `FComputeContext compute` |  |
+| `FPostProcessor effects` |  |
+| `FSurroundings surroundings` |  |
+| `FLampAtlas lampAtlas` |  |
+| `static void ApplyQuality(int level)` | Set all console variables of the picture for a slow (0) to a very fast card (3). Works at any time, also in games. |
+| `static int CurrentQuality()` | The level whose values are set at the moment, or -1. |
+| `std::vector<std::string> describeDevice() const` | Card, driver, memory and what the renderer uses of them, one line each. |
+| `struct { bool memoryBudget = false, independentBlend = false, storageFormats = false, cubeArrays = false, wireframe = false; } features` | Extensions that were found and switched on. |
+| `std::pair<uint64_t, uint64_t> memoryUse() const` | Graphics memory in bytes: used by this program and what the system allows. Both are 0 when the driver does not tell. |
 | `std::vector<VkBuffer> uniformBuffers` |  |
 | `std::vector<VkDeviceMemory> uniformBuffersMemory` |  |
 | `std::vector<void*> uniformBuffersMapped` |  |
@@ -5992,11 +10628,15 @@ Owns the Vulkan device, swapchain, pipelines, and HUD resources.
 | `void setFrameUniforms(uint32_t frame, UniformBufferObject ubo)` | Writes camera, light and sky of a frame, and decides which shadow maps are drawn. Call it before recordCommandBuffer. |
 | `VkCommandBuffer recordCulling(uint32_t frame, const CullingView& view)` | Records the compute pass that fills the indirect draw commands of a frame. Call it after recordCommandBuffer and submit it before the scene. |
 | `void recswapchain()` | Recreates swapchain-dependent resources after a resize. |
-| `uint32_t loadCachedTextureFromGPU(const std::string& filepath)` | Loads a BC7 texture and returns its ID, or UINT32_MAX on failure. Larger levels follow when they are visible. A file is loaded once. |
+| `uint32_t loadCachedTextureFromGPU(const std::string& filepath, bool numbers = false)` | Loads a BC7 texture and returns its ID, or UINT32_MAX on failure. Larger levels follow when they are visible. A file is loaded once. |
 | `void unloadTextureFromGPU(uint32_t textureID)` | Releases a texture while preserving the IDs of other textures. |
 | `uint32_t uploadFontTexture(const void* pixelData, uint32_t width, uint32_t height, uint32_t existingTextureID)` | Uploads or replaces an R8 font texture and returns its texture ID. |
 | `void updateObjects(const std::vector<Object>& objects)` | Uploads object records and their indirect draw commands. |
 | `void rebuildScene(std::vector<Object>& objects, const BPP::HudDraw& hud)` |  |
+| `std::vector<Object> extras` | Drawn behind the objects of the scene, for example the parts of a landscape and its plants. They use shared meshes, so they are small. Call rebuildScene after the list was changed, or updateExtras when only places and materials are different. |
+| `void updateExtras()` |  |
+| `bool setPose(uint32_t object, const FSkinPose& pose)` | Move the bones and morph targets of an object with Object::skin. Call it after rebuildScene and when the pose changes. False if it has none. |
+| `FSkinning skinning` |  |
 | `bool updateMesh(uint32_t index, const std::vector<Vertex>& vertices)` | Replaces the vertices of one object from the next frame on, without a pause and without a rebuild of the scene. The object must have been uploaded with Object::editing, and the number of vertices must be the same. Position, radius and texture are changed with updateObjects. Returns: False if rebuildScene is needed. |
 | `bool updateLodSettings(const std::vector<Object>& objects)` | Takes over changed Object::lod values: distances, bias, forced level and largest distance. Returns: False if other levels are needed, or if objects were added or removed. rebuildScene is needed then. |
 | `int currentLod(uint32_t index) const` | Level of an object for the camera of the last frame, or -1 if it is hidden, too small or too far away. It does not look for objects outside of the view or behind others. Close to a limit the GPU may still draw the neighbouring level. |
@@ -6018,6 +10658,26 @@ Meshes in the vertex and index buffer. New ones are added at the end, so most ch
 | --- | --- |
 | `BPP::Mesh::Library::FMesh mesh` |  |
 | `uint32_t vertex = 0, index = 0` |  |
+| `std::shared_ptr<BPP::Mesh::FPackedIndices> packed` |  |
+| `uint32_t words = 0` |  |
+
+#### BppEngine::FAssetPreview
+
+One object in a small picture of its own, for editors of materials and other assets. It is not part of the scene.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `bool active = false, failed = false` |  |
+| `const void* owner = nullptr` | Editor that shows it. Only one can. |
+| `Object object` | Call rebuildScene after its triangles changed. |
+| `float yaw = .6f, pitch = .3f, distance = 2.2f` |  |
+| `glm::vec3 target{0}` |  |
+| `glm::vec3 background{.035f, .04f, .05f}` |  |
+| `uint32_t texture = UINT32_MAX` | Index for widgets. The picture has Size pixels per side. |
+| `static uint32_t Size = 320` |  |
+| `FSkinPose pose` | For an object with bones, see setPreviewPose. |
+| `glm::vec3 Eye() const` |  |
+| `glm::mat4 Matrix() const` | From the object to the picture, where -1 to 1 is the visible part and Y goes down. |
 
 **`Engine/Objects/Objects.hpp`**
 
@@ -6027,9 +10687,13 @@ Meshes in the vertex and index buffer. New ones are added at the end, so most ch
 | `extern uint32_t worldIndexCount` | Number of world-geometry indices uploaded to the GPU. |
 | `extern uint32_t hudIndexCount` | Number of HUD indices uploaded to the GPU. |
 | `struct alignas(16) ObjectData` | Per-object data consumed by the GPU. |
-| `enum EMaterialFlags { MaterialNoShadow = 1, MaterialReceivesNoShadow = 2 }` |  |
+| `enum EMaterialFlags { MaterialNoShadow = 1, MaterialReceivesNoShadow = 2, MaterialTwoSided = 4, MaterialMasked = 8, MaterialFlipGreen = 16, MaterialTranslucent = 32, MaterialInstanced = 64 }` |  |
+| `enum EMaterialMap { Normal, Metallic, Roughness, Occlusion, Height, Emissive, Opacity, Count }` | Pictures that describe a surface beside its color. |
+| `size_t MaterialMapCount = size_t(EMaterialMap::Count)` |  |
+| `uint16_t NoMaterialMap = 0xFFFF` |  |
 | `struct alignas(16) ObjectMaterial` | Look of a surface. The default shows the texture without a highlight. |
 | `enum BufforErorSuces { BUFFOR_SUCES_PASS = 0, BUFFOR_MEMORY_PROPERTIS_ERROR = UINT32_MAX, BUFFOR_MEMORY_ALLOCATE_ERROR = 10, BUFFOR_CREATE_ERROR = 2 }` | Result codes returned by GPU buffer creation helpers. |
+| `std::shared_ptr<const FSharedMesh> MakeSharedMesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices)` |  |
 | `VkVertexInputBindingDescription getBindingDescription()` | Returns the vertex binding description for world geometry. |
 | `std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions()` | Returns the vertex attribute descriptions for world geometry. |
 | `void destroyobjectsbuffers(VkDevice device, ObjectBuffers& objbuffers)` | Releases the GPU buffers and memory stored in ObjectBuffers. *device*: Vulkan device that owns the buffers. *objbuffers*: Buffers to destroy. |
@@ -6091,7 +10755,14 @@ GPU buffers used for vertices, indices, and indirect object data.
 | `VkDeviceMemory stagingMemory{}` |  |
 | `VkDeviceSize stagingCapacity{},vertexCapacity{},indexCapacity{},objectCapacity{}` |  |
 | `void *stagingMap{}, *objectMap{}` |  |
-| `VkBuffer drawBuffer = VK_NULL_HANDLE` | Written by the GPU: three draw commands per object, then one state value per object. See compute.comp. |
+| `bool wideIndices = false` | Some mesh needs 32 bit indices. It has draw commands of its own, because one draw reads one kind of indices. |
+| `bool special = false, masked = false` | Some material has holes or a visible back, and some has holes. |
+| `bool maps = false, graphs = false` | Some material has maps or varnish, and some is made of nodes. |
+| `static uint32_t Groups = 10` | Draw commands per object: solid, appeared, translucent, special solid, special appeared, and the same for 32 bit indices. |
+| `uint32_t Kinds() const` | What the culling passes have to look at besides the first three groups. |
+| `std::vector<ObjectData> previous` | Object data of the last frame, for the movement of every pixel. |
+| `VkDeviceSize previousOffset = 0` |  |
+| `VkBuffer drawBuffer = VK_NULL_HANDLE` | Written by the GPU: the draw commands of all groups, then one state value per object. See compute.comp. |
 | `VkDeviceMemory drawMemory = VK_NULL_HANDLE` |  |
 | `VkDeviceSize drawCapacity = 0, stateOffset = 0` |  |
 | `bool stateChanged = false` | The state belongs to other objects and has to be cleared. |
@@ -6101,12 +10772,14 @@ GPU buffers used for vertices, indices, and indirect object data.
 | `void* statsMap = nullptr` |  |
 | `static VkDeviceSize StatsStride = 256` |  |
 | `std::vector<FPlace> places` |  |
+| `std::vector<std::pair<uint32_t, uint32_t>> groups` | First record and number of the instances of every object, 0 for ordinary ones. |
+| `void MarkInstances(size_t i)` | An object with instances tells the shaders where they are instead of its rotation. |
 | `std::vector<float> textureDensity` | Texture repeats per local unit of every object. |
 | `uint64_t fullTriangles = 0` |  |
 | `std::array<void*, FrameSlots> hudVertices{}, hudIndices{}` | Interface buffers use the slots 1 to FrameSlots of vertexBuffers and indexBuffers. |
 | `void reserveStaging(VkDevice device,VkPhysicalDevice physical,VkDeviceSize bytes)` | Reserve coherent upload storage on the render thread. |
 | `std::array<VkDeviceSize, FrameSlots> hudVertexCapacity{}, hudIndexCapacity{}` |  |
-| `void Flush(VkDevice device, VkPhysicalDevice physical, uint32_t frame)` | Copy waiting changes to a frame. The GPU must have finished with it. |
+| `void Flush(VkDevice device, VkPhysicalDevice physical, uint32_t frame, bool movement = false)` | Copy waiting changes to a frame. The GPU must have finished with it. |
 
 #### ObjectBuffers::FPlace
 
@@ -6129,6 +10802,41 @@ Vulkan indirect indexed-draw command.
 | `uint32_t vertexOffset` | Base vertex offset. |
 | `uint32_t firstInstance` | Index of the first instance. |
 
+#### FSharedMesh
+
+Triangles that many objects show. They are stored and prepared once.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<Vertex> vertices` |  |
+| `std::vector<uint32_t> indices` |  |
+| `std::shared_ptr<const BPP::Mesh::Cooked> cooked` | Finished levels of detail. Without them the engine makes its own from the vertices. |
+| `uint64_t key = 0` | Hash of the triangles, see MakeSharedMesh. |
+
+#### FInstance
+
+One copy of a mesh in a group. Two entries of the vertex buffer, see instance.glsl.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `glm::vec3 position{0}` | Relative to the object. |
+| `float scale = 1` |  |
+| `uint32_t turn[2]{0, 0x7FFF0000}` | Quaternion as four signed 16 bit numbers, see SetTurn. |
+| `float farthest = 0` | It becomes small and disappears at this distance. 0 is never. |
+| `float wind = 0` | How far a place one unit above the ground moves. |
+| `float random = 0` | 0 to 1, for the time of the wind. |
+| `float reserved = 0` |  |
+| `void SetTurn(const glm::quat& q)` |  |
+
+#### FInstanceGroup
+
+Copies that are culled together and use the same level of detail.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<FInstance> instances` |  |
+| `glm::vec3 low{0}, high{0}` |  |
+
 #### Object
 
 Scene object containing its CPU-side mesh and draw data.
@@ -6138,26 +10846,30 @@ Scene object containing its CPU-side mesh and draw data.
 | `ObjectData data{}` |  |
 | `ObjectMaterial material{}` |  |
 | `std::vector<Vertex> vertices` |  |
-| `std::vector<uint16_t> indices` |  |
+| `std::vector<uint32_t> indices` |  |
 | `DrawIndexedIndirectCommand infocommand{}` |  |
 | `uint32_t offsetofverites = 0` |  |
 | `uint32_t offsetofindices = 0` |  |
 | `bool editing = false` | The mesh changes every frame at the moment (Edit Mode). It is drawn as it is, without levels of detail. |
 | `FLodSettings lod` | How the object is drawn from a distance. BPP::SceneEditor::Scene::SetLodSettings also tells the renderer about a change. |
+| `std::shared_ptr<const FSharedMesh> shared` | Used instead of vertices and indices when it is set. |
+| `std::shared_ptr<const FInstanceGroup> instances` | Draws the mesh once for each of these. The object itself must not be turned or scaled then. |
+| `std::shared_ptr<const struct FSkinData> skin` | Bones and morph targets, or null. BppEngine::setPose moves them. |
 | `void AddCube(glm::vec3 position, float size = 0.5f)` |  |
 
 **`Engine/Renderer/MeshOptimizer.hpp`**
 
 | Deklaracja | Opis |
 | --- | --- |
-| `void OptimizeVertexCache(std::vector<uint16_t>& indices, size_t vertexCount)` | Reorder triangles, so the GPU reuses transformed vertices (Forsyth's method). |
-| `void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices)` | Store vertices in the order of their first use and drop unused ones. |
-| `float AverageCacheMissRatio(const std::vector<uint16_t>& indices, size_t vertexCount, size_t cacheSize = 16)` | Transformed vertices per triangle with a FIFO cache. 3 is the worst value, about 0.6 is very good. |
-| `std::vector<uint16_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetIndices, float maxError, float* error = nullptr)` | Collapse edges until at most targetIndices remain or the error would exceed maxError. Only existing vertices are used, so every level shares one vertex buffer. Texture seams and open borders are kept. *error*: Receives the largest deviation in local units. |
-| `Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FLodSettings& settings = {})` | Best order for the GPU and up to MaxMeshLods levels. The number of levels depends on the mesh and on the settings, where Default means Collapse and Instant. |
+| `void OptimizeVertexCache(std::vector<uint32_t>& indices, size_t vertexCount)` | Reorder triangles, so the GPU reuses transformed vertices (Forsyth's method). |
+| `void OptimizeVertexFetch(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)` | Store vertices in the order of their first use and drop unused ones. |
+| `float AverageCacheMissRatio(const std::vector<uint32_t>& indices, size_t vertexCount, size_t cacheSize = 16)` | Transformed vertices per triangle with a FIFO cache. 3 is the worst value, about 0.6 is very good. |
+| `std::vector<uint32_t> Simplify(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetIndices, float maxError, float* error = nullptr)` | Collapse edges until at most targetIndices remain or the error would exceed maxError. Only existing vertices are used, so every level shares one vertex buffer. Texture seams and open borders are kept. *error*: Receives the largest deviation in local units. |
+| `FPackedIndices PackIndices(const Cooked& mesh)` |  |
+| `Cooked Cook(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FLodSettings& settings = {})` | Best order for the GPU and up to MaxMeshLods levels. The number of levels depends on the mesh and on the settings, where Default means Collapse and Instant. |
 | `void FindBounds(Cooked& mesh)` | Fill the box of a mesh from its vertices. |
-| `Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices)` | The mesh as it is, for objects that change all the time. |
-| `float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices)` | Texture repeats per local unit in the direction with fewer repeats, averaged over the surface. |
+| `Cooked CookRaw(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)` | The mesh as it is, for objects that change all the time. |
+| `float TextureDensity(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)` | Texture repeats per local unit in the direction with fewer repeats, averaged over the surface. |
 
 #### Cooked
 
@@ -6166,7 +10878,7 @@ Mesh prepared for the GPU. Index ranges in lods are relative to indices, and ind
 | Deklaracja | Opis |
 | --- | --- |
 | `std::vector<Vertex> vertices` |  |
-| `std::vector<uint16_t> indices` |  |
+| `std::vector<uint32_t> indices` |  |
 | `std::array<MeshLod, MaxMeshLods> lods{}` |  |
 | `uint32_t lodCount = 0` |  |
 | `glm::vec3 low{0}, high{0}` | Box around all levels. |
@@ -6175,6 +10887,15 @@ Mesh prepared for the GPU. Index ranges in lods are relative to indices, and ind
 | `bool smooth = false` | Made for a smooth transition: behind the vertices of every level except for the last one follow as many vertices with their places in the next level. |
 | `uint32_t NumVertices(uint32_t level = 0) const` | Vertices that a level draws. |
 | `uint32_t NumTriangles(uint32_t level = 0) const` |  |
+
+#### FPackedIndices
+
+Indices as the graphics card reads them. A level with at most 65536 vertices needs 16 bits per index, larger ones 32. firstIndex counts in the size of the level's own indices, and WideIndices marks the large ones.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `std::vector<uint16_t> words` | An even number, so every mesh begins at a multiple of four bytes. |
+| `std::array<MeshLod, MaxMeshLods> lods{}` |  |
 
 #### Library
 
@@ -6192,13 +10913,14 @@ Prepared meshes by content. Objects with equal geometry and equal settings for t
 
 | Deklaracja | Opis |
 | --- | --- |
-| `std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<size_t>& targets, float maxError, const FSeriesOptions& options = {})` | Build a series of simpler meshes in one run. Edges are collapsed in the order of their quadric error, which covers positions, normals and texture coordinates (Garland and Heckbert, attributes after Hoppe). Every collapse may create a vertex at the best position. Sharp edges, texture seams and open borders stay lines, and corners between them never move. AveragePosition joins neighbours to groups of similar size instead (Ward's criterion). A group is one vertex with the average position, normal and texture coordinate of all its original vertices. Flat places get larger groups than bent ones. Vertices on a seam or border are averaged along this line only, and those inside may join a line without moving it. *targets*: Numbers of triangles in falling order. *maxError*: Stop before the quadric error exceeds this distance in local units. Returns: One mesh per target. Fewer, when the shape does not allow more. |
-| `float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const std::vector<Vertex>& other, const std::vector<uint16_t>& otherIndices, size_t samples = 4096)` | Largest distance from points of one surface to another one. At most the given number of points is measured. |
-| `float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, const FSimpleMesh& simple, size_t samples = 8192)` | Largest distance between two surfaces in both directions, from points spread over all triangles. 5 percent are added for places between them. |
-| `using FLodBuilder = std::function<FSimpleMesh(const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetCount)>` | Reduction written in the game. It gets the full mesh and the number of vertices that the level should have. An empty result ends the list of levels. The error is measured by the engine, a larger value in the result is kept. |
+| `std::vector<FSimpleMesh> SimplifySeries(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<size_t>& targets, float maxError, const FSeriesOptions& options = {})` | Build a series of simpler meshes in one run. Edges are collapsed in the order of their quadric error, which covers positions, normals and texture coordinates (Garland and Heckbert, attributes after Hoppe). Every collapse may create a vertex at the best position. Sharp edges, texture seams and open borders stay lines, and corners between them never move. AveragePosition joins neighbours to groups of similar size instead (Ward's criterion). A group is one vertex with the average position, normal and texture coordinate of all its original vertices. Flat places get larger groups than bent ones. Vertices on a seam or border are averaged along this line only, and those inside may join a line without moving it. *targets*: Numbers of triangles in falling order. *maxError*: Stop before the quadric error exceeds this distance in local units. Returns: One mesh per target. Fewer, when the shape does not allow more. |
+| `float SurfaceDistance(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<Vertex>& other, const std::vector<uint32_t>& otherIndices, size_t samples = 4096)` | Largest distance from points of one surface to another one. At most the given number of points is measured. |
+| `float SurfaceError(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const FSimpleMesh& simple, size_t samples = 8192)` | Largest distance between two surfaces in both directions, from points spread over all triangles. 5 percent are added for places between them. |
+| `using FLodBuilder = std::function<FSimpleMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetCount)>` | Reduction written in the game. It gets the full mesh and the number of vertices that the level should have. An empty result ends the list of levels. The error is measured by the engine, a larger value in the result is kept. |
 | `void SetLodBuilder(const std::string& name, FLodBuilder builder)` | Add or replace a method. Objects use it with ELodMethod::Custom and this name in FLodSettings::builder: |
+| `template<class F, std::enable_if_t<std::conjunction_v<std::negation<std::is_invocable<F&, const std::vector<Vertex>&, const std::vector<uint32_t>&, size_t>>, std::is_invocable_r<FSimpleMesh, F&, const std::vector<Vert...` | The same for functions of older games, which knew only 16 bit indices. Meshes with more vertices are left to the engine. |
 | `std::vector<std::string> LodBuilders()` |  |
-| `bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint16_t>& indices, size_t targetCount, FSimpleMesh& result)` | Run a method of the game. False if there is none, or if its result is damaged. |
+| `bool RunLodBuilder(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, size_t targetCount, FSimpleMesh& result)` | Run a method of the game. False if there is none, or if its result is damaged. |
 | `uint32_t LodBuilderRevision(const std::string& name = {})` | Changes with every new function. 0 for an unknown name, and without a name the state of all of them. |
 
 #### FSimpleMesh
@@ -6208,7 +10930,7 @@ A simplified mesh with vertices of its own.
 | Deklaracja | Opis |
 | --- | --- |
 | `std::vector<Vertex> vertices` |  |
-| `std::vector<uint16_t> indices` |  |
+| `std::vector<uint32_t> indices` |  |
 | `float error = 0` | Largest distance from the original in local units. Bent normals and moved UVs count as well. |
 | `std::vector<uint32_t> parents` | The vertex that every vertex of the original became, or UINT32_MAX if its surroundings disappeared. Smooth transitions need it. Without it a vertex moves to the nearest one of the next level. |
 
@@ -6228,6 +10950,7 @@ How SimplifySeries works.
 | Deklaracja | Opis |
 | --- | --- |
 | `uint32_t MaxMeshLods = 8` |  |
+| `uint32_t WideIndices = 0x80000000u` | Set in MeshLod::indexCount on the graphics card when the level has more than 65536 vertices and therefore 32 bit indices. |
 | `enum ELodMethod { Default, Collapse, AveragePosition, Custom }` | Way to make a mesh simpler. New ones are appended, because scenes store the number. |
 | `enum ELodTransition { Default, Instant, Smooth }` |  |
 | `FLodSettings CheckLodSettings(FLodSettings settings)` | Values inside of their limits, and shares that never rise. |
@@ -6237,8 +10960,6 @@ How SimplifySeries works.
 | `int ChooseLod(const CullingView& view, const ObjectData& object, uint32_t rule, const MeshLod* lods)` | Level that compute.comp chooses, without its memory of the last frame. -1 if the object is too small or too far away. |
 
 #### MeshLod
-
-One level of detail as read by compute.comp (std430).
 
 | Deklaracja | Opis |
 | --- | --- |
@@ -6276,6 +10997,15 @@ Console variables that concern all objects.
 | `uint32_t mesh = 0` | Changes when levels have to be calculated again. |
 | `float bias = 0, maxDrawDistance = 0` |  |
 
+**`Engine/Renderer/ViewModes.hpp`**
+
+| Deklaracja | Opis |
+| --- | --- |
+| `enum EViewMode { Lit, Unlit, Normals, Wireframe, Depth, UV, Levels, Lights, Cost, XRay }` | What the colors of the scene show, see inspect() in shader.frag. |
+| `int ViewModeCount = 10` |  |
+| `const char* ViewModeNames[ViewModeCount]{"Lit", "Unlit", "Normals", "Wireframe", "Depth", "Texture coordinates", "Levels of detail", "Number of lamps", "Shader cost", "X-ray"}` | Names for menus, in the same order. |
+| `const char* ViewModeHelp[ViewModeCount]{ "The finished picture", "Colors and textures without light", "Direction of each surface: red is X, green Y, blue Z", "Only the edges of the triangles", "Near is bright, far is ...` |  |
+
 **`Engine/Renderer/TextureStreaming.hpp`**
 
 #### FTextureSettings
@@ -6311,7 +11041,7 @@ Keeps only those levels of a texture on the GPU that its size on the screen need
 | --- | --- |
 | `void Create(VkDevice device, ImageHeap& heap, FFrameUploader& uploader, uint32_t frames)` |  |
 | `void Destroy()` |  |
-| `uint32 Load(const std::string& path)` | Load a file, or use it again. Returns the index of the texture, INVALID_IMAGE on failure. |
+| `uint32 Load(const std::string& path, bool numbers = false)` | Load a file, or use it again. Returns the index of the texture, INVALID_IMAGE on failure. *numbers*: The picture contains numbers and not colors, for example normals or roughness. Colors are stored as the eye sees them and become light when they are read. One file can be loaded in both ways. |
 | `bool Release(uint32 id, uint64_t frameCounter)` | Give up one use of a texture. True if the image belongs to this class. |
 | `void BeginRequests()` | Forget the needs of the last frame. |
 | `void Request(uint32 id, float pixels)` | A visible surface shows one repeat of the texture on this number of pixels. |
@@ -6346,7 +11076,7 @@ Skips objects that are hidden behind others. The scene is drawn in two parts. Th
 | `void Forget()` |  |
 | `VkImageView Pyramid() const` |  |
 | `VkSampler Sampler() const` |  |
-| `void Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects)` | Commands between both passes: build the pyramid and test all objects. The viewport is the used part of the depth image. |
+| `void Record(VkCommandBuffer commands, VkDescriptorSet cullingSet, VkRect2D viewport, uint32_t objects, uint32_t kinds)` | Commands between both passes: build the pyramid and test all objects. The viewport is the used part of the depth image. |
 
 **`Engine/Renderer/SceneTargets.hpp`**
 
@@ -6358,6 +11088,8 @@ Size and smoothness of the picture of the scene. The interface is always drawn i
 | --- | --- |
 | `uint32_t samples = 1` | Samples per pixel (MSAA): 1, 2, 4 or 8. More than the card can do is reduced. |
 | `float scale = 1` | Pixels of the scene per pixel of the window and side. 2 is supersampling. |
+| `bool velocity = false` | Every pixel also gets its movement. Only with one sample. |
+| `int precision = 2` | Of the colors: 0 as the screen, 1 small numbers with a point, 2 full light without a limit. |
 | `bool operator==(const FSceneQuality& o) const` |  |
 | `bool operator!=(const FSceneQuality& o) const` |  |
 
@@ -6386,7 +11118,25 @@ Images the scene is drawn into, and the pass that brings them to the window. Wit
 | `VkImage DepthImage() const` |  |
 | `VkImageView DepthView() const` |  |
 | `VkFormat DepthFormat() const` |  |
-| `void DrawOutput(VkCommandBuffer commands, VkRect2D area, float smooth, float sharpen) const` | Show the scene in an area of the window. Call it inside of OutputPass. *smooth*: Strength of FXAA: 0 off, 1 only edges, 2 also single pixels. *sharpen*: 0 to 1. |
+| `VkFormat ColorFormat() const` |  |
+| `VkImageView ColorView() const` |  |
+| `VkImageView VelocityView() const` | Movement of every pixel as a part of the picture, 10 where nothing was drawn. Null without FSceneQuality::velocity. |
+| `VkExtent2D Size() const` |  |
+| `uint32_t Attachments() const` | Color outputs of the pipelines of the scene. |
+| `void DrawOutput(VkCommandBuffer commands, VkRect2D area, const FOutputInput& input, uint32_t frame)` | Show the picture in an area of the window. Call it inside of OutputPass. |
+
+#### FSceneTargets::FOutputInput
+
+Resources and values of the last pass.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `FPostResult picture` |  |
+| `FPassBinding glow` | Any image when there is no glow. |
+| `VkBuffer exposure = VK_NULL_HANDLE` |  |
+| `FOutputLook look` |  |
+| `float smooth = 0` | Strength of FXAA: 0 off, 1 only edges, 2 also single pixels. |
+| `float sharpen = 0` | 0 to 1. |
 
 **`Engine/Renderer/ShadowMaps.hpp`**
 
@@ -6417,6 +11167,7 @@ Shadow maps of the sun in up to four cascades: small and sharp near the camera, 
 | Deklaracja | Opis |
 | --- | --- |
 | `static uint32_t MaxCascades = 4` |  |
+| `static uint32_t CommandGroups = (MaxCascades + LampUpdates) * 2` | Draw commands for every cascade and for the views of lamps that are drawn in one frame. |
 | `static FShadowCascades Fit(const FShadowView& view)` |  |
 | `void Create(VkDevice device, VkPhysicalDevice physical, VkFormat depthFormat, VkPipelineCache cache, bool depthClamp)` |  |
 | `bool CreatePipelines(VkPipelineLayout sceneLayout, VkDescriptorSetLayout cullingLayout)` | *sceneLayout*: Layout of the scene pipeline. Its push constant is the cascade. |
@@ -6429,6 +11180,11 @@ Shadow maps of the sun in up to four cascades: small and sharp near the camera, 
 | `VkImageView View() const` |  |
 | `VkSampler Sampler() const` |  |
 | `VkBuffer Draws() const` |  |
+| `void ResizeLamps(uint32_t size)` | Shadow map that all lamps share. The GPU must be idle. |
+| `uint32_t LampSize() const` |  |
+| `VkImageView LampView() const` |  |
+| `VkSampler DepthSampler() const` | Reads depth without a comparison. |
+| `void RecordLamps(VkCommandBuffer commands, const FScene& scene, const std::vector<FLampView>& views, const std::vector<uint32_t>& list)` | Draw some views of the shared map. The others stay. |
 | `void Record(VkCommandBuffer commands, const FScene& scene, const std::array<glm::mat4, 4>& matrices, uint32_t mask)` | Draw the cascades of the mask. Without objects the maps are only cleared. |
 | `bool IsNew() const` | The maps have no content yet. |
 
@@ -6440,7 +11196,9 @@ Shadow maps of the sun in up to four cascades: small and sharp near the camera, 
 | `std::array<VkDescriptorSet, 3> sets` | Sets of the scene pipeline. |
 | `VkBuffer vertices, indices` |  |
 | `uint32_t objects` |  |
+| `bool wide` | Some levels have 32 bit indices. |
 | `glm::vec4 eye` | Position of the camera for levels of detail at chosen distances. w is 0 when only full meshes are drawn. |
+| `bool masked = false` | Some materials have holes. |
 
 **`Engine/Renderer/Particles.hpp`**
 
@@ -6464,6 +11222,7 @@ Draws all particles with one call. The game fills the list in every frame.
 
 | Deklaracja | Opis |
 | --- | --- |
+| `uint32_t attachments = 1` | Color outputs of the pass, see FSceneTargets::Attachments. |
 | `std::vector<FParticle> particles` | Drawn in this order, so sort them from far to near when glow is below 1. |
 | `void Draw(VkCommandBuffer commands, VkDevice device, VkPhysicalDevice physical, VkPipelineCache cache, VkRenderPass pass, VkSampleCountFlagBits samples, VkPipelineLayout layout, uint32_t frame)` | Draw inside of the scene pass with the sets of the scene pipeline. |
 | `void ResetPipeline(VkDevice device)` | Forget the pipeline, for example after a shader changed. The GPU must be idle. |
@@ -6490,6 +11249,7 @@ Shapes are uploaded only when they change. Moving the camera costs one matrix.
 
 | Deklaracja | Opis |
 | --- | --- |
+| `uint32_t attachments = 1` | Color outputs of the pass, see FSceneTargets::Attachments. |
 | `std::vector<OverlayShape> shapes` | Later shapes cover earlier ones. |
 | `glm::mat4 matrix{1}` | Combined projection, view and model matrix. Moved a little towards the camera, so shapes win against their own surface. |
 | `float hidden = 0` | Strength of the parts behind other surfaces. 0 hides them. |
@@ -6507,7 +11267,7 @@ GPU time of the passes of a frame, measured with timestamp queries. Results arri
 
 | Deklaracja | Opis |
 | --- | --- |
-| `enum Pass { Culling, Shadows, Scene, Hud, Count }` |  |
+| `enum Pass { Culling, Shadows, Effects, Scene, Hud, Picture, Count }` |  |
 | `static const char* Name(Pass pass)` |  |
 | `void Create(VkDevice device, VkPhysicalDevice physical, uint32_t queueFamily, uint32_t frames)` | Stays inactive on queues without timestamps. |
 | `void Destroy()` |  |
@@ -6534,10 +11294,15 @@ GPU time of the passes of a frame, measured with timestamp queries. Results arri
 
 | Deklaracja | Opis |
 | --- | --- |
+| `enum ETextureUse { Color, Numbers, Normal }` | What the pixels of a picture mean. |
+| `bool LoadLightFile(const std::string& path, FLightImage& image, std::string* error = nullptr)` | Read a .hdr file without cutting off its bright places. |
+| `bool AddLightTexture(BPP::FPackageWriter& package, const std::string& name, const FLightImage& image)` | Compress light with all smaller sizes and add it to a package. |
 | `bool DecodeImage(const void* data, size_t bytes, FImage& image, std::string* error = nullptr)` | Unpack a PNG, JPG, BMP, TGA, GIF, PSD or HDR file that is in memory. |
 | `bool LoadImageFile(const std::string& path, FImage& image, std::string* error = nullptr)` | The same for a file. The path is UTF-8. |
+| `bool LoadGrayFile(const std::string& path, FGrayImage& image, std::string* error = nullptr)` |  |
+| `std::vector<uint8_t> EncodeGrayPng(const FGrayImage& image)` | PNG with 16 bits. |
 | `std::vector<uint8_t> EncodePng(const FImage& image)` | Pack an image without losses. |
-| `bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FImage& image, bool parallel = true)` | Compress an image with all smaller sizes and add it to a package. Sides grow to multiples of four. |
+| `bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FImage& image, bool parallel = true, ETextureUse use = ETextureUse::Color)` | Compress an image with all smaller sizes and add it to a package. Sides grow to multiples of four. |
 | `bool LoadTextureImage(const std::string& path, FImage& image)` | Unpack a texture of a package or of an old .bc7 file. |
 
 #### FImage
@@ -6550,6 +11315,25 @@ Pixels with 8 bits for red, green, blue and opacity, from the top left.
 | `std::vector<uint8_t> Pixels` |  |
 | `bool IsValid() const` |  |
 
+#### FLightImage
+
+Light without an upper limit, three numbers per pixel.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Width = 0, Height = 0` |  |
+| `std::vector<float> Pixels` |  |
+| `bool IsValid() const` |  |
+
+#### FGrayImage
+
+Numbers of a picture with one channel, for example heights. Pictures with 8 bits are widened.
+
+| Deklaracja | Opis |
+| --- | --- |
+| `uint32_t Width = 0, Height = 0` |  |
+| `std::vector<uint16_t> Values` |  |
+
 **`TextureEngine/TextureChain.hpp`**
 
 | Deklaracja | Opis |
@@ -6559,9 +11343,11 @@ Pixels with 8 bits for red, green, blue and opacity, from the top left.
 | `bool ParseTextureInfo(const void* data, size_t bytes, uint64_t fileBytes, FTextureInfo& info)` | The same for a file in memory. |
 | `bool ReadTextureLevels(const std::string& path, const FTextureInfo& info, uint32_t first, uint32_t count, std::vector<uint8_t>& blocks)` | Read the blocks of some neighbouring levels, from the largest to the smallest one. |
 | `std::vector<uint8_t> HalveImage(const uint8_t* rgba, uint32_t width, uint32_t height)` | Halve an image. Colors are averaged as light and not as sRGB numbers, weighted by their opacity, so dark or invisible pixels do not leave borders. Odd sizes are covered completely. |
-| `std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true)` | Compress an image and all smaller sizes of it. *firstLevel*: Blocks of level 0, if they exist already. They are used without a change. *parallel*: False in background tasks. Returns: Contents of a version 2 file, empty on failure. |
+| `std::vector<uint8_t> BuildTextureFile(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* firstLevel = nullptr, bool parallel = true, ETextureUse use = ETextureUse::Color)` | Compress an image and all smaller sizes of it. *firstLevel*: Blocks of level 0, if they exist already. They are used without a change. *parallel*: False in background tasks. Returns: Contents of a version 2 file, empty on failure. |
+| `std::vector<uint8_t> BuildLightFile(const float* rgb, uint32_t width, uint32_t height, bool parallel = true)` | The same for light: three floating point numbers per pixel. |
 | `std::vector<uint8_t> CompleteTextureFile(const void* data, size_t bytes, bool parallel = true)` | Create the missing levels of a version 1 file. The result has the format of BuildTextureFile. |
 | `bool AddTextureFile(BPP::FPackageWriter& package, const std::string& name, const void* data, size_t bytes)` | Add the levels of a version 2 file, made by BuildTextureFile or CompleteTextureFile, to a package. |
+| `bool UnpackLight(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<float>& rgb)` | Unpack BC6H blocks to three numbers per pixel. Only blocks of BuildLightFile. |
 | `bool UnpackTexture(const uint8_t* blocks, uint32_t width, uint32_t height, std::vector<uint8_t>& rgba)` | Unpack BC7 blocks to RGBA pixels. |
 
 #### FTextureLevel
@@ -6583,6 +11369,8 @@ Description of a texture in a package or in an old .bc7 file. Packages have vers
 | `uint32_t Width = 0, Height = 0` |  |
 | `uint32_t Version = 0` |  |
 | `bool bTranslucent = false` | Some pixels are not opaque. Unknown in version 1, where it is true. |
+| `bool bNumbers = false` | Made from numbers such as normals, so smaller levels are averaged as they are. |
+| `bool bLight = false` | Light without an upper limit in BC6H blocks, for example the surroundings of a scene. |
 | `std::vector<FTextureLevel> Levels` |  |
 | `bool IsComplete() const` |  |
 

@@ -8,8 +8,14 @@
 #include "Core/Systems/SpatialGrid.hpp"
 #include "Core/Systems/Profiler.hpp"
 #include "Core/Systems/TaskGraph.hpp"
+#include "Core/MessageBus.hpp"
+#include "Core/ProjectBackup.hpp"
+#include "Core/Systems/Config.hpp"
+#include "Core/Systems/Serialization.hpp"
+#include "Core/Systems/VirtualFiles.hpp"
 #include "Core/Systems/Timers.hpp"
 #include <atomic>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <numeric>
@@ -80,6 +86,173 @@ void Tasks() {
     CHECK(FTaskGraph::Threads() == 0);
     FTaskGraph::Run("Again", [] {}).Wait();
     FTaskGraph::Shutdown();
+}
+void MoreTasks() {
+    // One thread at a time decides the order, so the threads are kept busy first.
+    std::atomic<bool> hold{true}, rest{true};
+    std::vector<FTask> blockers;
+    for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency() / 2); ++i) blockers.push_back(FTaskGraph::Run("Hold", [&, i] { while (i ? rest : hold) std::this_thread::yield(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::mutex guard;
+    std::string order;
+    std::vector<FTask> tasks;
+    for (const auto& [name, priority] : {std::pair<char, ETaskPriority>{'l', ETaskPriority::Low}, {'n', ETaskPriority::Normal}, {'h', ETaskPriority::High}}) for (int i = 0; i < 3; ++i) tasks.push_back(FTaskGraph::Run("Ordered", [&, c = name] { std::lock_guard<std::mutex> lock(guard); order += c; }, std::vector<FTask>{}, priority));
+    const auto late = FTaskGraph::Run("Late", [&] { order += 'x'; }, std::vector<FTask>{}, ETaskPriority::Low);
+    const auto next = FTaskGraph::Run("Next", [&] { order += 'y'; }, {late});
+    CHECK(late.Cancel() && late.IsCancelled());
+    hold = false;
+    // Only looking: a thread that waits would help, and then two of them decide the order.
+    while (!std::all_of(tasks.begin(), tasks.end(), [](const auto& t) { return t.IsDone(); })) std::this_thread::yield();
+    rest = false;
+    FTaskGraph::WaitAll(tasks);
+    bool cancelled = false;
+    try { next.Wait(); } catch (const FTaskCancelled&) { cancelled = true; }
+    // One of eight comes from the other end, so only the average counts.
+    const auto middle = [&](char c) { size_t sum = 0; for (size_t i = 0; i < order.size(); ++i) if (order[i] == c) sum += i; return sum; };
+    CHECK(cancelled && order.size() == 9 && middle('h') < middle('n') && middle('n') <= middle('l'));
+    const auto value = FTaskGraph::Async<std::vector<int>>("Value", [] { return std::vector<int>{1, 2, 3}; });
+    auto sum = FTaskGraph::Async<int>("Sum", [value] { int s = 0; for (const int v : value.Get()) s += v; return s; }, {value});
+    CHECK(sum.Get() == 6 && sum.IsReady() && !sum.Cancel());
+    FTaskGraph::Shutdown();
+}
+void Allocators() {
+    FStackAllocator stack(1024);
+    auto* first = stack.NewArray<int>(10);
+    size_t inner = 0;
+    { FStackAllocator::Scope level(stack); CHECK(stack.NewArray<double>(20) && !stack.NewArray<char>(1000)); inner = stack.Used(); }
+    CHECK(first && inner > stack.Used() && stack.Used() == 40 && stack.Peak() == inner);
+    TFrameAllocator<2> frames;
+    int* old = frames.Get().New<int>(7);
+    frames.Next();
+    frames.Get().New<int>(8);
+    CHECK(*old == 7 && &frames.Before(1) != &frames.Get());
+    TReusePool<std::vector<int>> pool([](std::vector<int>& v) { v.clear(); });
+    const int* place = nullptr;
+    { auto v = pool.Take(); v->assign(100, 1); place = v->data(); }
+    { auto v = pool.Take(); CHECK(v->empty() && v->capacity() >= 100 && v->data() == place && pool.NumFree() == 0); }
+    std::shared_ptr<int> left;
+    { TReusePool<int> shortLived; left = shortLived.Take(); }
+    left.reset();
+}
+void Saving() {
+    FBinaryWriter out;
+    auto json = FJson::Object();
+    json.Set("Name", "Ala"); json.Set("List", FJson::Array()); json.Set("Half", .5);
+    out.Begin("PLAYER", 2);
+    out << std::string("Zo\xC5\xBC") << 42 << std::vector<float>{1, 2.5f} << std::map<std::string, int>{{"gold", 7}} << json << true;
+    out.End();
+    out.Begin("UNKNOWN", 9); out << 1 << 2; out.End();
+    out.Begin("LAST", 1); out << 5; out.End();
+    const auto text = out.Text();
+    FBinaryReader in(text);
+    std::string name; int number = 0; std::vector<float> list; std::map<std::string, int> map; FJson read;
+    CHECK(in.Begin("LAST") == 0 && in.Begin("PLAYER") == 2);
+    in >> name >> number >> list >> map >> read;
+    in.End();   // the last value is unknown to this version
+    CHECK(in.IsValid() && name == "Zo\xC5\xBC" && number == 42 && list.size() == 2 && map["gold"] == 7 && EqualJson(read, json));
+    CHECK(in.Next() == "UNKNOWN");
+    in.Skip();
+    CHECK(in.Begin("LAST") == 1);
+    in >> number;
+    in.End();
+    CHECK(number == 5 && in.AtEnd() && in.IsValid());
+    // Cut off or changed at any place: never a crash, and never more than the data could contain.
+    uint32_t seed = 1;
+    for (int i = 0; i < 4000; ++i) {
+        auto broken = text;
+        seed = seed * 1664525 + 1013904223;
+        if (i % 2) broken.resize(seed % text.size()); else broken[seed % text.size()] = char(seed >> 24);
+        FBinaryReader bad(broken);
+        if (bad.Begin("PLAYER")) { bad >> name >> number >> list >> map >> read; bad.End(); }
+        CHECK(name.size() <= text.size() && list.size() <= text.size());
+    }
+    FMigrations steps;
+    steps.Add(1, [](FJson& s) { s.Set("Gold", s["Money"]); s.Remove("Money"); }).Add(2, [](FJson& s) { s.Set("Gold", s["Gold"].AsNumber() * 10); });
+    auto save = FJson::Object();
+    save.Set("Money", 3);
+    CHECK(steps.Run(save, 3) && save["Gold"].AsNumber() == 30 && !save.Has("Money") && save["Version"].AsNumber() == 3 && !steps.Run(save, 2));
+}
+void Files() {
+    namespace fs = std::filesystem;
+    const std::string root = "build/test-run/files";
+    std::error_code error;
+    fs::remove_all(root, error);
+    fs::create_directories(root + "/Mod/Maps", error);
+    { std::ofstream(root + "/Mod/Maps/One.txt") << "from the folder"; std::ofstream(root + "/Mod/Two.txt") << "two"; }
+    auto& files = FVirtualFiles::Get();
+    files.Mount("/Mods", root + "/Mod");
+    std::string data;
+    CHECK(files.Read("/Mods/Maps/One.txt", data) && data == "from the folder" && files.Exists("/Mods//./Maps/../Two.txt"));
+    CHECK(!files.Read("/Mods/../../secret.txt", data) && !files.Exists("/Mods/C:/Windows/win.ini") && !files.Exists("/Modsx/Two.txt"));
+    files.MountMemory("/Mods", {{"Maps/One.txt", "from memory"}, {"Three.txt", "3"}}, 5);
+    CHECK(files.ReadAsync("/Mods/Maps/One.txt").Get() == "from memory" && files.List("/Mods").size() == 3);
+    std::string problem = FPackFile::Create(root + "/Mod.bpppak", root + "/Mod");
+    CHECK(problem.empty() && files.MountPack("/Packed", root + "/Mod.bpppak") && files.Read("/Packed/Maps/One.txt", data) && data == "from the folder" && files.List("/Packed/Maps").size() == 1);
+    files.Unmount("/Mods", "memory");
+    CHECK(files.Read("/Mods/Maps/One.txt", data) && data == "from the folder");
+    files.WriteAsync("/Mods/New/Four.txt", "four").Wait();
+    CHECK(files.Read("/Mods/New/Four.txt", data) && data == "four" && !files.Write("/Packed/No.txt", "x"));
+    // A damaged pack is refused, and a damaged file inside of it is not given out.
+    std::string pack;
+    { std::ifstream in(root + "/Mod.bpppak", std::ios::binary); pack.assign(std::istreambuf_iterator<char>(in), {}); }
+    int refused = 0;
+    for (size_t i = 0; i < pack.size(); i += 3) {
+        auto broken = pack;
+        broken[i] = char(broken[i] ^ 0x5A);
+        { std::ofstream(root + "/Broken.bpppak", std::ios::binary) << broken; }
+        FPackFile file;
+        refused += !file.Open(root + "/Broken.bpppak") || !file.Read("Maps/One.txt", data) || !file.Read("Two.txt", data);
+    }
+    CHECK(refused == int((pack.size() + 2) / 3));
+    files.Unmount("/Mods"); files.Unmount("/Packed");
+    FTaskGraph::Shutdown();
+}
+void Settings() {
+    auto& config = FConfig::File("TestValues");
+    std::string changed;
+    config.OnChanged = [&](const std::string& path) { changed = path; };
+    CHECK(config.Get("Enemies/Count", 5) == 5 && config.Get("Title", "none") == "none");
+    config.Set("Enemies/Count", 8, FConfig::ELayer::Project);
+    config.Set("Enemies/Count", 9);
+    config.Set("Enemies/Names", std::vector<std::string>{"A", "B"});
+    CHECK(changed == "Enemies/Names" && config.Get("Enemies/Count", 5) == 9 && config.Get("Enemies/Names", std::vector<std::string>()).size() == 2);
+    config.Reset("Enemies/Count");
+    CHECK(config.Get("Enemies/Count", 5) == 8);
+    config.Reset("Enemies/Names"); config.Reset("Enemies/Count", FConfig::ELayer::Project);
+    CHECK(config.Get("Enemies/Count", 5) == 5 && config.Find("Enemies").IsNull());
+    FConfig::Forget();
+    int heard = 0;
+    { auto listening = GlobalMessages().Subscribe<int>([&](const int& v) { heard += v; }); GlobalMessages().Queue(3); CHECK(heard == 0); GlobalMessages().Flush(); GlobalMessages().Publish(4); }
+    GlobalMessages().Publish(100);
+    CHECK(heard == 7);
+}
+void Backups() {
+    namespace fs = std::filesystem;
+    const std::string root = "build/test-run/backup/";
+    std::error_code error;
+    fs::remove_all(root, error);
+    fs::create_directories(root + "Content", error); fs::create_directories(root + "Saved", error);
+    const auto write = [&](const char* name, const std::string& text) { std::ofstream(root + name, std::ios::binary) << text; };
+    const auto read = [&](const char* name) { std::ifstream in(root + name, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+    write("Content/A.txt", "first"); write("Content/B.txt", "same"); write("Saved/Game.sav", "not copied"); write("Game.bppproject", "{}");
+    FProjectBackup backup(root);
+    CHECK(backup.Make("One").empty());
+    write("Content/A.txt", "second one"); write("Content/C.txt", "new"); fs::remove(root + "Content/B.txt", error);
+    CHECK(backup.Make("Two").empty());
+    auto copies = backup.List();
+    CHECK(copies.size() == 2 && copies[1].Reason == "One" && copies[1].Files == 3 && copies[0].Files == 3);
+    const auto changes = backup.Compare(copies[1].Name);
+    CHECK(changes.size() == 3 && backup.Compare(copies[0].Name).empty());
+    CHECK(backup.Restore(copies[1].Name).empty() && read("Content/A.txt") == "first" && read("Content/B.txt") == "same" && !fs::exists(root + "Content/C.txt") && read("Saved/Game.sav") == "not copied" && backup.Compare(copies[1].Name).empty());
+    CHECK(backup.Restore(copies[0].Name).empty() && read("Content/A.txt") == "second one" && read("Content/C.txt") == "new");
+    // A damaged store changes nothing.
+    for (fs::recursive_directory_iterator it(root + "Saved/Backups/Files"), end; it != end; ++it) if (it->is_regular_file() && it->file_size() == 5) std::ofstream(it->path(), std::ios::binary) << "wrong";
+    CHECK(!backup.Restore(copies[1].Name).empty() && read("Content/A.txt") == "second one");
+    // Only the newest copies stay, and what they do not need goes.
+    CHECK(backup.Make("Three", 1).empty() && backup.List().size() == 1);
+    size_t stored = 0;
+    for (fs::recursive_directory_iterator it(root + "Saved/Backups/Files"), end; it != end; ++it) stored += it->is_regular_file();
+    CHECK(stored == 3);
 }
 void Timers() {
     FTimerManager timers;
@@ -336,6 +509,12 @@ int main() {
     std::filesystem::create_directories("build");
     Memory();
     Tasks();
+    MoreTasks();
+    Allocators();
+    Saving();
+    Files();
+    Settings();
+    Backups();
     Timers();
     Console();
     Profiler();

@@ -28,8 +28,8 @@ Object Ball(int rings, int segments, float waves, glm::vec3 position) {
     }
     for (int y = 0; y < rings; ++y) for (int x = 0; x < segments; ++x) {
         const int a = y * (segments + 1) + x, b = a + segments + 1;
-        if (y) for (const int i : {a, a + 1, b}) o.indices.push_back(uint16_t(i));
-        if (y + 1 < rings) for (const int i : {a + 1, b + 1, b}) o.indices.push_back(uint16_t(i));
+        if (y) for (const int i : {a, a + 1, b}) o.indices.push_back(uint32_t(i));
+        if (y + 1 < rings) for (const int i : {a + 1, b + 1, b}) o.indices.push_back(uint32_t(i));
     }
     o.data.position = position;
     o.data.radius = .56f;
@@ -99,6 +99,23 @@ void Bench(FRenderLoop& loop) {
         Report("walls behind each other, 8 lights", loop);
         loop.lights = 0;
     }
+}
+/** The same scene with other settings in turns, so a changing clock of the card hits all of them. */
+void Cost(FRenderLoop& loop) {
+    auto field = Field(32, 64, 1.2f);
+    loop.Rebuild(field);
+    loop.camera.target = {0, 0, -2}; loop.camera.yaw = 0; loop.camera.pitch = .35f; loop.camera.distance = 6;
+    const char* settings[]{"r.HDR 0; r.MSAA 8", "r.HDR 1; r.MSAA 8", "r.HDR 2; r.MSAA 8", "r.HDR 2; r.MSAA 4", "r.HDR 2; r.MSAA 1; r.FXAA 1", "r.TAA 1", "r.TAA 1; r.RenderScale 0.6"};
+    double best[std::size(settings)];
+    std::fill(std::begin(best), std::end(best), 1e9);
+    for (int round = 0; round < 6; ++round) for (size_t i = 0; i < std::size(settings); ++i) {
+        FConsole::Get().Execute("r.TAA 0; r.RenderScale 1");
+        FConsole::Get().Execute(settings[i]);
+        loop.Run(150);
+        best[i] = std::min(best[i], loop.engine.gpuProfiler.Total());
+    }
+    for (size_t i = 0; i < std::size(settings); ++i) std::cout << "  " << std::left << std::setw(34) << settings[i] << std::fixed << std::setprecision(3) << best[i] << " ms\n";
+    FConsole::Get().Execute("r.TAA 0; r.RenderScale 1; r.MSAA 8");
 }
 /** Share of pixels that differ visibly, and the average difference of all of them. */
 struct FDifference { double share = 0, average = 0; };
@@ -665,6 +682,47 @@ void Light(FRenderLoop& loop) {
     loop.lights = 0;
     loop.lodPixels = 1;
 }
+/** More than 65536 vertices in one mesh. The same surface in small pieces has to look the same. */
+void LargeMeshes(FRenderLoop& loop) {
+    constexpr int Side = 400, Piece = 100;
+    const auto place = [](int x, int y) { const float u = float(x) / Side, v = float(y) / Side; return glm::vec3((u - .5f) * 6, std::sin(u * 25) * std::cos(v * 20) * .15f, (v - .5f) * 6); };
+    const auto patch = [&](int left, int top, int count) {
+        Object o;
+        for (int y = 0; y <= count; ++y) for (int x = 0; x <= count; ++x) {
+            const int px = left + x, py = top + y;
+            o.vertices.push_back({place(px, py), Pack(glm::normalize(glm::cross(place(px, py + 1) - place(px, py - 1), place(px + 1, py) - place(px - 1, py)))), PackHalf2x16Bits({px * .05f, py * .05f})});
+        }
+        const uint32_t row = uint32_t(count) + 1;
+        for (uint32_t y = 0; y + 1 < row; ++y) for (uint32_t x = 0; x + 1 < row; ++x) { const uint32_t a = y * row + x; for (const uint32_t i : {a, a + row, a + 1, a + 1, a + row, a + row + 1}) o.indices.push_back(i); }
+        o.data.radius = 4.5f;
+        return o;
+    };
+    std::vector<Object> small{Box({0, 1.2f, 0}, glm::vec3(1))}, large = small;
+    for (int y = 0; y < Side; y += Piece) for (int x = 0; x < Side; x += Piece) small.push_back(patch(x, y, Piece));
+    large.push_back(patch(0, 0, Side));
+    CHECK(large[1].vertices.size() == 160801);
+    loop.look.sunDirection = {.5f, 1, .3f, 1};
+    loop.camera.target = {0, .3f, 0}; loop.camera.yaw = .5f; loop.camera.pitch = .5f; loop.camera.distance = 7;
+    for (const char* occlusion : {"r.Occlusion 0", "r.Occlusion 2"}) for (const float pixels : {0.f, 1.f}) {
+        Set(occlusion);
+        loop.lodPixels = pixels;
+        loop.Rebuild(small);
+        loop.Run(8);
+        const auto expected = loop.Picture();
+        CHECK(!loop.engine.objbuffers.wideIndices);
+        loop.Rebuild(large);
+        loop.Run(8);
+        CHECK(loop.engine.objbuffers.wideIndices);
+        const auto difference = Compare(expected, loop.Picture(), 12);
+        std::cout << "  large mesh, " << occlusion << ", error " << pixels << ": " << difference.share * 100 << "% differ, triangles " << loop.engine.sceneStats.triangles << "\n";
+        CHECK(difference.share < .01 && loop.engine.sceneStats.visible == 2);
+        if (pixels > 0) CHECK(loop.engine.sceneStats.triangles < 150000);
+    }
+    Set("r.Occlusion 1");
+    const auto packed = BPP::Mesh::PackIndices(*loop.engine.objbuffers.meshes[1]);
+    const auto& mesh = *loop.engine.objbuffers.meshes[1];
+    CHECK(packed.lods[0].indexCount & WideIndices && !(packed.lods[mesh.lodCount - 1].indexCount & WideIndices));
+}
 void Editing(FRenderLoop& loop) {
     std::vector<Object> objects{Ball(120, 200, .04f, {-.7f, 0, 0}), Ball(120, 200, .04f, {.7f, 0, 0})};
     objects[1].editing = true;
@@ -710,13 +768,15 @@ int main(int argc, char** argv) {
     FRenderLoop loop;
     loop.Start(objects, 1920, 1080);
     std::filesystem::create_directories("build/renderer-test");
-    if (argc > 1 && !std::strcmp(argv[1], "bench")) Bench(loop);
+    if (argc > 1 && !std::strcmp(argv[1], "cost")) Cost(loop);
+    else if (argc > 1 && !std::strcmp(argv[1], "bench")) { if (argc > 2) Set(argv[2]); Bench(loop); }
     else {
         CHECK(loop.engine.renderFinishedSemaphores.size() == loop.engine.swapChainImages.size());
         loop.Run(4);
         loop.Resize();
         CHECK(loop.engine.renderFinishedSemaphores.size() == loop.engine.swapChainImages.size());
         loop.Run(12);
+        if (argc > 1 && !std::strcmp(argv[1], "large")) { LargeMeshes(loop); loop.Stop(); return Finish("Large meshes"); }
         if (argc > 1 && !std::strcmp(argv[1], "edges")) { Edges(loop); loop.Stop(); return Finish("Edges"); }
         if (argc > 1 && !std::strcmp(argv[1], "light")) { Light(loop); loop.Stop(); return Finish("Light"); }
         Edges(loop);
@@ -726,6 +786,7 @@ int main(int argc, char** argv) {
         Occlusion(loop);
         Textures(loop);
         Editing(loop);
+        LargeMeshes(loop);
         CHECK(FConsole::Get().Execute("r.Stats") && FConsole::Get().Execute("r.Textures"));
         for (const auto& line : FConsole::Get().Output()) if (line.find("riangles") != std::string::npos || line.find("textures,") != std::string::npos) std::cout << "  " << line << "\n";
     }

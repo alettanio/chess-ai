@@ -1,0 +1,57 @@
+#version 450
+// Corners and gaps receive less light from the surroundings (GTAO: the free angle is measured in some directions).
+layout(set = 0, binding = 0) uniform sampler2D depthImage;
+layout(set = 0, binding = 1, r16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants {
+    ivec2 size;         // of the result
+    vec2 used;          // part of the depth image
+    vec4 back;          // place = (screen * xy + zw) * distance
+    float radius, pixels, frame, perspective;   // pixels: height of one unit at distance 1
+    ivec2 full;
+} pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+float depthAt(vec2 uv) { return textureLod(depthImage, uv * pc.used, 0.0).r; }
+vec3 placeAt(vec2 uv) { float d = depthAt(uv); return vec3((uv * 2.0 - 1.0) * pc.back.xy + pc.back.zw, -1.0) * vec3(vec2(pc.perspective > 0.5 ? d : 1.0), d); }
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    // Exactly the middle of a pixel of the depth image, so nothing is mixed across edges.
+    vec2 uv = (vec2(at * pc.full / pc.size) + 0.5) / vec2(pc.full), texel = 1.0 / vec2(pc.full);
+    vec3 p = placeAt(uv);
+    if (p.z < -9e4) { imageStore(target, at, vec4(1.0)); return; }
+    vec3 l = p - placeAt(uv - vec2(texel.x, 0)), r = placeAt(uv + vec2(texel.x, 0)) - p, t = p - placeAt(uv - vec2(0, texel.y)), b = placeAt(uv + vec2(0, texel.y)) - p;
+    vec3 n = normalize(cross(abs(l.z) < abs(r.z) ? l : r, abs(t.z) < abs(b.z) ? t : b));
+    vec3 v = pc.perspective > 0.5 ? normalize(-p) : vec3(0, 0, 1);
+    if (dot(n, v) < 0.0) n = -n;
+    float reach = clamp(pc.radius * pc.pixels / (pc.perspective > 0.5 ? -p.z : 1.0), 3.0, float(pc.full.y) * 0.25);
+    float noise = fract(52.9829189 * fract(dot(vec2(at) + pc.frame * 5.588238, vec2(0.06711056, 0.00583715)))), start = fract(noise * 7.13 + 0.37);
+    const int Slices = 3, Steps = 6;
+    float open = 0.0;
+    for (int s = 0; s < Slices; ++s) {
+        float angle = (float(s) + noise) * 3.14159265 / float(Slices);
+        vec2 way = vec2(cos(angle), sin(angle));
+        // The direction on the screen turns downwards, the one in space upwards.
+        vec3 along = normalize(vec3(way * sign(pc.back.xy), 0.0)), flatWay = along - v * dot(along, v), axis = normalize(cross(flatWay, v)), inSlice = n - axis * dot(n, axis);
+        float length2 = length(inSlice), cosine = clamp(dot(inSlice, v) / max(length2, 1e-4), -1.0, 1.0), tilt = sign(dot(flatWay, inSlice)) * acos(cosine);
+        float horizon[2] = float[](-1.0, -1.0);
+        for (int side = 0; side < 2; ++side) {
+            float low = cos(tilt + (side == 0 ? -1.5707963 : 1.5707963));
+            horizon[side] = low;
+            for (int i = 0; i < Steps; ++i) {
+                float k = (float(i) + start) / float(Steps);
+                vec2 q = uv + way * (side == 0 ? -1.0 : 1.0) * max(k * k * reach, 1.0) * texel;
+                if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) break;
+                vec3 d = placeAt(q) - p;
+                float away = length(d), near = clamp(2.0 - 2.0 * away / pc.radius, 0.0, 1.0);
+                horizon[side] = max(horizon[side], mix(low, dot(d / max(away, 1e-5), v), near));
+            }
+        }
+        float left = -acos(clamp(horizon[0], -1.0, 1.0)), right = acos(clamp(horizon[1], -1.0, 1.0));
+        left = tilt + max(left - tilt, -1.5707963);
+        right = tilt + min(right - tilt, 1.5707963);
+        open += length2 * 0.25 * ((cosine + 2.0 * left * sin(tilt) - cos(2.0 * left - tilt)) + (cosine + 2.0 * right * sin(tilt) - cos(2.0 * right - tilt)));
+    }
+    imageStore(target, at, vec4(clamp(open / float(Slices), 0.02, 1.0)));
+}

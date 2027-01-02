@@ -16,5 +16,5 @@ void main() {
         color.a *= fade * fade * (3.0 - 2.0 * fade);
     }
     if (color.a < 0.002) discard;
-    outColor = vec4(display(color.rgb) * color.a, color.a * (1.0 - inGlowHardness.x));
+    outColor = vec4(store(display(color.rgb)) * color.a, color.a * (1.0 - inGlowHardness.x));
 }

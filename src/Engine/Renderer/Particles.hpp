@@ -20,6 +20,8 @@ static_assert(sizeof(FParticle) == 48, "FParticle must match particle.vert");
 /** @brief Draws all particles with one call. The game fills the list in every frame. */
 class BPP_ENGINE FParticleRenderer {
 public:
+    /** Color outputs of the pass, see FSceneTargets::Attachments. */
+    uint32_t attachments = 1;
     /** Drawn in this order, so sort them from far to near when glow is below 1. */
     std::vector<FParticle> particles;
     /** @brief Draw inside of the scene pass with the sets of the scene pipeline. */

@@ -1,0 +1,7 @@
+# Skeletons, clips, blending, state machines and inverse kinematics. Drawing is a part of Engine, see Renderer/Skinning.
+[Animation]
+Type = SharedLibrary
+Sources = *.cpp
+Depends = Engine, TextureEngine, Slate, PWidget, Core
+Defines = BPP_ANIMATION_EXPORTS
+OptimizeAlways = true

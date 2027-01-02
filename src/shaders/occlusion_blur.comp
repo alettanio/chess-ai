@@ -1,0 +1,22 @@
+#version 450
+// Removes the grain of ambient_occlusion.comp and keeps edges.
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1) uniform sampler2D depthImage;
+layout(set = 0, binding = 2, r16f) uniform writeonly image2D target;
+layout(push_constant) uniform Constants { ivec2 size, full; } pc;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+float depthAt(ivec2 at) { return texelFetch(depthImage, at * pc.full / pc.size, 0).r; }
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.size))) return;
+    float middle = depthAt(at), sum = 0.0, total = 0.0;
+    float slopeX = min(abs(depthAt(min(at + ivec2(1, 0), pc.size - 1)) - middle), abs(depthAt(max(at - ivec2(1, 0), ivec2(0))) - middle)), slopeY = min(abs(depthAt(min(at + ivec2(0, 1), pc.size - 1)) - middle), abs(depthAt(max(at - ivec2(0, 1), ivec2(0))) - middle));
+    for (int y = -3; y <= 3; ++y) for (int x = -3; x <= 3; ++x) {
+        ivec2 q = clamp(at + ivec2(x, y), ivec2(0), pc.size - 1);
+        float w = exp(-float(x * x + y * y) * 0.12) * exp(-max(abs(depthAt(q) - middle) - (abs(float(x)) * slopeX + abs(float(y)) * slopeY) * 1.5, 0.0) / (0.01 * middle + 0.002));
+        sum += texelFetch(source, q, 0).r * w;
+        total += w;
+    }
+    imageStore(target, at, vec4(sum / total));
+}

@@ -16,4 +16,13 @@ public:
     virtual void OnAreaResized(FVector2D) {}
     /** @brief Someone asked for this editor, for example to type a command. */
     virtual void Focus() {}
+    /** @brief Call it in NativeTick after widgets were added or removed. */
+    void RebuildPage() {
+        // The page on top owns the list of everything that is painted.
+        for (const auto* layer : BPP::Viewport::Get().Draw().slateLayers) for (const auto& node : layer->nodes) if (node.Source == this) {
+            if (auto* page = layer->roots.empty() ? nullptr : dynamic_cast<BPP::UserWidget*>(layer->nodes[layer->roots[0]].Source)) page->RebuildTree();
+            Studio().dirty = true;
+            return;
+        }
+    }
 };

@@ -31,6 +31,9 @@ public:
 
     void NativeTick(float seconds) override;
     void OnRefresh() override;
+    bool OnDragOver(const BPP::FDragDropOperation&, const BPP::FPointerEvent&) override;
+    void OnDragLeave() override;
+    bool OnDrop(const BPP::FDragDropOperation&, const BPP::FPointerEvent&) override;
     void OnAreaResized(FVector2D size) override;
     /** The right button opens the menu of the folder. Tiles have a menu of their own. */
     BPP::FReply OnMouseButtonDown(const BPP::FPointerEvent& event) override;

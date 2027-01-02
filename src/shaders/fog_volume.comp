@@ -1,0 +1,56 @@
+#version 460
+// Fog in boxes of the view. Lamps and the sun shine into it, and shadows leave dark rays.
+#include "scene.glsl"
+#include "lighting.glsl"
+layout(set = 2, binding = 0, rgba16f) uniform writeonly image3D target;
+layout(local_size_x = 8, local_size_y = 8) in;
+
+/** How much light goes on in this direction. g near 1 shines mostly forwards. */
+float phase(float c, float g) { return (1.0 - g * g) / (12.5663706 * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5)); }
+void main() {
+    ivec3 size = imageSize(target);
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, size.xy))) return;
+    vec2 screen = (vec2(at) + 0.5) / vec2(size.xy) * 2.0 - 1.0;
+    mat4 back = inverse(ubo.camera);
+    vec4 a = back * vec4(screen, 0.0, 1.0), b = back * vec4(screen, 1.0, 1.0);
+    vec3 from = a.xyz / a.w, way = normalize(b.xyz / b.w - from), forward = -vec3(ubo.view[0].z, ubo.view[1].z, ubo.view[2].z);
+    if (ubo.eye.w > 0.5) from = ubo.eye.xyz;
+    float straight = max(dot(way, forward), 0.05), noise = noiseAt(vec2(at)), g = ubo.volumetric.z, passed = 1.0, before = 0.0;
+    vec3 sum = vec3(0.0), tint = ubo.fogShape.z > 0.5 ? ubo.skyHorizon.rgb : ubo.fogColor.rgb;
+    vec3 toSun = normalize(ubo.sunDirection.xyz), sun = ubo.sunColor.rgb * ubo.sunDirection.w;
+    bool shines = sunShines();
+    for (int z = 0; z < size.z; ++z) {
+        float end = float(z + 1) / float(size.z), depth = end * end * ubo.volumetric.y, thick = (depth - before) / straight;
+        vec3 world = from + way * mix(before, depth, noise) / straight;
+        before = depth;
+        float density = ubo.fogColor.w * (ubo.fogShape.y > 0.0 ? exp(-max(world.y - ubo.fogShape.x, 0.0) * ubo.fogShape.y) : 1.0);
+        vec3 light = tint * 0.35;
+        if (shines) {
+            float visible = 1.0;
+            int cascades = int(ubo.shadowInfo.x), cascade = 0;
+            while (cascade < cascades && depth > ubo.shadowEnd[cascade]) ++cascade;
+            if (cascade < cascades) { vec3 p = (ubo.shadowMatrix[cascade] * vec4(world, 1.0)).xyz; visible = texture(shadowMap, vec4(p.xy * 0.5 + 0.5, float(cascade), p.z)); }
+            light += sun * visible * phase(dot(way, toSun), g) * 6.0;
+        }
+        for (int i = 0; i < int(ubo.clusterInfo.w); ++i) {
+            Light lamp = lights[i];
+            if (lamp.extra.z <= 0.0) continue;
+            vec3 toLamp, power = lampPower(lamp, world, toLamp);
+            if (power.r + power.g + power.b <= 0.0) continue;
+            float visible = 1.0;
+            int view = int(lamp.more.z);
+            if (view >= 0) {
+                if (lamp.color.w < 0.5) view += faceOf(-toLamp);
+                vec4 p = lampViews[view].matrix * vec4(world, 1.0);
+                vec2 uv = p.xy / p.w * 0.5 + 0.5;
+                if (lampViews[view].rect.z > 0.0 && p.w > 0.0 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) visible = texture(lampShadowMap, vec3(lampViews[view].rect.xy + uv * lampViews[view].rect.z, p.z / p.w));
+            }
+            light += power * visible * lamp.extra.z * phase(dot(way, normalize(toLamp)), g) * 6.0;
+        }
+        float kept = exp(-density * thick);
+        sum += passed * (1.0 - kept) * light;
+        passed *= kept;
+        imageStore(target, ivec3(at, z), vec4(sum, passed));
+    }
+}

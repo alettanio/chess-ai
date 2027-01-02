@@ -83,14 +83,14 @@ protected:
         Lod.transition = ELodTransition::Smooth;
         if (OwnMethod) {
             // All vertices inside of one cell of a grid become one in their middle.
-            BPP::Mesh::SetLodBuilder("Cells", [](const std::vector<Vertex>& Vertices, const std::vector<uint16_t>& Indices, size_t TargetCount) {
+            BPP::Mesh::SetLodBuilder("Cells", [](const std::vector<Vertex>& Vertices, const std::vector<uint32_t>& Indices, size_t TargetCount) {
                 BPP::Mesh::FSimpleMesh Mesh;
                 const float Size = 2.5f / std::sqrt(float(TargetCount));
-                std::map<std::array<int, 3>, uint16_t> Cells;
+                std::map<std::array<int, 3>, uint32_t> Cells;
                 std::vector<float> Count;
                 for (const auto& V : Vertices) {
                     const auto C = glm::ivec3(glm::floor(V.pos / Size));
-                    const auto [Cell, bNew] = Cells.try_emplace({C.x, C.y, C.z}, uint16_t(Mesh.vertices.size()));
+                    const auto [Cell, bNew] = Cells.try_emplace({C.x, C.y, C.z}, uint32_t(Mesh.vertices.size()));
                     if (bNew) { Mesh.vertices.push_back(V); Count.push_back(1); }
                     else { Mesh.vertices[Cell->second].pos += V.pos; ++Count[Cell->second]; }
                     Mesh.parents.push_back(Cell->second);
@@ -98,7 +98,7 @@ protected:
                 for (size_t i = 0; i < Count.size(); ++i) Mesh.vertices[i].pos /= Count[i];
                 for (size_t t = 0; t < Indices.size(); t += 3) {
                     const auto A = Mesh.parents[Indices[t]], B = Mesh.parents[Indices[t + 1]], C = Mesh.parents[Indices[t + 2]];
-                    if (A != B && B != C && C != A) for (const auto I : {A, B, C}) Mesh.indices.push_back(uint16_t(I));
+                    if (A != B && B != C && C != A) for (const auto I : {A, B, C}) Mesh.indices.push_back(uint32_t(I));
                 }
                 return Mesh;
             });

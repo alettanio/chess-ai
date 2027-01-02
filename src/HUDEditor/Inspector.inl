@@ -109,7 +109,7 @@ struct Inspector {
             auto swatch = value;
             swatch.A = 1;
             b.UiButton({left, y, 26, rowHeight}, "", swatch, z + 2, [key, expanded] { GEditor.CommitInlineEdit(); GEditor.expandedColor = expanded ? "" : key; GEditor.hudDirty = true; }, 11, false, expanded ? &active : &line);
-            const auto text = GEditor.colorFormat == ColorFormatMode::Hex ? BPP::FormatColor(value) : ColorNumbers(value);
+            const auto text = GEditor.colorFormat == ColorFormatMode::Hex ? HexText(value) : ColorNumbers(value);
             EditField({left + 29, y, width - LabelWidth() - 29, rowHeight}, key, text, false, [set, common, value](const std::string& typed) {
                 auto color = value;
                 if (GEditor.ParseColorText(typed, color)) Apply(common, [&](EditorNode& n) { set(n, color); });
@@ -145,6 +145,13 @@ struct Inspector {
         }, 11, false, &line);
         y += 28;
     }
+    static std::string HexText(const BPP::FLinearColor& c) {
+        char text[16];
+        const auto byte = [](float v) { return int(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+        if (byte(c.A) == 255) std::snprintf(text, sizeof text, "#%02X%02X%02X", byte(c.R), byte(c.G), byte(c.B));
+        else std::snprintf(text, sizeof text, "#%02X%02X%02X%02X", byte(c.R), byte(c.G), byte(c.B), byte(c.A));
+        return text;
+    }
     static std::string ColorNumbers(const BPP::FLinearColor& c) {
         const bool bytes = GEditor.colorFormat != ColorFormatMode::RgbaFloat;
         std::string text;
@@ -178,6 +185,8 @@ struct Inspector {
     void Appearance();
     void Content();
     void ClassProperties();
+    void InstanceProperties();
+    void PropertyRow(const BPP::FWidgetProperty& p,const BppValue& value,const std::string& name,const std::string& ref={});
     void Events();
     void Build();
 };
@@ -187,7 +196,7 @@ void Inspector::Identity() {
     if (Visible(18)) b.Label({x, y + 1, width, 18}, "ID: " + std::to_string(id) + "  (" + WidgetTypeName(node.type) + ")", 11.0f, UiCol(164, 184, 212), z + 2);
     y += 20;
     if (GEditor.selection.size() > 1) Note(std::to_string(GEditor.selection.size()) + " widgets: changes apply to all");
-    if (GEditor.propFilter.empty()) {
+    if (GEditor.propFilter.empty() || EditorState::Matches("Is Variable",GEditor.propFilter)) {
         if (Visible()) {
             Caption("Name");
             const bool editing = GEditor.activeEditKey == "nodeName";
@@ -200,11 +209,11 @@ void Inspector::Identity() {
             const bool bound = GEditor.IsBoundName(node), variable = bound || node.data.bIsVariable;
             if (Visible()) {
                 Caption("Is Variable");
-                b.UiButton({x + LabelWidth(), y, width - LabelWidth(), rowHeight}, bound ? "Yes, bound by the C++ class" : variable ? "Yes, C++ can find it by name" : "No, name only for the editor", variable ? UiCol(32, 90, 96) : control, z + 2, [] {
+                b.UiButton({x + LabelWidth(), y, width - LabelWidth(), rowHeight}, bound ? "Bound in C++" : variable ? "On   /   Exposed" : "Off   /   Private", variable ? UiCol(32, 90, 96) : control, z + 2, [] {
                     GEditor.CommitInlineEdit();
                     const auto* first = GEditor.FindNode(GEditor.selectedNodeId);
                     const bool next = first && !first->data.bIsVariable;
-                    for (const auto selected : GEditor.selection) if (auto* n = GEditor.FindNode(selected)) n->data.bIsVariable = next;
+                    for (const auto selected : GEditor.selection) if (auto* n = GEditor.FindNode(selected); n && !GEditor.IsBoundName(*n)) GEditor.Expose(*n,next);
                     GEditor.Track();
                     GEditor.hudDirty = true;
                 }, 11, false, &line);
@@ -421,6 +430,98 @@ void Inspector::Content() {
         default: break;
     }
 }
+void Inspector::PropertyRow(const BPP::FWidgetProperty& p,const BppValue& value,const std::string& name,const std::string& ref){
+    using namespace BPP;
+    using K=EWidgetPropertyKind;
+    const auto key="prop:"+name;
+    auto set=[name,ref](EditorNode& n,BppValue v){
+        if(ref.empty() || BPP::HudClassRef(n.data)==ref)GEditor.SetProperty(n,name,std::move(v));
+    };
+    auto asText = [set](EditorNode& n, const std::string& v) { set(n, BppValue(v)); };
+    switch (p.Kind) {
+        case K::Bool: Toggle(p.Name, value.AsBool(), [set](EditorNode& n, bool v) { set(n, BppValue(v)); }); break;
+        case K::Int: case K::Float:
+            Number(p.Name, key, float(value.AsFloat()), p.Step, [set, low = p.Min, high = p.Max, whole = p.Kind == K::Int](EditorNode& n, float v) {
+                if (low < high) v = std::clamp(v, low, high);
+                set(n, whole ? BppValue(int64_t(std::llround(v))) : BppValue(v));
+            }, false, p.Kind == K::Int ? 0 : 3);
+            break;
+        case K::Enum: Choice(p.Name, p.Options, int(value.AsInt()), [set](EditorNode& n, int v) { set(n, BppValue(v)); }); break;
+        case K::Color: {
+            FLinearColor color;
+            ParseColor(value.AsString(), color);
+            Color(p.Name == "BrushColor" ? "Fill color" : p.Name, key, color, [set, name](EditorNode& n, const FLinearColor& c) { set(n, BppValue(FormatColor(c))); GEditor.ShowColor(n, name); });
+            break;
+        }
+        case K::List: case K::Text: {
+            // One line shows all entries. A new line is written as \n.
+            std::string shown;
+            for (const char c : value.AsString()) shown += c == '\n' ? "\\n" : std::string(1, c);
+            Text(p.Name, key, shown, [set](EditorNode& n, const std::string& v) {
+                std::string text;
+                for (size_t i = 0; i < v.size(); ++i) if (v[i] == '\\' && i + 1 < v.size() && v[i + 1] == 'n') { text += '\n'; ++i; } else text += v[i];
+                set(n, BppValue(text));
+            });
+            if (p.Kind == K::List) Note("Separate items with \\n");
+            break;
+        }
+        default:
+            Text(p.Name, key, value.AsString(), asText);
+            if (ref.empty() && p.Name == "Icon") Wide("Choose icon...", control, [] { GEditor.CommitInlineEdit(); GEditor.PickIcon(); });
+            break;
+    }
+}
+
+void Inspector::InstanceProperties(){
+    const auto ref=BPP::HudClassRef(node.data);
+    if(ref.empty())return;
+    auto it=GEditor.treeNodes.find(node.id);
+    auto* user=it==GEditor.treeNodes.end()?nullptr:dynamic_cast<BPP::UserWidget*>(it->second);
+    if(!user)return;
+    const auto index=GEditor.FindPage(ref);
+    if(index==UINT32_MAX){Section("Missing class");Note(ref);return;}
+    if(Section("UserWidget  /  "+ref)){
+        Wide("Edit "+ref,UiCol(27,95,104),[index]{GEditor.SwitchPage(index);});
+        Note("Changes apply to this instance.");
+    }
+    int variables=0;
+    for(size_t i=0;i<user->Content.widgetIds.size();++i){
+        const auto id=user->Content.widgetIds[i];
+        auto* source=GEditor.FindNode(id);
+        if(!source || source->name.empty() || (!source->data.bIsVariable && !GEditor.IsBoundName(*source)))continue;
+        ++variables;
+        const auto prefix=BPP::HudOverridePrefix(id);
+        const auto changed=std::any_of(node.data.Props.begin(),node.data.Props.end(),[&](const auto& pair){return pair.first.rfind(prefix,0)==0;});
+        const auto title=source->name+"   /   "+WidgetTypeName(source->type);
+        if(!Section(title,variables==1 || changed))continue;
+        if(changed)Wide("Reset to class defaults",UiCol(45,76,88),[prefix,ref]{
+            Apply(false,[&](EditorNode& n){
+                if(BPP::HudClassRef(n.data)!=ref)return;
+                auto& props=n.data.Props;
+                props.erase(std::remove_if(props.begin(),props.end(),[&](const auto& p){return p.first.rfind(prefix,0)==0;}),props.end());
+            });
+        });
+        auto& target=*user->Content.allWidgets[i];
+        if(const auto* info=BPP::ClassOfWidget(target)){
+            // Of a border, its colors are what an instance usually changes.
+            auto primary=[border=info->Name=="Border"](const auto& p){
+                return (border && p.Category=="Appearance") || p.Name=="Text" || p.Name=="Value" || p.Name=="Percent" || p.Name=="Icon" || p.Name=="HintText" || p.Name=="Items";
+            };
+            for(const auto* fields:{&info->FixedProperties,&info->Properties})
+                for(const auto& p:*fields)if(primary(p))PropertyRow(p,p.Get(target),prefix+p.Name,ref);
+            if(!Section("   "+source->name+" details",false))continue;
+            for(const auto* fields:{&info->FixedProperties,&info->Properties})
+                for(const auto& p:*fields)if(!primary(p))PropertyRow(p,p.Get(target),prefix+p.Name,ref);
+        }
+        Toggle("Enabled",target.bIsEnabled,[prefix,ref](EditorNode& n,bool value){
+            if(BPP::HudClassRef(n.data)==ref)GEditor.SetProperty(n,prefix+"Enabled",BppValue(value));
+        });
+        Number("Opacity",prefix+"Opacity",target.RenderOpacity,.05f,[prefix,ref](EditorNode& n,float v){
+            if(BPP::HudClassRef(n.data)==ref)GEditor.SetProperty(n,prefix+"Opacity",BppValue(std::clamp(v,0.f,1.f)));
+        });
+    }
+    if(!variables)Note("Enable Is Variable in the source widget.");
+}
 void Inspector::ClassProperties() {
     using namespace BPP;
     using K = EWidgetPropertyKind;
@@ -433,43 +534,7 @@ void Inspector::ClassProperties() {
         Section(info->Name + ": " + category);
         for (const auto& p : info->Properties) {
             if (p.Category != category) continue;
-            // The live widget holds file values and defaults alike.
-            const auto value = p.Get(*live->second);
-            const auto key = "prop:" + p.Name;
-            auto set = [name = p.Name](EditorNode& n, BppValue v) { GEditor.SetProperty(n, name, std::move(v)); };
-            auto asText = [set](EditorNode& n, const std::string& v) { set(n, BppValue(v)); };
-            switch (p.Kind) {
-                case K::Bool: Toggle(p.Name, value.AsBool(), [set](EditorNode& n, bool v) { set(n, BppValue(v)); }); break;
-                case K::Int: case K::Float:
-                    Number(p.Name, key, float(value.AsFloat()), p.Step, [set, low = p.Min, high = p.Max, whole = p.Kind == K::Int](EditorNode& n, float v) {
-                        if (low < high) v = std::clamp(v, low, high);
-                        set(n, whole ? BppValue(int64_t(std::llround(v))) : BppValue(v));
-                    }, false, p.Kind == K::Int ? 0 : 3);
-                    break;
-                case K::Enum: Choice(p.Name, p.Options, int(value.AsInt()), [set](EditorNode& n, int v) { set(n, BppValue(v)); }); break;
-                case K::Color: {
-                    FLinearColor color;
-                    ParseColor(value.AsString(), color);
-                    Color(p.Name, key, color, [set](EditorNode& n, const FLinearColor& c) { set(n, BppValue(FormatColor(c))); });
-                    break;
-                }
-                case K::List: case K::Text: {
-                    // One line shows all entries. A new line is written as \n.
-                    std::string shown;
-                    for (const char c : value.AsString()) shown += c == '\n' ? "\\n" : std::string(1, c);
-                    Text(p.Name, key, shown, [set](EditorNode& n, const std::string& v) {
-                        std::string text;
-                        for (size_t i = 0; i < v.size(); ++i) if (v[i] == '\\' && i + 1 < v.size() && v[i + 1] == 'n') { text += '\n'; ++i; } else text += v[i];
-                        set(n, BppValue(text));
-                    });
-                    if (p.Kind == K::List) Note("Separate items with \\n");
-                    break;
-                }
-                default:
-                    Text(p.Name, key, value.AsString(), asText);
-                    if (p.Name == "Icon") Wide("Choose icon...", control, [] { GEditor.CommitInlineEdit(); GEditor.PickIcon(); });
-                    break;
-            }
+            PropertyRow(p,p.Get(*live->second),p.Name);
         }
         if (GEditor.propFilter.empty() && open) {
             bool changed = false;
@@ -538,6 +603,7 @@ void Inspector::Events() {
 }
 void Inspector::Build() {
     Identity();
+    InstanceProperties();
     Slot();
     CanvasLayout();
     Content();

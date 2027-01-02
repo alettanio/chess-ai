@@ -96,7 +96,7 @@ struct FModifiedShape {
 struct FBaseShape {
     EditMesh mesh;
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
 };
 
 /** Results of the last calculation. Modifiers in front of the first changed one do not run again. */

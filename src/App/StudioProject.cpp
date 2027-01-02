@@ -4,6 +4,7 @@
 #include "App/UI/ProjectWindows.hpp"
 #include "Core/Systems/Console.hpp"
 #include "Engine/Assets/Assets.hpp"
+#include "Engine/Hud/ProjectHud.hpp"
 #include <shellapi.h>
 namespace fs = std::filesystem;
 using namespace BPP::SceneEditor;
@@ -34,11 +35,28 @@ void StudioUI::ShowProjectFolder() {
     ShellExecuteW(engine.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOW);
 }
 void StudioUI::OpenHudEditor() { EditPage({}); }
-void StudioUI::EditPage(const fs::path& file) {
+void StudioUI::EditPage(const fs::path& file, const std::string& className) {
     Begin();
+    if (!className.empty() && BPP::IsProjectHud(file.u8string())) {
+        const auto title=L"BPP HUD Editor - "+fs::u8path(BPP::ProjectHudFile()).wstring();
+        if (HWND window=FindWindowW(nullptr,title.c_str())) {
+            BPP::FHudDocument doc;
+            if (BPP::LoadHudDocument(file.u8string(),doc)==BPP::HResult::SUCES) {
+                for (size_t i=0;i<doc.Classes.size();++i) if(doc.Classes[i].ClassName==className &&
+                    SetPropW(window,L"BPP.RequestHudPage",reinterpret_cast<HANDLE>(i+1))) {
+                    if (IsIconic(window)) ShowWindowAsync(window,SW_RESTORE);
+                    SetForegroundWindow(window);
+                    return;
+                }
+            }
+            Notify("Cannot switch HUD tab",ENotification::Error);
+            return;
+        }
+    }
     std::vector<std::wstring> arguments;
     if (FProject::Get().IsOpen()) arguments.push_back(fs::u8path(FProject::Get().File()).wstring());
     if (!file.empty()) arguments.push_back(file.wstring());
+    if (!className.empty()) { arguments.push_back(L"--class"); arguments.push_back(fs::u8path(className).wstring()); }
     if (!StartProgram(L"hudeditor.exe", arguments)) Notify("hudeditor.exe could not be started. Build the engine first", ENotification::Error);
 }
 std::string StudioUI::OpenProject(const std::string& file) {
@@ -48,11 +66,12 @@ std::string StudioUI::OpenProject(const std::string& file) {
     if (FProject::Get().IsOpen() && fs::equivalent(fs::u8path(next.File()), fs::u8path(FProject::Get().File()), *std::make_unique<std::error_code>())) return "This project is open already";
     if (IsPackaging()) return "Wait until the game is packaged";
     if (game.IsRunning() || scene.HasPlayState()) StopPlay();
-    if (FProject::Get().IsOpen()) WriteScene("Autosave");
+    for (int i = 0; i < int(documents.size()); ++i) if (IsChanged(i)) return "Save the changes of the open levels first (Ctrl+Alt+S)";
     SaveSettings();
     FProject::Remember(next.File());
     // Scripts, textures and pages of two projects never meet, because the editor starts again.
     if (!StartProgram(L"app.exe", {fs::u8path(next.File()).wstring()})) return "The editor could not be started again";
+    closing = true;
     RequestExit();
     return {};
 }
@@ -65,6 +84,8 @@ void StudioUI::OpenStartLevel() {
     level = project.Settings.StartLevel;
     if (!FAssets::Get().Find(level, EAssetType::Scene).empty()) { ReadScene(level); return; }
     // The first start of a new project.
+    PostPreset("Realistic", scene.environment.look);
+    scene.environment.sky = true;
     if (project.Settings.Template == "Character") {
         for (auto& object : scene.objects) object.data.selected = 0;
         const int floor = scene.Create(Primitive::Cube, "Floor"), hero = scene.Create(Primitive::Capsule, "Player");
@@ -77,7 +98,6 @@ void StudioUI::OpenStartLevel() {
             scene.components[size_t(hero)].scripts.push_back({"ACharacter", true, {}});
             scene.components[size_t(hero)].tags.push_back("Player");
         }
-        scene.environment.sky = true;
         scene.camera.distance = 9;
         scene.geometryDirty = scene.dataDirty = true;
         scene.Select(-1, false);
@@ -99,20 +119,22 @@ void StudioUI::PlayGame() {
 void StudioUI::StartGame() {
     const auto& project = FProject::Get();
     if (!game.Errors().empty()) { Notify("The scripts have errors. The game was not started", ENotification::Error); return; }
+    if (Document().prefab) { Notify("Show a level first. A prefab cannot be played by itself", ENotification::Warning); return; }
     // The game shows the scene as it is now. The saved level does not change.
     SaveSettings();
     settings.SaveGame(project.Config("Game.json"));
     FConsole::Get().SaveConfig(project.Config("Engine.ini"));
     const auto copy = project.Intermediate("PlayGame") + BPP::AssetExtension;
     if (!scene.Save("../Intermediate/PlayGame")) { Notify("The scene could not be saved for the game", ENotification::Error); return; }
-    if (!StartProgram(L"BppGame.exe", {fs::u8path(project.File()).wstring(), L"--level", fs::u8path(copy).wstring()})) Notify("BppGame.exe could not be started. Build the engine first", ENotification::Error);
+    if (!StartProgram(L"BppGame.exe", {fs::u8path(project.File()).wstring(), L"--level", fs::u8path(copy).wstring(),
+                                      L"--camera-index", std::to_wstring(scene.preview)})) Notify("BppGame.exe could not be started. Build the engine first", ENotification::Error);
 }
 void StudioUI::PackageGame(const std::string& folder) {
     Begin();
     const auto& project = FProject::Get();
     if (!project.IsOpen() || IsPackaging()) return;
     if (game.IsRunning() || scene.HasPlayState()) StopPlay();
-    WriteScene(level);
+    SaveEverything();
     settings.SaveGame(project.Config("Game.json"));
     FConsole::Get().SaveConfig(project.Config("Engine.ini"));
     Notify("Packaging " + project.Name(), ENotification::Info);

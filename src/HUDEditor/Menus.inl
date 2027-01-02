@@ -119,13 +119,15 @@ std::vector<ContextMenuItem> AlignmentMenu() {
 std::vector<ContextMenuItem> FileMenu() {
     std::vector<ContextMenuItem> items;
     items.push_back(Command("Save", "Ctrl+S", [this] { SaveToFile(filePath); }));
+    if(FProject::Get().IsOpen()){
+        items.push_back(Command("Reload from disk", "", [this] { if (ConfirmDiscard()) LoadFromFile(filePath); }));
+        return items;
+    }
     items.push_back(Command("Save as...", "Ctrl+Shift+S", [this] { AskSaveAs(); }));
     items.push_back(Command("Save a copy...", "", [this] { SaveCopy(AskForFile(true, L"Save a copy", L"copy.hud")); }));
     items.push_back(Command("Open...", "Ctrl+O", [this] { AskOpen(); }));
-    items.push_back(Command("New", "Ctrl+N", [this] { if (ConfirmDiscard()) NewDocument(); }));
     items.push_back(Command("Reload from disk", "", [this] { if (ConfirmDiscard()) LoadFromFile(filePath); }));
     items.push_back(Command("Save this tab as a file...", "", [this] { ExportPage(page, AskForFile(true, L"Save this tab as a file", std::filesystem::path(pages.at(page).ClassName + ".hud").wstring())); }));
-    items.push_back(Command("Add tabs from a file...", "", [this] { ImportPages(AskForFile(false, L"Add tabs from a file")); }));
     for (const auto& file : recentFiles) if (file != filePath) items.push_back(Command("Recent: " + file, "", [this, file] { if (ConfirmDiscard()) Open(file); }));
     return items;
 }
@@ -146,66 +148,20 @@ void OpenContextMenu(float sx, float sy) {
     spawnDesignX = dp.X;
     spawnDesignY = dp.Y;
 
-    const std::vector<uint32_t> hits = HitTestNodesScreen(sx, sy);
-    for (const auto id : hits) {
-        const auto* n = FindNode(id);
-        if (!n || n->type != WidgetType::Button) continue;
-        const auto it = n->eventBindings.find(uint8_t(BPP::EHudEventSlot::OnClicked));
-        if (it != n->eventBindings.end() && Destination(it->second) != UINT32_MAX) {
-            ContextMenuItem item;
-            item.preview = it->second;
-            item.label = "Preview: " + ActionName(it->second);
-            items.push_back(std::move(item));
-        }
-        break;
-    }
-    // Repeated labels get a number, so stacked widgets can be told apart.
-    std::unordered_map<std::string, int> seen;
-    for (const uint32_t id : hits) {
-        const EditorNode* n = FindNode(id);
-        if (!n) continue;
-        std::string label = n->name.empty() ? std::string("Properties ") + WidgetTypeName(n->type) : "Properties: " + n->name;
-        if (n->name.empty() && n->type == WidgetType::Button) {
-            const auto click = n->eventBindings.find(uint8_t(BPP::EHudEventSlot::OnClicked));
-            if (click != n->eventBindings.end()) if (const auto name = ActionName(click->second); !name.empty()) label = "Button: " + name;
-        }
-        if (const int count = ++seen[label]; count > 1) label += " (" + std::to_string(count) + ")";
-        ContextMenuItem item;
-        item.label = std::move(label);
-        item.isProperties = true;
-        item.targetNodeId = id;
-        items.push_back(std::move(item));
-        if (!addChildrenTargetId && CanAppend(id)) addChildrenTargetId = id;
-    }
-    // Existing flat documents have an implicit canvas root.
-    if (!DocumentId() || CanAppend(DocumentId())) {
-        ContextMenuItem item;
-        item.label = DocumentId() ? "Add  >" : "Add Child to Canvas  >";
-        item.isAdd = true;
-        items.push_back(std::move(item));
-    }
-    if (addChildrenTargetId) {
-        ContextMenuItem item;
-        item.label = "<  Add Children";
-        item.isAddChildren = true;
-        item.targetNodeId = addChildrenTargetId;
-        items.push_back(std::move(item));
-    }
-    if (!hits.empty()) {
-        if (!IsSelected(hits.front())) Select(hits.front(), false);
-        ContextMenuItem wrap;
-        wrap.label = "Wrap with  >";
-        wrap.isWrap = true;
-        items.push_back(std::move(wrap));
-        if (const auto* n = FindNode(selectedNodeId); n && CanHaveChildren(n->type)) items.push_back(Command("Replace with children", "", [this] { Unwrap(); }));
+    uint32_t target=0;
+    if(GetWorkspaceRect().Contains({sx,sy})){
+        const auto hits=HitTestNodesScreen(sx,sy);
+        if(!hits.empty()) target=hits.front();
+    }else for(const auto& [id,rect]:treeRows) if(rect.Contains({sx,sy})){target=id;break;}
+    if(target && !IsPageRoot(target) && FindNode(target)){
+        if(!IsSelected(target)) Select(target,false);
+        items.push_back(Command("Rename","F2",[this,target]{
+            if(auto* node=FindNode(target)){Select(target,false);StartInlineEdit("nodeName",node->name,false);}
+        }));
         items.push_back(Command("Copy", "Ctrl+C", [this] { Copy(); }));
         items.push_back(Command("Cut", "Ctrl+X", [this] { Cut(); }));
         items.push_back(Command("Duplicate", "Ctrl+D", [this] { Duplicate(); }));
         items.push_back(Command("Delete", "Del", [this] { DeleteSelection(); }));
-        items.push_back(Command("Bring to front", "Ctrl+]", [this] { Stack(1, true); }));
-        items.push_back(Command("Send to back", "Ctrl+[", [this] { Stack(-1, true); }));
-        items.push_back(Command("Lock", "Ctrl+L", [this] { ToggleSelected(&EditorNode::locked); }));
-        items.push_back(Command("Hide in editor", "Ctrl+H", [this] { ToggleSelected(&EditorNode::hidden); }));
     }
     if (!Clipboard().empty()) items.push_back(Command("Paste", "Ctrl+V", [this] { Paste(); }));
     OpenMenu(std::move(items), sx, sy);
@@ -233,7 +189,7 @@ void OpenSubMenu(SubMenuKind kind, const FRect& anchor) {
         bool first = true;
         for (const auto& info : BPP::WidgetClasses()) {
             const auto type = static_cast<WidgetType>(info.Marker - 1);
-            if (info.Category != category || type == WidgetType::UserWidget || (kind == SubMenuKind::WrapWith && !info.IsPanel())) continue;
+            if (info.Category != category || type == WidgetType::UserWidget || info.ForTools || (kind == SubMenuKind::WrapWith && !info.IsPanel())) continue;
             // A heading is never the last line of a column.
             if (first) subMenuHeaders.emplace_back(category, next(itemH * 2));
             first = false;

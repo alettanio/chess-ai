@@ -17,6 +17,8 @@
 
 constexpr uint32_t MaxMeshLods = 8;
 /** One level of detail as read by compute.comp (std430). */
+/** Set in MeshLod::indexCount on the graphics card when the level has more than 65536 vertices and therefore 32 bit indices. */
+constexpr uint32_t WideIndices = 0x80000000u;
 struct MeshLod {
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;

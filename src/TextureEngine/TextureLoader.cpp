@@ -106,7 +106,56 @@ std::vector<uint8_t> EncodePng(const FImage& image) {
     return png;
 }
 
-bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FImage& image, bool parallel) {
+bool LoadGrayFile(const std::string& path, FGrayImage& image, std::string* error) {
+    const auto data = NwxReadFile(path);
+    image = {};
+    int width = 0, height = 0, channels = 0;
+    stbi_us* values = data.empty() ? nullptr : stbi_load_16_from_memory(reinterpret_cast<const stbi_uc*>(data.data()), int(data.size()), &width, &height, &channels, 1);
+    if (!values) { if (error) *error = !data.empty() && stbi_failure_reason() ? stbi_failure_reason() : "the file is empty or missing"; return false; }
+    image.Width = uint32_t(width);
+    image.Height = uint32_t(height);
+    image.Values.assign(values, values + size_t(width) * size_t(height));
+    stbi_image_free(values);
+    return true;
+}
+std::vector<uint8_t> EncodeGrayPng(const FGrayImage& image) {
+    if (!image.Width || !image.Height || image.Values.size() != size_t(image.Width) * image.Height) return {};
+    std::vector<uint8_t> png{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, header, lines;
+    Big(header, image.Width);
+    Big(header, image.Height);
+    header.insert(header.end(), {16, 0, 0, 0, 0});
+    Chunk(png, "IHDR", header);
+    const size_t pitch = size_t(image.Width) * 2;
+    const auto byte = [&](size_t x, size_t y) { const auto v = image.Values[y * image.Width + x / 2]; return uint8_t(x % 2 ? v : v >> 8); };
+    lines.reserve((pitch + 1) * image.Height);
+    for (size_t y = 0; y < image.Height; ++y) { lines.push_back(y ? 2 : 0); for (size_t x = 0; x < pitch; ++x) lines.push_back(uint8_t(byte(x, y) - (y ? byte(x, y - 1) : 0))); }
+    Chunk(png, "IDAT", Deflate(lines));
+    Chunk(png, "IEND", {});
+    return png;
+}
+
+bool LoadLightFile(const std::string& path, FLightImage& image, std::string* error) {
+    const auto data = NwxReadFile(path);
+    image = {};
+    int width = 0, height = 0, channels = 0;
+    float* pixels = data.empty() ? nullptr : stbi_loadf_from_memory(reinterpret_cast<const stbi_uc*>(data.data()), int(data.size()), &width, &height, &channels, 3);
+    if (!pixels) { if (error) *error = stbi_failure_reason() ? stbi_failure_reason() : "the file is empty"; return false; }
+    image.Width = uint32_t(width);
+    image.Height = uint32_t(height);
+    image.Pixels.assign(pixels, pixels + size_t(width) * size_t(height) * 3);
+    stbi_image_free(pixels);
+    return true;
+}
+bool AddLightTexture(BPP::FPackageWriter& package, const std::string& name, const FLightImage& image) {
+    if (!image.IsValid()) return false;
+    const uint32_t width = (image.Width + 3) & ~3u, height = (image.Height + 3) & ~3u;
+    std::vector<float> padded(size_t(width) * height * 3);
+    for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
+        std::memcpy(&padded[(size_t(y) * width + x) * 3], &image.Pixels[(size_t(std::min(y, image.Height - 1)) * image.Width + std::min(x, image.Width - 1)) * 3], 12);
+    const auto file = BuildLightFile(padded.data(), width, height);
+    return AddTextureFile(package, name, file.data(), file.size());
+}
+bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FImage& image, bool parallel, ETextureUse use) {
     if (!image.IsValid()) return false;
     // BC7 encodes blocks of 4x4 pixels. The last pixels of every line and column are repeated.
     const uint32_t width = (image.Width + 3) & ~3u, height = (image.Height + 3) & ~3u;
@@ -116,14 +165,24 @@ bool AddTexture(BPP::FPackageWriter& package, const std::string& name, const FIm
         for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
             std::memcpy(&padded[(size_t(y) * width + x) * 4], &image.Pixels[(size_t(std::min(y, image.Height - 1)) * image.Width + std::min(x, image.Width - 1)) * 4], 4);
     }
-    const auto file = BuildTextureFile(padded.empty() ? image.Pixels.data() : padded.data(), width, height, nullptr, parallel);
+    const auto file = BuildTextureFile(padded.empty() ? image.Pixels.data() : padded.data(), width, height, nullptr, parallel, use);
     return AddTextureFile(package, name, file.data(), file.size());
 }
 bool LoadTextureImage(const std::string& path, FImage& image) {
     FTextureInfo info;
     std::vector<uint8_t> blocks;
     image = {};
-    if (!ReadTextureInfo(path, info) || !ReadTextureLevels(path, info, 0, 1, blocks) || !UnpackTexture(blocks.data(), info.Width, info.Height, image.Pixels)) return false;
+    if (ReadTextureInfo(path, info) && info.bLight) {
+        // A picture of the light for people: bright places approach white.
+        std::vector<float> light;
+        if (!ReadTextureLevels(path, info, 0, 1, blocks) || !UnpackLight(blocks.data(), info.Width, info.Height, light)) return false;
+        image.Pixels.resize(size_t(info.Width) * info.Height * 4, 255);
+        for (size_t i = 0; i < size_t(info.Width) * info.Height; ++i) for (size_t k = 0; k < 3; ++k) { const float v = light[i * 3 + k]; image.Pixels[i * 4 + k] = uint8_t(std::pow(v / (1 + v), 1 / 2.2f) * 255 + .5f); }
+        image.Width = info.Width;
+        image.Height = info.Height;
+        return true;
+    }
+    if (info.Levels.empty() || !ReadTextureLevels(path, info, 0, 1, blocks) || !UnpackTexture(blocks.data(), info.Width, info.Height, image.Pixels)) return false;
     image.Width = info.Width;
     image.Height = info.Height;
     return image.IsValid();

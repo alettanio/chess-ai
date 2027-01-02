@@ -1,16 +1,13 @@
 #pragma once
 #include "Core/Core.h"
+#include "Core/Object.hpp"
 #include "Core/Reflection.hpp"
 #include <memory>
 #include <vector>
 
 namespace BPP::SceneEditor { class Scene; }
-struct BppScript {
-    virtual ~BppScript() = default;
+struct BppScript : UObject {
     BPP::SceneEditor::Scene* scene = nullptr;
-    /** Set by generated code: reflected class and the most derived object pointer. */
-    const BppClass* Class = nullptr;
-    void* Self = nullptr;
     virtual void OnStart() {}
     virtual void OnUpdate(float) {}
     virtual void OnFixedUpdate(float) {}

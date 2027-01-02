@@ -58,6 +58,8 @@ public:
     void Setup(FCard card);
     /** @param width Room for the card in pixels. */
     void Refresh(float width);
+    /** @brief Show only rows with this text in their name. False when none is left. */
+    bool SetFilter(const std::string& text);
     BppFunction()
     void ToggleExpanded();
     BppFunction()
@@ -80,4 +82,5 @@ public:
 private:
     FCard card;
     FPropertyList rows;
+    bool searched = false;
 };

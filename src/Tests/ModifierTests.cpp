@@ -45,7 +45,7 @@ const std::string& Message(const Scene& scene, int modifier = 0, int object = 0)
 /** Triangles of the renderer fit to the polygons after all modifiers. */
 bool Shown(const Scene& scene, int object = 0) {
     std::vector<Vertex> vertices;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
     const auto mesh = scene.ModifiedMesh(object);
     const auto& o = scene.objects[size_t(object)];
     // Without any effect the primitive keeps its own triangles.
@@ -81,7 +81,7 @@ void EveryModifier() {
             // Extreme values end with a message, not with a crash.
             for (int extreme = 0; extreme < 2; ++extreme) {
                 for (const auto& option : type.options) scene.SetModifierOption(0, 0, option.name, BppValue(extreme ? option.high : option.low));
-                CHECK(Sound(*scene.ModifiedMesh(0)) && Shown(scene) && scene.objects[0].vertices.size() <= MaxMeshVertices);
+                CHECK(Sound(*scene.ModifiedMesh(0)) && Shown(scene) && scene.objects[0].vertices.size() <= MaxModifiedVertices);
             }
             CHECK(!scene.SetModifierOption(0, 0, "Nothing", 1) && scene.RemoveModifier(0, 0));
             CHECK(!scene.components[0].modified && !scene.components[0].base && !scene.components[0].mesh && scene.objects[0].vertices.size() == before && scene.objects[0].indices == first);
@@ -369,7 +369,7 @@ void Limits() {
     auto scene = One(Primitive::Sphere);
     scene.AddModifier(0, "Subdivision");
     scene.SetModifierOption(0, 0, "Levels", 6);
-    CHECK(Message(scene).find("65535") != std::string::npos && scene.objects[0].vertices.size() <= MaxMeshVertices && scene.objects[0].vertices.size() > 10000 && Shown(scene));
+    CHECK(Message(scene).find("65535") != std::string::npos && scene.objects[0].vertices.size() <= MaxModifiedVertices && scene.objects[0].vertices.size() > 10000 && Shown(scene));
     scene.AddModifier(0, "Array");
     scene.SetModifierOption(0, 1, "Count", 1000);
     CHECK(!Message(scene, 1).empty() && Shown(scene));
@@ -615,7 +615,7 @@ void Files() {
     write(newer);
     CHECK(SceneFile::Load(copy, path, resolve) && copy.components[0].modifiers.size() == 2);
     // Damaged parts change nothing.
-    for (const char* line : {"MODIFIER 9 \"Array\" 1 1 1 0\n", "MODIFIER 0 \"Array\" 1 1 1 99999999\n", "TAGS 0 3 \"a\"\n", "SCRIPT 0 \"A\" 1 1 \"x\" 9 \"1\"\n", "BODY 0 7 0 0\n", "LIMIT 5 0 1\n"}) {
+    for (const char* line : {"MODIFIER 9 \"Array\" 1 1 1 0\n", "MODIFIER 0 \"Array\" 1 1 1 99999999\n", "TAGS 0 3 \"a\"\n", "SCRIPT 0 \"A\" 1 1 \"x\" 9 \"1\"\n", "BODY 0 99 0 0\n", "LIMIT 5 0 1\n"}) {
         auto broken = text;
         broken.insert(broken.find("END\n"), line);
         write(broken);

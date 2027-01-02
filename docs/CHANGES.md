@@ -151,3 +151,64 @@
 - `BppBuildTool scripts --project` buduje skrypty w folderze projektu. Ścieżki mogą mieć spacje i polskie litery.
 - Poziomy mają nazwy: **Save level as** tworzy kolejny, a pierwszy wybiera się w Game settings.
 - Usunięto Project Input. Klawisze ustawia się w skrypcie, w `SetupInput`.
+
+## Obiekty, komponenty i prefaby
+
+- `UObject` jest wspólną klasą bazową. `TWeakObjectPtr` staje się pusty, gdy obiekt zniknie.
+- Komponenty z hierarchią i pełnym cyklem życia, także dodawane bez kodu w Details.
+- `AGameMode`, kontrolery, stany gry, `UGameInstance` i subsystemy.
+- `BppStruct()` oraz listy, mapy, wektory, kolory, assety i obiekty jako właściwości w Details.
+- Rodzice i dzieci w scenie, prefaby z instancjami, zagnieżdżeniem i wariantami.
+- Każdy asset ma stały numer. Zmiana nazwy i przenoszenie nie psują odwołań.
+- Warstwy i maski kolizji. `SaveLevelToSlot` zapisuje cały poziom.
+- Pliki JSON są zapisywane atomowo, więc awaria nie zostawia połowy pliku.
+- Paczki `.bppasset` mają wersję 2. Starsze nadal się otwierają, ale nowych nie otworzy starszy silnik.
+
+## Renderer: PBR, światło i efekty obrazu
+
+- Siatki bez limitu 65 535 wierzchołków. Import nie dzieli już dużych modeli.
+- Materiały PBR z siedmioma mapami, lakierem, dziurami, paralaksą i dwiema stronami. Instancje materiałów.
+- Obraz HDR z czterema krzywymi. Światło z nieba, plików `.hdr` (BC6H) i sond odbić.
+- Reflektory i lampy prostokątne. Do 256 lamp zamiast 8, z cieniami we wspólnej mapie, która zmienia się tylko po ruchu.
+- Miękkie cienie, cienie styku, ambient occlusion (GTAO), odbicia ekranu i mgła ze światłem.
+- Poświata, odblaski, ostrość, rozmycie ruchu, ekspozycja, korekcja kolorów, winieta, ziarno i aberracja. Wygląd można zmieniać w wybranych miejscach.
+- TAA z powiększaniem obrazu, metoda z FSR 1, poziomy jakości i automatyczna jakość.
+- Tekstury uwzględniają pamięć karty, którą przydziela Windows.
+- Stare sceny wyglądają jak wcześniej. Nowe projekty zaczynają z wyglądem Realistic.
+
+## Materiały z nodów, animacje, fizyka i edytor sceny
+
+- Edytor materiałów z nodami, podglądem, parametrami, instancjami i funkcjami. Grafy kompilują się w tle.
+- Szkielety, klipy, automaty stanów, Blend Space, montaże, IK, retargeting i ragdoll. Kości liczy karta graficzna. Edytor animacji z osią czasu i krzywymi.
+- Fizyka: walce, bryły wypukłe, siatki, kilka brył razem, zamiatanie kształtem, materiały, profile, szybkie obiekty, pojazdy, tkaniny i pękanie. Stosy nie drgają.
+- `UCharacterMovementComponent`: schody, zbocza, kucanie, pływanie, latanie i ruchome platformy.
+- Gizmo z osiami świata, obiektu, rodzica i widoku, wybór punktu obrotu, przyciąganie do powierzchni i rogów, miarka.
+- Nowe widoki: siatka, głębia, UV, LOD, liczba lamp, koszt shadera i prześwietlenie.
+- Kilka otwartych poziomów, edytor prefabów, historia zmian, wyszukiwarka poleceń, pytanie o niezapisane zmiany i kopie po awarii.
+- Outliner z folderami, przeciąganiem, blokowaniem i filtrami. Details zmienia wiele obiektów naraz i ma wyszukiwarkę.
+- Assety można przeciągać do sceny i na właściwości.
+- Po wysypaniu programu w `Saved` zostaje plik `Crash…txt` z powodem i śladem, a edytor pokazuje komunikat i robi kopię zmienionego poziomu.
+- Skrypty zbudowane dla starszego silnika nie wywracają już gry. `BppGame.exe` buduje je najpierw od nowa.
+
+## AI, Core, stabilność i duże światy
+
+- **Uchwyty przesuwania** nie obracają się już razem z kamerą. Strzałka skierowana prosto w kamerę znika, zamiast się psuć. Zapamiętane osie View wracają do World.
+- Kod używa C++20. Moduł `Physichs` ma alias `Physics`, a stare nazwy nadal działają.
+- Core: zadania z wynikiem, priorytetem i anulowaniem, alokatory, zapis binarny z wersjami, wirtualne pliki i paczki `.bpppak`, trzy warstwy ustawień, globalne wiadomości.
+- Stabilność: czytelny stos wywołań i plik `.dmp`, opisane błędy Vulkan, ponowne uruchomienie po utracie karty, wykrywanie skryptów bez końca, kopie projektu i sprawdzanie assetów.
+- AI: siatka nawigacji budowana w tle, A*, połączenia, koszty terenu, omijanie w tłumie, drzewa zachowań z Blackboard, automaty stanów, Utility, wzrok, słuch i pamięć, szukanie miejsc, grupy. `AAIController` chodzi po siatce.
+- Edytor grafów dla drzew zachowań i grafów proceduralnych, z podglądem działającej gry.
+- Teren z pędzlami, erozją, warstwami, LOD i kolizją, import i eksport wysokości. Rośliny rysowane grupami na karcie graficznej, z wiatrem i znikaniem z daleka.
+- Ścieżki: drogi, rzeki, tory, mury, płoty, rury i powtarzane modele.
+- Podział poziomu na komórki wczytywane w tle, uproszczone modele z daleka i przesuwanie środka świata.
+- Zapis nowego prefabu nie przeszukuje już wszystkich plików, więc w dużym projekcie jest znacznie szybszy.
+
+## Widok, przyciąganie, Edit Mode, skala interfejsu i szablony
+
+- Przybliżanie działa od 0,005 do 100000 jednostek. Płaszczyzny Near i Far są w panelu po prawej stronie widoku 3D (N) i domyślnie same pasują do przybliżenia. W rzucie równoległym bliskie przybliżenie nie przecina już obiektów.
+- Przyciąganie działa też przy obrocie i skali, do kroków, rogów, krawędzi, ścian i powierzchni. Włącznik i lista opcji są obok siebie w nagłówku widoku.
+- Loop Cut wystarczy wskazać na ścianie, podgląd jest szybki także w dużych siatkach, a na ścianie bez pierścienia narzędzie mówi, dlaczego nie działa.
+- Delete w Edit Mode otwiera menu usuwania. Nowe operacje: tylko ściany, zwijanie krawędzi, upraszczanie płaskich miejsc. Menu pod prawym przyciskiem ma rozsuwane części. Ctrl+A otwiera menu Apply, a F3 wyszukiwarkę poleceń.
+- Jedna skala dla całego interfejsu. W małym oknie zmniejsza się sama, a okno programu ma najmniejszy rozmiar. Okna i długie menu mieszczą się na ekranie.
+- Powtarzane części interfejsu (wiersze menu, przyciski pasków i nagłówków, tytuły okien) są szablonami w HudEditorze, a strony zawierają tylko ich instancje z danymi.
+- HudEditor: każda zakładka ma własny rozmiar podglądu, a listy dla samego edytora zniknęły z palety.

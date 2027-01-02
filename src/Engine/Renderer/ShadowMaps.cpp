@@ -7,7 +7,7 @@
 #include <cmath>
 
 namespace {
-struct FCull { glm::mat4 matrix; glm::vec4 eye; uint32_t objects, first; float size; };
+struct FCull { glm::mat4 matrix; glm::vec4 eye; uint32_t objects, first; float size; uint32_t wide; };
 }
 
 FShadowCascades FShadowMaps::Fit(const FShadowView& v) {
@@ -98,6 +98,10 @@ void FShadowMaps::Create(VkDevice owner, VkPhysicalDevice physicalDevice, VkForm
     info.dependencyCount = 2;
     info.pDependencies = dependencies;
     if (vkCreateRenderPass(device, &info, nullptr, &pass) != VK_SUCCESS) LOG_ERR("could not create the shadow render pass");
+    // Lamps share one map, of which only some parts are drawn in a frame.
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    if (vkCreateRenderPass(device, &info, nullptr, &lampPass) != VK_SUCCESS) LOG_ERR("could not create the shadow render pass of the lamps");
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(physical, format, &properties);
     VkSamplerCreateInfo filter{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -107,6 +111,9 @@ void FShadowMaps::Create(VkDevice owner, VkPhysicalDevice physicalDevice, VkForm
     filter.compareEnable = VK_TRUE;
     filter.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     vkCreateSampler(device, &filter, nullptr, &sampler);
+    filter.magFilter = filter.minFilter = VK_FILTER_NEAREST;
+    filter.compareEnable = VK_FALSE;
+    vkCreateSampler(device, &filter, nullptr, &depthSampler);
 }
 
 bool FShadowMaps::CreatePipelines(VkPipelineLayout layout, VkDescriptorSetLayout cullingLayout) {
@@ -177,6 +184,20 @@ bool FShadowMaps::CreatePipelines(VkPipelineLayout layout, VkDescriptorSetLayout
     info.renderPass = pass;
     good &= vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, &pipeline) == VK_SUCCESS;
     vkDestroyShaderModule(device, stage.module, nullptr);
+    // The same with a look at the texture, for materials with holes.
+    const char* maskPath = "src/shaders/shadow.frag";
+    const auto maskVertex = Shejdercompile(NwxReadFile(drawPath), shaderc_vertex_shader, drawPath, "#define SPECIAL\n"), maskFragment = Shejdercompile(NwxReadFile(maskPath), shaderc_fragment_shader, maskPath);
+    if (!maskVertex.empty() && !maskFragment.empty()) {
+        VkPipelineShaderStageCreateInfo stages[]{stage, stage};
+        stages[0].module = createShaderModule(maskVertex, device);
+        stages[1].module = createShaderModule(maskFragment, device);
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        info.stageCount = 2;
+        info.pStages = stages;
+        input.vertexAttributeDescriptionCount = 3;
+        good &= vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, &maskedPipeline) == VK_SUCCESS;
+        for (const auto& s : stages) vkDestroyShaderModule(device, s.module, nullptr);
+    }
     if (!good) LOG_ERR("could not create the shadow pipelines");
     return good;
 }
@@ -232,7 +253,7 @@ void FShadowMaps::Reserve(uint32_t objects) {
     draws = VK_NULL_HANDLE;
     drawMemory = VK_NULL_HANDLE;
     capacity = objects + objects / 2 + 16;
-    if (createBuffer(sizeof(DrawIndexedIndirectCommand) * MaxCascades * VkDeviceSize(capacity), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    if (createBuffer(sizeof(DrawIndexedIndirectCommand) * CommandGroups * VkDeviceSize(capacity), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, draws, drawMemory, device, physical) != BUFFOR_SUCES_PASS) { capacity = 0; LOG_ERR("could not create the commands of the shadows"); }
 }
 
@@ -248,11 +269,7 @@ void FShadowMaps::Record(VkCommandBuffer commands, const FScene& scene, const st
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullLayout, 0, 1, &scene.cullingSet, 0, nullptr);
-        for (uint32_t i = 0; i < cascades; ++i) if (mask >> i & 1) {
-            const FCull cull{matrices[i], scene.eye, scene.objects, i * scene.objects, float(size)};
-            vkCmdPushConstants(commands, cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof cull, &cull);
-            vkCmdDispatch(commands, (scene.objects + 255) / 256, 1, 1);
-        }
+        for (uint32_t i = 0; i < cascades; ++i) if (mask >> i & 1) Cull(commands, scene, matrices[i], i, float(size));
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
@@ -269,18 +286,116 @@ void FShadowMaps::Record(VkCommandBuffer commands, const FScene& scene, const st
         begin.pClearValues = &clear;
         vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         if (draw) {
-            const VkDeviceSize offset = 0;
             vkCmdSetViewport(commands, 0, 1, &viewport);
             vkCmdSetScissor(commands, 0, 1, &area);
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, uint32_t(scene.sets.size()), scene.sets.data(), 0, nullptr);
-            vkCmdBindVertexBuffers(commands, 0, 1, &scene.vertices, &offset);
-            vkCmdBindIndexBuffer(commands, scene.indices, 0, VK_INDEX_TYPE_UINT16);
-            vkCmdPushConstants(commands, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof i, &i);
-            vkCmdDrawIndexedIndirect(commands, draws, sizeof(DrawIndexedIndirectCommand) * VkDeviceSize(scene.objects) * i, scene.objects, sizeof(DrawIndexedIndirectCommand));
+            DrawSlot(commands, scene, i, i);
         }
         vkCmdEndRenderPass(commands);
     }
+}
+
+void FShadowMaps::Cull(VkCommandBuffer commands, const FScene& scene, const glm::mat4& matrix, uint32_t slot, float texels) const {
+    const FCull cull{matrix, scene.eye, scene.objects, slot * scene.objects, texels, scene.wide ? Slots * scene.objects : 0};
+    vkCmdPushConstants(commands, cullLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof cull, &cull);
+    vkCmdDispatch(commands, (scene.objects + 255) / 256, 1, 1);
+}
+void FShadowMaps::DrawSlot(VkCommandBuffer commands, const FScene& scene, uint32_t slot, uint32_t view) const {
+    constexpr auto Size = sizeof(DrawIndexedIndirectCommand);
+    const VkDeviceSize offset = 0;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, scene.masked && maskedPipeline ? maskedPipeline : pipeline);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, uint32_t(scene.sets.size()), scene.sets.data(), 0, nullptr);
+    vkCmdBindVertexBuffers(commands, 0, 1, &scene.vertices, &offset);
+    vkCmdBindIndexBuffer(commands, scene.indices, 0, VK_INDEX_TYPE_UINT16);
+    vkCmdPushConstants(commands, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof view, &view);
+    vkCmdDrawIndexedIndirect(commands, draws, Size * VkDeviceSize(scene.objects) * slot, scene.objects, Size);
+    if (!scene.wide) return;
+    vkCmdBindIndexBuffer(commands, scene.indices, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexedIndirect(commands, draws, Size * VkDeviceSize(scene.objects) * (Slots + slot), scene.objects, Size);
+}
+void FShadowMaps::ResizeLamps(uint32_t texels) {
+    if (lampFramebuffer) vkDestroyFramebuffer(device, lampFramebuffer, nullptr);
+    if (lampView) vkDestroyImageView(device, lampView, nullptr);
+    if (lampImage) vkDestroyImage(device, lampImage, nullptr);
+    if (lampMemory) vkFreeMemory(device, lampMemory, nullptr);
+    lampFramebuffer = VK_NULL_HANDLE; lampView = VK_NULL_HANDLE; lampImage = VK_NULL_HANDLE; lampMemory = VK_NULL_HANDLE;
+    if (!texels) return;
+    lampSize = texels;
+    lampFresh = true;
+    VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = format;
+    info.extent = {lampSize, lampSize, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!CreateImage(device, physical, info, lampImage, lampMemory)) {
+        // The shader always needs a map, even if it is never read.
+        if (texels > 1) { LOG_ERR("Not enough graphics memory for the shadows of lamps"); ResizeLamps(texels / 2); }
+        return;
+    }
+    VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    v.image = lampImage;
+    v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    v.format = format;
+    v.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    vkCreateImageView(device, &v, nullptr, &lampView);
+    VkFramebufferCreateInfo f{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    f.renderPass = lampPass;
+    f.attachmentCount = 1;
+    f.pAttachments = &lampView;
+    f.width = f.height = lampSize;
+    f.layers = 1;
+    vkCreateFramebuffer(device, &f, nullptr, &lampFramebuffer);
+}
+void FShadowMaps::RecordLamps(VkCommandBuffer commands, const FScene& scene, const std::vector<FLampView>& views, const std::vector<uint32_t>& list) {
+    if (!lampImage) return;
+    if (lampFresh) {
+        lampFresh = false;
+        const bool stencil = format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT;
+        VkImageMemoryBarrier start{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        start.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        start.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        start.srcQueueFamilyIndex = start.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        start.image = lampImage;
+        start.subresourceRange = {VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)), 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &start);
+        const VkClearDepthStencilValue empty{1, 0};
+        vkCmdClearDepthStencilImage(commands, lampImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &empty, 1, &start.subresourceRange);
+        start.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        start.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        start.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        start.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0, 0, nullptr, 0, nullptr, 1, &start);
+    }
+    if (list.empty() || !scene.objects || !draws || !pipeline || !cullPipeline) return;
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, cullLayout, 0, 1, &scene.cullingSet, 0, nullptr);
+    const auto count = std::min<uint32_t>(uint32_t(list.size()), LampUpdates);
+    for (uint32_t i = 0; i < count; ++i) Cull(commands, scene, views[list[i]].matrix, MaxCascades + i, views[list[i]].rect.z * float(lampSize));
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    begin.renderPass = lampPass;
+    begin.framebuffer = lampFramebuffer;
+    begin.renderArea = {{0, 0}, {lampSize, lampSize}};
+    vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto rect = views[list[i]].rect * float(lampSize);
+        const VkViewport viewport{rect.x, rect.y, rect.z, rect.z, 0, 1};
+        const VkRect2D area{{int32_t(rect.x + .5f), int32_t(rect.y + .5f)}, {uint32_t(rect.z + .5f), uint32_t(rect.z + .5f)}};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &area);
+        VkClearAttachment clear{VK_IMAGE_ASPECT_DEPTH_BIT, 0, {}};
+        clear.clearValue.depthStencil = {1, 0};
+        const VkClearRect part{area, 0, 1};
+        vkCmdClearAttachments(commands, 1, &clear, 1, &part);
+        DrawSlot(commands, scene, MaxCascades + i, 4 + list[i]);
+    }
+    vkCmdEndRenderPass(commands);
 }
 
 void FShadowMaps::DestroyImages() {
@@ -294,7 +409,7 @@ void FShadowMaps::DestroyImages() {
     memory = VK_NULL_HANDLE;
 }
 void FShadowMaps::DestroyPipelines() {
-    for (auto* p : {&pipeline, &cullPipeline}) { if (*p) vkDestroyPipeline(device, *p, nullptr); *p = VK_NULL_HANDLE; }
+    for (auto* p : {&pipeline, &maskedPipeline, &cullPipeline}) { if (*p) vkDestroyPipeline(device, *p, nullptr); *p = VK_NULL_HANDLE; }
     if (cullLayout) vkDestroyPipelineLayout(device, cullLayout, nullptr);
     cullLayout = VK_NULL_HANDLE;
 }
@@ -304,6 +419,9 @@ void FShadowMaps::Destroy() {
     DestroyPipelines();
     if (draws) vkDestroyBuffer(device, draws, nullptr);
     if (drawMemory) vkFreeMemory(device, drawMemory, nullptr);
+    ResizeLamps(0);
+    if (lampPass) vkDestroyRenderPass(device, lampPass, nullptr);
+    if (depthSampler) vkDestroySampler(device, depthSampler, nullptr);
     if (sampler) vkDestroySampler(device, sampler, nullptr);
     if (pass) vkDestroyRenderPass(device, pass, nullptr);
     *this = {};

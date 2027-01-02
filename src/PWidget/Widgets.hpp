@@ -5,6 +5,7 @@
  */
 #include "PWidget/Pannels.hpp"
 #include "PWidget/TextEdit.hpp"
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -442,6 +443,14 @@ public:
     std::set<int32_t> Selection;
     /** Rows with a weaker color, for example files that are missing. */
     std::set<int32_t> MutedRows;
+    /** Small buttons at the end of each row: names of icons with '|' between them. */
+    std::vector<std::string> RowButtons;
+    std::function<void(int32_t row, int32_t button)> OnRowButton;
+    /** Right button on a row, which is selected before. */
+    std::function<void(int32_t row)> OnContext;
+    /** Dragged rows are dropped on others instead of between them. */
+    bool bDropOnRows = false;
+    int32_t ButtonAt(const FPointerEvent& event, int32_t row) const;
     int32_t CurrentRow = -1, HoveredRow = -1, DropRow = -1;
 
     virtual int32_t RowCount() const = 0;
@@ -479,6 +488,7 @@ public:
 private:
     bool DraggingBar = false;
     float BarGrab = 0;
+    int32_t PendingRow = -1;        ///< One of several selected rows was pressed. Without a drag only it stays selected.
 };
 class PANNELS_API ListView : public ItemsView {
 public:
@@ -486,6 +496,13 @@ public:
     int32_t RowCount() const override { return int32_t(Items.size()); }
     /** Levels of indentation chosen by the program. Rows without an entry are not indented. */
     std::vector<int32_t> Depths;
+    /** 1 for open rows, 0 for closed ones, -1 without an arrow. */
+    std::vector<int32_t> Expansions;
+    std::function<void(int32_t row)> OnToggle;
+    /** Rows were dropped on another one. The number of rows means the free space below. */
+    std::function<bool(int32_t from, int32_t to)> OnMoved;
+    int32_t RowExpansion(int32_t row) const override { return row >= 0 && size_t(row) < Expansions.size() ? Expansions[size_t(row)] : -1; }
+    void ToggleRow(int32_t row) override { if (OnToggle) OnToggle(row); }
     int32_t RowDepth(int32_t row) const override { return row >= 0 && size_t(row) < Depths.size() ? Depths[size_t(row)] : 0; }
     std::string RowText(int32_t row) const override { return row >= 0 && row < RowCount() ? Items[size_t(row)] : std::string(); }
     bool MoveRow(int32_t from, int32_t to) override;
